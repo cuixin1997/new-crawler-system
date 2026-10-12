@@ -1,0 +1,6 @@
+# Java 编译产物
+out/
+
+# 工具会话状态（不入库）
+.mimosa/
+.zcode/

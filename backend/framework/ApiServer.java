@@ -1,0 +1,370 @@
+package framework;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.Executors;
+
+/**
+ * π 风格接口服务器（零依赖，只用 JDK 自带 HttpServer）。
+ * <ul>
+ *   <li>路由：http://host:port/?s=类名.方法名 ，也支持 /api/类名/方法名，不传默认 Site.Index</li>
+ *   <li>参数：接口类 getRules() 声明规则，框架自动做类型转换与校验</li>
+ *   <li>文档：/docs 自动生成全部接口文档（含在线调试）；/apis 输出接口清单 JSON</li>
+ *   <li>返回：统一 {"ret":200, "data":..., "msg":""}</li>
+ * </ul>
+ */
+public class ApiServer {
+
+    private final int port;
+    /** 接口类名 -> 类（TreeMap 保证文档顺序稳定） */
+    private final Map<String, Class<? extends Api>> apiClasses = new TreeMap<>();
+
+    public ApiServer(int port) {
+        this.port = port;
+    }
+
+    public void start() throws IOException {
+        discoverApis();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.createContext("/", this::handle);
+        server.setExecutor(Executors.newFixedThreadPool(32));
+        server.start();
+
+        System.out.println("=======================================================");
+        System.out.println("  π 风格接口服务已启动（零依赖，只需 JDK）");
+        System.out.println("  接口文档 : http://localhost:" + port + "/docs");
+        System.out.println("  接口首页 : http://localhost:" + port + "/?s=Site.Index");
+        System.out.println("  已发现接口类 : " + String.join(", ", apiClasses.keySet()));
+        System.out.println("  按 Ctrl+C 停止服务");
+        System.out.println("=======================================================");
+    }
+
+    /** 扫描源码 api 目录自动发现接口类：新增/删除接口类后重启即生效，无需改动框架 */
+    @SuppressWarnings("unchecked")
+    private void discoverApis() {
+        File[] files = new File("api").listFiles((d, name) -> name.endsWith(".java"));
+        if (files == null || files.length == 0) {
+            System.out.println("[警告] 未在 api/ 目录发现接口类");
+            return;
+        }
+        Arrays.sort(files, Comparator.comparing(File::getName));
+        for (File f : files) {
+            String cn = f.getName().substring(0, f.getName().length() - 5);
+            if (!cn.matches("[A-Za-z_][A-Za-z0-9_]*")) continue; // 仅加载合法 Java 标识符命名的类
+            try {
+                Class<?> c = Class.forName("api." + cn);
+                if (Api.class.isAssignableFrom(c) && !Modifier.isAbstract(c.getModifiers())) {
+                    apiClasses.put(cn, (Class<? extends Api>) c);
+                }
+            } catch (ClassNotFoundException e) {
+                System.out.println("[警告] 无法加载 api." + cn + "，请先编译（运行 run.bat）");
+            }
+        }
+    }
+
+    // ---------------- 请求处理 ----------------
+
+    private void handle(HttpExchange ex) throws IOException {
+        try {
+            if ("OPTIONS".equals(ex.getRequestMethod())) {
+                ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+                ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+                ex.sendResponseHeaders(204, -1);
+                return;
+            }
+            String path = ex.getRequestURI().getPath();
+            if ("/docs".equals(path) || "/docs/".equals(path)) {
+                send(ex, 200, "text/html; charset=utf-8", DocsPage.html());
+                return;
+            }
+            if ("/favicon.ico".equals(path)) {
+                ex.sendResponseHeaders(204, -1);
+                return;
+            }
+            if ("/apis".equals(path)) {
+                send(ex, 200, "application/json; charset=utf-8", Json.write(manifest()));
+                return;
+            }
+
+            // 解析参数：查询串 + POST 表单（x-www-form-urlencoded）合并
+            Map<String, String> raw = new LinkedHashMap<>();
+            String q = ex.getRequestURI().getRawQuery();
+            if (q != null) parsePairs(q, raw);
+            if ("POST".equals(ex.getRequestMethod()) || "PUT".equals(ex.getRequestMethod())) {
+                // 无论 Content-Type 都消费请求体（上限 10MB），避免 keep-alive 连接被残留数据污染
+                byte[] body = ex.getRequestBody().readNBytes(10 * 1024 * 1024 + 1);
+                if (body.length > 10 * 1024 * 1024) {
+                    send(ex, 200, "application/json; charset=utf-8",
+                            ApiResult.fail(400, "请求体超过 10MB 上限").toJson());
+                    return;
+                }
+                String ct = ex.getRequestHeaders().getFirst("Content-Type");
+                if (ct != null && ct.toLowerCase().contains("application/x-www-form-urlencoded")) {
+                    parsePairs(new String(body, StandardCharsets.UTF_8), raw);
+                }
+            }
+
+            // 确定服务名：?s= 或 ?service= 或 /api/类/方法
+            String service = raw.remove("s");
+            if (service == null || service.isEmpty()) service = raw.remove("service");
+            if ((service == null || service.isEmpty()) && path.startsWith("/api/")) {
+                String[] seg = path.split("/");
+                if (seg.length >= 4) service = seg[2] + "." + seg[3];
+            }
+            if (service == null || service.isEmpty()) service = defaultService();
+            service = service.trim();
+
+            send(ex, 200, "application/json; charset=utf-8", invoke(service, raw).toJson());
+        } catch (Exception e) {
+            e.printStackTrace();
+            try {
+                send(ex, 200, "application/json; charset=utf-8",
+                        ApiResult.fail(500, "服务器内部错误：" + e).toJson());
+            } catch (IOException ignored) {
+            }
+        } finally {
+            ex.close();
+        }
+    }
+
+    private String defaultService() {
+        if (apiClasses.containsKey("Site")) return "Site.Index";
+        return apiClasses.keySet().stream().findFirst().map(c -> c + ".Index").orElse("Site.Index");
+    }
+
+    /** 调用一个接口服务：定位类与方法 -> 校验参数 -> 反射执行 -> 统一返回 */
+    private ApiResult invoke(String service, Map<String, String> raw) {
+        int dot = service.lastIndexOf('.');
+        if (dot <= 0 || dot == service.length() - 1) {
+            return ApiResult.fail(400, "非法的服务名：" + service + "，格式应为 类名.方法名");
+        }
+        String className = service.substring(0, dot);
+        String methodName = service.substring(dot + 1);
+
+        Class<? extends Api> clazz = findClass(className);
+        if (clazz == null) {
+            return ApiResult.fail(404, "接口类不存在：" + className + "（可用：" + String.join(" / ", apiClasses.keySet()) + "）");
+        }
+        Method m = findMethod(clazz, methodName);
+        if (m == null) {
+            return ApiResult.fail(404, "接口方法不存在：" + service);
+        }
+
+        Api inst;
+        try {
+            inst = clazz.getDeclaredConstructor().newInstance();
+        } catch (Exception e) {
+            return ApiResult.fail(500, "接口类实例化失败（需要 public 类和无参构造）：" + clazz.getName());
+        }
+
+        // 按规则校验并注入参数
+        List<ApiParam> rules = inst.getRules().get(methodName.toLowerCase());
+        if (rules == null) rules = List.of();
+        for (ApiParam r : rules) {
+            String err = resolveParam(inst, r, raw.get(r.name));
+            if (err != null) return ApiResult.fail(400, err);
+        }
+
+        try {
+            Object data = m.invoke(inst);
+            return data instanceof ApiResult ar ? ar : ApiResult.ok(data);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            if (cause instanceof ApiException ae) {
+                return ApiResult.fail(ae.ret, cause.getMessage());
+            }
+            cause.printStackTrace();
+            return ApiResult.fail(500, "接口执行出错：" + cause);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ApiResult.fail(500, "接口调用失败：" + e);
+        }
+    }
+
+    /** 校验并转换单个参数：出错返回错误提示，成功写入 inst.params 返回 null */
+    private String resolveParam(Api inst, ApiParam r, String raw) {
+        String v = raw;
+        if (v == null || v.isEmpty()) {
+            if (r.def != null) {
+                v = r.def;
+            } else if (r.require) {
+                return "参数 " + r.name + " 必填";
+            } else {
+                return null; // 可选且未传：不注入
+            }
+        }
+        try {
+            switch (r.type) {
+                case "int", "long" -> {
+                    // int 用 Integer.parseInt：超出 int 范围会报错，而不是强转截断成错误值
+                    long n = "int".equals(r.type)
+                            ? (long) Integer.parseInt(v.trim())
+                            : Long.parseLong(v.trim());
+                    if (r.min != Integer.MIN_VALUE && n < r.min) return "参数 " + r.name + " 不能小于 " + r.min;
+                    if (r.max != Integer.MAX_VALUE && n > r.max) return "参数 " + r.name + " 不能大于 " + r.max;
+                    inst.params.put(r.name, "int".equals(r.type) ? (Object) (int) n : (Object) n);
+                }
+                case "float", "double" -> {
+                    double d = Double.parseDouble(v.trim());
+                    if (r.min != Integer.MIN_VALUE && d < r.min) return "参数 " + r.name + " 不能小于 " + r.min;
+                    if (r.max != Integer.MAX_VALUE && d > r.max) return "参数 " + r.name + " 不能大于 " + r.max;
+                    inst.params.put(r.name, d);
+                }
+                case "bool", "boolean" -> {
+                    String s = v.trim().toLowerCase();
+                    if (List.of("1", "true", "yes", "on").contains(s)) inst.params.put(r.name, Boolean.TRUE);
+                    else if (List.of("0", "false", "no", "off").contains(s)) inst.params.put(r.name, Boolean.FALSE);
+                    else return "参数 " + r.name + " 需为布尔值（1/0/true/false）";
+                }
+                case "enum" -> {
+                    if (r.range.length > 0 && !Arrays.asList(r.range).contains(v)) {
+                        return "参数 " + r.name + " 只能为：" + String.join(" / ", r.range);
+                    }
+                    inst.params.put(r.name, v);
+                }
+                case "array" -> inst.params.put(r.name, new ArrayList<>(Arrays.asList(v.split(","))));
+                default -> { // string
+                    int len = v.length();
+                    if (r.min != Integer.MIN_VALUE && len < r.min) return "参数 " + r.name + " 长度不能小于 " + r.min;
+                    if (r.max != Integer.MAX_VALUE && len > r.max) return "参数 " + r.name + " 长度不能大于 " + r.max;
+                    inst.params.put(r.name, v);
+                }
+            }
+        } catch (NumberFormatException e) {
+            return "参数 " + r.name + " 需为" + ("float".equals(r.type) || "double".equals(r.type) ? "小数" : "整数")
+                    + "（或超出范围），收到：" + v;
+        }
+        return null;
+    }
+
+    private Class<? extends Api> findClass(String name) {
+        for (Map.Entry<String, Class<? extends Api>> e : apiClasses.entrySet()) {
+            if (e.getKey().equalsIgnoreCase(name)) return e.getValue();
+        }
+        return null;
+    }
+
+    private Method findMethod(Class<? extends Api> clazz, String name) {
+        for (Method m : interfaceMethods(clazz)) {
+            if (m.getName().equalsIgnoreCase(name)) return m;
+        }
+        return null;
+    }
+
+    /** 一个接口类的全部对外方法：本类声明的 public 非 static 方法（getRules 除外） */
+    private List<Method> interfaceMethods(Class<? extends Api> clazz) {
+        List<Method> list = new ArrayList<>();
+        for (Method m : clazz.getDeclaredMethods()) {
+            int mod = m.getModifiers();
+            if (!Modifier.isPublic(mod) || Modifier.isStatic(mod) || m.isSynthetic() || m.isBridge()) continue;
+            if ("getRules".equals(m.getName())) continue;
+            if (m.getParameterCount() != 0) continue; // 带形参的方法无法用 URL 参数调用，不对外暴露
+            list.add(m);
+        }
+        list.sort(Comparator.comparing(Method::getName));
+        return list;
+    }
+
+    // ---------------- 文档清单（/docs 页的数据来源） ----------------
+
+    private Map<String, Object> manifest() {
+        List<Object> classes = new ArrayList<>();
+        for (Map.Entry<String, Class<? extends Api>> e : apiClasses.entrySet()) {
+            Class<? extends Api> clazz = e.getValue();
+            Map<String, Object> cm = new LinkedHashMap<>();
+            cm.put("class", e.getKey());
+            Title ct = clazz.getAnnotation(Title.class);
+            cm.put("title", ct != null ? ct.value() : e.getKey());
+            Desc cd = clazz.getAnnotation(Desc.class);
+            cm.put("desc", cd != null ? cd.value() : "");
+
+            List<Object> methods = new ArrayList<>();
+            for (Method m : interfaceMethods(clazz)) {
+                Map<String, Object> mm = new LinkedHashMap<>();
+                mm.put("service", e.getKey() + "." + m.getName());
+                mm.put("name", m.getName());
+                Title t = m.getAnnotation(Title.class);
+                mm.put("title", t != null ? t.value() : m.getName());
+                Desc d = m.getAnnotation(Desc.class);
+                mm.put("desc", d != null ? d.value() : "");
+                ReturnNote rn = m.getAnnotation(ReturnNote.class);
+                mm.put("returnNote", rn != null ? rn.value() : "");
+
+                List<Object> ps = new ArrayList<>();
+                try {
+                    Api inst = clazz.getDeclaredConstructor().newInstance();
+                    List<ApiParam> rules = inst.getRules().get(m.getName().toLowerCase());
+                    if (rules != null) {
+                        for (ApiParam r : rules) {
+                            Map<String, Object> pm = new LinkedHashMap<>();
+                            pm.put("name", r.name);
+                            pm.put("type", r.type);
+                            pm.put("require", r.require);
+                            pm.put("def", r.def == null ? "" : r.def);
+                            pm.put("min", r.min == Integer.MIN_VALUE ? null : r.min);
+                            pm.put("max", r.max == Integer.MAX_VALUE ? null : r.max);
+                            pm.put("range", r.range);
+                            pm.put("desc", r.desc);
+                            ps.add(pm);
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                mm.put("params", ps);
+                methods.add(mm);
+            }
+            cm.put("methods", methods);
+            classes.add(cm);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ret", 200);
+        out.put("data", classes);
+        out.put("msg", "");
+        return out;
+    }
+
+    // ---------------- 工具 ----------------
+
+    private void parsePairs(String qs, Map<String, String> out) {
+        for (String pair : qs.split("&")) {
+            if (pair.isEmpty()) continue;
+            int i = pair.indexOf('=');
+            String k = i < 0 ? pair : pair.substring(0, i);
+            String v = i < 0 ? "" : pair.substring(i + 1);
+            try {
+                k = URLDecoder.decode(k, StandardCharsets.UTF_8);
+                v = URLDecoder.decode(v, StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException ignored) {
+            }
+            if (!k.isEmpty()) out.put(k, v);
+        }
+    }
+
+    private void send(HttpExchange ex, int status, String contentType, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", contentType);
+        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        ex.sendResponseHeaders(status, b.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(b);
+        }
+    }
+}
