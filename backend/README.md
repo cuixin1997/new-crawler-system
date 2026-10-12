@@ -41,7 +41,6 @@ backend/
 │   ├── ApiResult.java   统一返回 {ret, data, msg}
 │   ├── ApiException.java 业务异常（throw 即报错）
 │   ├── AuthManager.java  登录与权限引擎（用户/权限组/API分组/规则/会话，持久化到 MySQL auth_* 表）
-│   ├── AdminPage.java    /admin 可视化权限管理页
 │   ├── McpEndpoint.java  /mcp 端点（MCP Streamable HTTP：接口动态映射为 AI 可调用的 tools）
 │   ├── Json.java        极简 JSON 序列化 + 解析
 │   ├── MySql.java       零依赖 MySQL 客户端（纯 JDK 实现 41 号协议：认证/COM_STMT 预处理/参数绑定）
@@ -150,7 +149,7 @@ http://localhost:8080/api/Site/Time
 
 ## 登录与权限管控
 
-多维度权限模型，打开 **<http://localhost:8080/admin>** 可视化管理页即可配置（推荐），
+多维度权限模型，在**前端管理后台 <http://localhost:8080/ui/>**（admin 账号登录后进入 #/admin/* 路由）可视化配置（推荐），
 也可通过 `Auth.*` / `Admin.*` 接口用 curl 操作。首次启动自动创建内置管理员 **admin / admin123**（请尽快改密）。
 
 ### 权限模型（每个接口的生效权限按优先级判定）
@@ -192,7 +191,7 @@ curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
 ```
 
 > Windows 下 curl 传中文参数建议用 `curl -G "$B/" --data-urlencode "name=爬虫组" ...` 避免编码问题；
-> 浏览器 /admin 页面操作不受影响。
+> 浏览器 /ui/ 管理后台页面操作不受影响。
 
 ### 登录状态说明
 
@@ -201,7 +200,7 @@ curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
 - token 有效期默认 7 天（`Admin.TokenExpireSet&hours=N` 可调），**服务重启后全部失效需重新登录**（会话按设计只存内存）
 - **防在线爆破：同一账号连续 5 次密码错误临时锁定 10 分钟**（锁定期间正确密码也拒绝；管理员重置密码可立即解除；MCP 的 pi_login 同样受限）
 - 改用户权限组、删用户、重置密码均**立即生效**（无需重新登录）
-- 在线会话可在 /admin「在线会话」页查看/踢出
+- 在线会话可在前端管理后台（/ui/）查看/踢出
 - 密码为 SHA-256 加盐哈希后存储于 MySQL 的 auth_user 表
 - 忘记 admin 密码：数据库执行 `DELETE FROM auth_user WHERE username='admin'` 后重启，即自动重建 admin/admin123
 - 业务接口内取当前登录用户：`getUsername()`（需登录的接口中恒非空）

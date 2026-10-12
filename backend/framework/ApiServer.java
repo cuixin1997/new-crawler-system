@@ -97,8 +97,10 @@ public class ApiServer {
                 send(ex, 200, "text/html; charset=utf-8", DocsPage.html());
                 return;
             }
+            // 旧内置管理页已删除（由前端 /ui/ 管理后台取代）：/admin 跳转过去，保留旧入口
             if ("/admin".equals(path) || "/admin/".equals(path)) {
-                send(ex, 200, "text/html; charset=utf-8", AdminPage.html());
+                ex.getResponseHeaders().set("Location", "/ui/");
+                ex.sendResponseHeaders(302, -1);
                 return;
             }
             // MCP（Streamable HTTP）：POST=JSON-RPC，GET/DELETE=会话管理

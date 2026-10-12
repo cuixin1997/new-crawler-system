@@ -6,7 +6,7 @@
 
 - `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理、Database.java 数据库管理）
 - `frontend/` — React+Vite+MUI 前端数据平台（`npm run build` 后由后端 `/ui/` 托管；数据表在 DataList.jsx 的 SOURCES 里加）
-- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、MySql+Db 零依赖 MySQL 客户端与门面、DocsPage 文档页、AdminPage 管理页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解）
+- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、MySql+Db 零依赖 MySQL 客户端与门面、DocsPage 文档页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解；管理后台在前端 /ui/，AdminPage 已删）
 - `backend/App.java` — 启动入口，`PORT = 8080`（可命令行传参覆盖）
 - `backend/run.bat` / `stop.bat` — 编译+启动 / 结束占用端口的进程
 - `backend/README.md` — 最完整的使用说明，**扩展功能前先读**
@@ -21,7 +21,7 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 ```
 
 - 一键启动 `run.bat`；停止 `stop.bat`（结束占用 8080 的进程）
-- 验证：<http://localhost:8080/docs>（自动生成的在线文档+调试）；`curl "http://localhost:8080/?s=Site.Index"`；权限管理页 `/admin`（默认 admin/admin123）；MCP 端点 `/mcp`
+- 验证：<http://localhost:8080/docs>（自动生成的在线文档+调试）；`curl "http://localhost:8080/?s=Site.Index"`；前端管理后台 `/ui/`（默认 admin/admin123，旧 /admin 已删除并跳转 /ui/）；MCP 端点 `/mcp`
 - **无热加载**：改完代码必须重启 `run.bat` 才生效
 
 ## 架构规则
