@@ -69,6 +69,7 @@ pre.code{background:#f8f9fb;border:1px solid #e3e8ee;border-radius:8px;padding:1
 <aside class="side">
   <div class="brand">π 在线接口文档<small>自动生成 · 支持在线调试</small></div>
   <input id="kw" class="search" placeholder="搜索接口，如 Site / Demo">
+  <input id="tk" class="search" placeholder="token（调试需登录的接口时填写）" style="color:#a9dc76">
   <nav id="menu" class="menu"></nav>
 </aside>
 <main id="main" class="main"><p class="empty">加载中...</p></main>
@@ -80,6 +81,8 @@ function allMethods(){var arr=[];APIS.forEach(function(c){c.methods.forEach(func
 function byService(sv){var f=null;allMethods().forEach(function(m){if(m.service===sv)f=m});return f}
 
 function init(){
+  var saved=localStorage.getItem('pi_docs_token');
+  if(saved)document.getElementById('tk').value=saved;
   fetch('/apis').then(function(r){return r.json()}).then(function(j){
     APIS=j.data||[];
     draw();
@@ -113,7 +116,7 @@ function select(sv){
   CUR=sv;draw();
   var m=byService(sv);if(!m)return;
   var h='';
-  h+='<h2 class="sv">'+esc(m.service)+'</h2>';
+  h+='<h2 class="sv">'+esc(m.service)+badge(m)+'</h2>';
   h+='<p class="sub">'+esc(m.title)+(m.desc?' — '+esc(m.desc):'')+'</p>';
 
   h+='<div class="card"><h3>请求参数</h3>';
@@ -184,7 +187,16 @@ function testUrl(m){
     var el=document.getElementById('p_'+p.name);
     if(el&&el.value!=='')qs+='&'+encodeURIComponent(p.name)+'='+encodeURIComponent(el.value);
   });
+  var tk=document.getElementById('tk');
+  if(tk&&tk.value.trim())qs+='&token='+encodeURIComponent(tk.value.trim());
   return location.origin+'/?'+qs;
+}
+function badge(m){
+  var a=m&&m.access?m.access:{};
+  if(a.access==='login')return ' <span style="color:#e67e22;font-size:15px">🔒 需登录</span>';
+  if(a.access==='groups')return ' <span style="color:#c0392b;font-size:15px">👥 '+(a.allowGroups||[]).join(' / ')+'</span>';
+  if(a.access==='public')return ' <span style="color:#27ae60;font-size:15px">🌐 公开</span>';
+  return '';
 }
 function sendTest(){
   var m=byService(CUR);if(!m)return;
@@ -317,6 +329,9 @@ function copyUrl(btn){
   copyText(t,btn);
 }
 document.getElementById('kw').addEventListener('input',draw);
+document.getElementById('tk').addEventListener('input',function(){
+  localStorage.setItem('pi_docs_token',this.value.trim());
+});
 document.getElementById('menu').addEventListener('click',function(ev){
   var b=ev.target&&ev.target.closest?ev.target.closest('.mi'):null;
   if(b){select(b.getAttribute('data-sv'))}

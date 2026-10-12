@@ -2,6 +2,9 @@
 out/
 *.class
 
+# 运行时数据（含密码哈希与权限配置，每台机器独立）
+backend/data/
+
 # 工具会话状态（不入库）
 .mimosa/
 .zcode/

@@ -14,6 +14,10 @@ public abstract class Api {
 
     /** 本次请求解析并校验后的参数（由框架注入，只读） */
     protected final Map<String, Object> params = new HashMap<>();
+    /** 本次请求的登录 token（由框架注入：Header token / Authorization Bearer / 参数 token） */
+    protected String token;
+    /** 当前登录会话（token 无效时为 null；用户组以 AuthManager 实时数据为准） */
+    protected AuthManager.Session session;
 
     /**
      * 参数规则：key 为方法名（全小写），value 为该方法的参数列表。
@@ -21,6 +25,18 @@ public abstract class Api {
      */
     public Map<String, List<ApiParam>> getRules() {
         return Collections.emptyMap();
+    }
+
+    // ---------------- 登录状态辅助 ----------------
+
+    /** 本次请求携带的 token（可能为 null） */
+    public String getToken() {
+        return token;
+    }
+
+    /** 当前登录用户名（未登录为 null）——接口需登录时由框架拦截保证非空 */
+    public String getUsername() {
+        return session == null ? null : session.username;
     }
 
     // ---------------- 取参辅助 ----------------

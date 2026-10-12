@@ -22,6 +22,7 @@
 ```
 
 - 接口文档（自动生成，可在线调试）：<http://localhost:8080/docs>
+- 权限管理页（登录/用户/权限组/接口授权）：<http://localhost:8080/admin>（默认账号 admin / admin123）
 - 文档页每个接口都有**调用代码一键复制**：fetch / axios / curl / Python / Markdown 文档五种格式，复制给前端或同事直接用
 - 换端口：改 `App.java` 里的 `PORT`，或命令行 `java -cp out App 9090`
 
@@ -33,17 +34,22 @@ backend/
 ├── stop.bat           停止服务（结束占用端口的进程）
 ├── App.java           启动入口（端口配置）
 ├── framework/         框架核心（一般不用动）
-│   ├── ApiServer.java   HTTP 服务 + ?s=路由 + 参数校验 + 接口自动发现
-│   ├── Api.java         接口基类（getString/getInt 等取参方法）
+│   ├── ApiServer.java   HTTP 服务 + ?s=路由 + 参数校验 + 接口自动发现 + 登录鉴权拦截
+│   ├── Api.java         接口基类（getString/getInt 取参、getUsername 取当前登录用户）
 │   ├── ApiParam.java    参数规则（链式声明）
 │   ├── ApiResult.java   统一返回 {ret, data, msg}
 │   ├── ApiException.java 业务异常（throw 即报错）
-│   ├── Json.java        极简 JSON 序列化
-│   ├── DocsPage.java    /docs 文档页
+│   ├── AuthManager.java  登录与权限引擎（用户/权限组/API分组/规则/会话，持久化到 data/auth.json）
+│   ├── AdminPage.java    /admin 可视化权限管理页
+│   ├── Json.java        极简 JSON 序列化 + 解析
+│   ├── DocsPage.java    /docs 文档页（含权限徽标）
 │   └── Title/Desc/ReturnNote.java  接口元信息注解
-└── api/               业务接口目录（以后在这里写）
-    ├── Site.java        示例：欢迎接口、服务器时间
-    └── Demo.java        模板：回声接口（含完整参数校验示例）
+├── api/               业务接口目录（以后在这里写）
+│   ├── Site.java        示例：欢迎接口、服务器时间
+│   ├── Demo.java        模板：回声接口（含完整参数校验示例）
+│   ├── Auth.java        登录鉴权（Login/Logout/Me/ChangePassword）
+│   └── Admin.java       权限管理（用户/权限组/API分组/规则/会话，仅 admin 组）
+└── data/auth.json     运行时自动生成的权限数据（已 gitignore，勿提交）
 ```
 
 ## 新增一个接口（三步）
@@ -129,8 +135,65 @@ http://localhost:8080/api/Site/Time
 |---|---|
 | 200 | 成功，数据在 data |
 | 400 | 参数错误或业务错误（看 msg） |
+| 401 | 未登录或登录已过期（需 Auth.Login 获取 token） |
+| 403 | 已登录但无权限（所属权限组未被授权） |
 | 404 | 接口类/方法不存在 |
 | 500 | 服务器内部错误 |
+
+## 登录与权限管控
+
+多维度权限模型，打开 **<http://localhost:8080/admin>** 可视化管理页即可配置（推荐），
+也可通过 `Auth.*` / `Admin.*` 接口用 curl 操作。首次启动自动创建内置管理员 **admin / admin123**（请尽快改密）。
+
+### 权限模型（每个接口的生效权限按优先级判定）
+
+1. **接口级规则**（最精确，优先级最高）：如 `Demo.echo` → 仅「爬虫组」可访问 —— 对应"接口1只能权限组1"
+2. **API 分组级规则**（批量）：把一批接口归为 API 分组（成员支持 `类.方法` 精确与 `类.*` 通配），
+   按分组整体授权；一个接口命中多个分组时授权取并集（更宽松的生效）
+3. **默认公开**：没配置任何规则的接口任何人可访问（兼容既有行为）
+
+每个规则的访问级别三选一：`public` 公开 / `login` 需登录（任意账号） / `groups` 需登录且属于指定权限组。
+一个用户只属一个权限组；**admin 组为超级管理员**，永远拥有全部权限，`Admin.*` 管理接口仅 admin 组可用。
+
+### 快速上手（curl）
+
+```bash
+B=http://localhost:8080
+
+# 1. 登录拿 token（同一账号重复登录会踢掉旧 token，单点在线）
+TK=$(curl -s "$B/?s=Auth.Login&username=admin&password=admin123" | grep -o '"token":"[^"]*' | cut -d'"' -f4)
+
+# 2. 携带 token 调用受控接口（三种方式任选）
+curl "$B/?s=Admin.Overview&token=$TK"                # 参数
+curl -H "token: $TK" "$B/?s=Admin.UserList"          # Header token
+curl -H "Authorization: Bearer $TK" "$B/?s=Admin.UserList"
+
+# 3. 完整配置流：建组 → 建用户 → 限某接口仅该组
+curl "$B/?s=Admin.GroupAdd&name=爬虫组&desc=爬虫业务&token=$TK"
+curl "$B/?s=Admin.UserAdd&username=u1&password=123456&group=爬虫组&token=$TK"
+curl "$B/?s=Admin.RuleSetService&service=Demo.echo&access=groups&allowGroups=爬虫组&token=$TK"
+# 此时：无 token 访问 Demo.echo → ret=401；u1 → 200；其他组用户 → 403；admin → 200
+
+# 4. API 分组批量授权（组内接口一次配置）
+curl "$B/?s=Admin.ApiGroupAdd&name=爬虫接口&apis=Crawler.*&token=$TK"
+curl "$B/?s=Admin.RuleSetApiGroup&apiGroup=爬虫接口&access=login&token=$TK"   # 整组需登录
+
+# 5. 撤销规则（恢复默认公开）
+curl "$B/?s=Admin.RuleDelService&service=Demo.echo&token=$TK"
+curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
+```
+
+> Windows 下 curl 传中文参数建议用 `curl -G "$B/" --data-urlencode "name=爬虫组" ...` 避免编码问题；
+> 浏览器 /admin 页面操作不受影响。
+
+### 登录状态说明
+
+- token 有效期默认 7 天（`Admin.TokenExpireSet&hours=N` 可调），**服务重启后全部失效需重新登录**
+- 改用户权限组、删用户、重置密码均**立即生效**（无需重新登录）
+- 会话只存在内存：更安全，也意味着重启即下线；在线会话可在 /admin「在线会话」页查看/踢出
+- 密码为 SHA-256 加盐哈希后存储于 `data/auth.json`（该文件已 gitignore，切勿提交）
+- 忘记 admin 密码：停止服务 → 删除 `backend/data/auth.json` → 重启，即重置为 admin/admin123
+- 业务接口内取当前登录用户：`getUsername()`（需登录的接口中恒非空）
 
 ## 常见问题
 

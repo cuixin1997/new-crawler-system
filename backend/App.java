@@ -19,6 +19,7 @@ public class App {
             }
         }
         try {
+            framework.AuthManager.load(); // 加载用户/权限配置（首次自动初始化 admin 账号）
             new ApiServer(port).start();
         } catch (java.net.BindException e) {
             System.out.println("[错误] 端口 " + port + " 已被占用：可能已经有一个服务在运行。");

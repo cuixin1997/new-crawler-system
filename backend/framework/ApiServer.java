@@ -95,6 +95,10 @@ public class ApiServer {
                 send(ex, 200, "text/html; charset=utf-8", DocsPage.html());
                 return;
             }
+            if ("/admin".equals(path) || "/admin/".equals(path)) {
+                send(ex, 200, "text/html; charset=utf-8", AdminPage.html());
+                return;
+            }
             if ("/favicon.ico".equals(path)) {
                 ex.sendResponseHeaders(204, -1);
                 return;
@@ -132,7 +136,17 @@ public class ApiServer {
             if (service == null || service.isEmpty()) service = defaultService();
             service = service.trim();
 
-            send(ex, 200, "application/json; charset=utf-8", invoke(service, raw).toJson());
+            // 提取登录 token（框架专用参数，不注入业务接口）：Header token / Authorization Bearer / 参数 token
+            String token = ex.getRequestHeaders().getFirst("token");
+            if (token == null || token.isEmpty()) {
+                String bearer = ex.getRequestHeaders().getFirst("Authorization");
+                if (bearer != null && bearer.toLowerCase().startsWith("bearer ")) token = bearer.substring(7).trim();
+            }
+            if (token == null || token.isEmpty()) token = raw.remove("token");
+            else raw.remove("token");
+            if (token != null && token.isEmpty()) token = null;
+
+            send(ex, 200, "application/json; charset=utf-8", invoke(service, raw, token).toJson());
         } catch (Exception e) {
             e.printStackTrace();
             try {
@@ -150,8 +164,8 @@ public class ApiServer {
         return apiClasses.keySet().stream().findFirst().map(c -> c + ".Index").orElse("Site.Index");
     }
 
-    /** 调用一个接口服务：定位类与方法 -> 校验参数 -> 反射执行 -> 统一返回 */
-    private ApiResult invoke(String service, Map<String, String> raw) {
+    /** 调用一个接口服务：定位类与方法 -> 登录鉴权 -> 校验参数 -> 反射执行 -> 统一返回 */
+    private ApiResult invoke(String service, Map<String, String> raw, String token) {
         int dot = service.lastIndexOf('.');
         if (dot <= 0 || dot == service.length() - 1) {
             return ApiResult.fail(400, "非法的服务名：" + service + "，格式应为 类名.方法名");
@@ -168,12 +182,18 @@ public class ApiServer {
             return ApiResult.fail(404, "接口方法不存在：" + service);
         }
 
+        // 登录与权限拦截：放行返回 null（未配置规则的接口默认公开）
+        ApiResult denied = AuthManager.check(service, token);
+        if (denied != null) return denied;
+
         Api inst;
         try {
             inst = clazz.getDeclaredConstructor().newInstance();
         } catch (Exception e) {
             return ApiResult.fail(500, "接口类实例化失败（需要 public 类和无参构造）：" + clazz.getName());
         }
+        inst.token = token;
+        inst.session = AuthManager.session(token);
 
         // 按规则校验并注入参数
         List<ApiParam> rules = inst.getRules().get(methodName.toLowerCase());
@@ -307,6 +327,8 @@ public class ApiServer {
                 mm.put("desc", d != null ? d.value() : "");
                 ReturnNote rn = m.getAnnotation(ReturnNote.class);
                 mm.put("returnNote", rn != null ? rn.value() : "");
+                // 生效权限（公开/需登录/限组），供 /docs 徽标与 /admin 授权页展示
+                mm.put("access", AuthManager.effective(e.getKey() + "." + m.getName()));
 
                 List<Object> ps = new ArrayList<>();
                 try {
