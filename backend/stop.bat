@@ -8,9 +8,9 @@ echo ============================================
 
 set FOUND=0
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":%PORT%" ^| findstr "LISTENING"') do (
-    set FOUND=1
     echo 正在结束进程 PID %%a ...
-    taskkill /F /PID %%a
+    taskkill /F /PID %%a >nul 2>&1
+    set FOUND=1
 )
 
 if "%FOUND%"=="0" (
