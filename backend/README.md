@@ -22,6 +22,7 @@
 ```
 
 - 接口文档（自动生成，可在线调试）：<http://localhost:8080/docs>
+- 文档页每个接口都有**调用代码一键复制**：fetch / axios / curl / Python / Markdown 文档五种格式，复制给前端或同事直接用
 - 换端口：改 `App.java` 里的 `PORT`，或命令行 `java -cp out App 9090`
 
 ## 目录结构

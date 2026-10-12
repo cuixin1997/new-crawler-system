@@ -54,6 +54,11 @@ td code,.url code{font-family:Consolas,monospace;background:#f2f4f7;padding:1px 
 button.btn{background:#1663c7;color:#fff;border:0;border-radius:6px;padding:8px 22px;font-size:14px;cursor:pointer}
 button.btn:hover{background:#0f51a4}
 pre.resp{background:#1e242c;color:#a9dc76;border-radius:8px;padding:14px;font-size:13px;font-family:Consolas,monospace;overflow:auto;max-height:420px;white-space:pre-wrap;word-break:break-all;margin-top:12px}
+.lang-tabs{display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle}
+.lang-tab{font-size:12px;border:1px solid #c4cfda;background:#fff;color:#57606a;border-radius:5px;padding:3px 10px;cursor:pointer}
+.lang-tab:hover{border-color:#1663c7;color:#1663c7}
+.lang-tab.on{background:#1663c7;color:#fff;border-color:#1663c7}
+pre.code{background:#f8f9fb;border:1px solid #e3e8ee;border-radius:8px;padding:14px;font-size:13px;font-family:Consolas,monospace;overflow:auto;white-space:pre-wrap;word-break:break-all;color:#2c3e50;margin-top:10px}
 .empty{padding:40px;color:#95a5a6}
 .copy{font-size:12px;border:1px solid #b9c4cf;background:#fff;color:#57606a;border-radius:5px;padding:3px 10px;cursor:pointer;margin-left:8px}
 @media (max-width:820px){.layout{flex-direction:column}.side{width:100%}.menu{max-height:240px}}
@@ -145,6 +150,15 @@ function select(sv){
   h+='<div class="card"><h3>请求示例 <button class="copy" onclick="copyUrl(this)">复制</button></h3>'
     +'<div class="url" id="exurl"><code>GET <a href="'+url+'" target="_blank">'+esc(url)+'</a></code></div></div>';
 
+  h+='<div class="card"><h3>调用代码<span class="lang-tabs" id="langTabs">'
+    +'<button class="lang-tab" data-lang="fetch" onclick="setLang(this)">fetch</button>'
+    +'<button class="lang-tab" data-lang="axios" onclick="setLang(this)">axios</button>'
+    +'<button class="lang-tab" data-lang="curl" onclick="setLang(this)">curl</button>'
+    +'<button class="lang-tab" data-lang="python" onclick="setLang(this)">Python</button>'
+    +'<button class="lang-tab" data-lang="md" onclick="setLang(this)">文档</button>'
+    +'</span><button class="copy" style="margin-left:12px" onclick="copyCode(this)">一键复制</button></h3>'
+    +'<pre class="code" id="codeBlock"></pre></div>';
+
   h+='<div class="card"><h3>在线调试</h3>';
   m.params.forEach(function(p){
     h+='<div class="row"><label>'+(p.require?'<span class="req">*</span> ':'')+'<code>'+esc(p.name)+'</code>（'
@@ -156,6 +170,7 @@ function select(sv){
   h+='</div>';
 
   document.getElementById('main').innerHTML=h;
+  renderCode();
 }
 
 function sampleUrl(m){
@@ -187,10 +202,119 @@ function sendTest(){
   var link=document.getElementById('exurl');
   if(link)link.innerHTML='<code>GET <a href="'+url+'" target="_blank">'+esc(url)+'</a></code>';
 }
+var NL=String.fromCharCode(10);
+var LANG='fetch';
+function sampleVal(p){
+  if(p.def!==''&&p.def!=null){
+    if(p.type==='int'||p.type==='long'){var n=parseInt(p.def,10);return isNaN(n)?p.def:n}
+    if(p.type==='float'){var f=parseFloat(p.def);return isNaN(f)?p.def:f}
+    if(p.type==='bool'){return p.def==='1'||p.def==='true'}
+    return p.def;
+  }
+  if(p.type==='int'||p.type==='long') return 1;
+  if(p.type==='float') return 1.5;
+  if(p.type==='bool') return true;
+  if(p.type==='array') return 'a,b';
+  if(p.type==='enum') return (p.range&&p.range.length)?p.range[0]:'x';
+  return 'hello';
+}
+function buildKv(m){
+  var kv={s:m.service};
+  m.params.forEach(function(p){kv[p.name]=sampleVal(p)});
+  return kv;
+}
+function kvQuery(kv){
+  var a=[];
+  for(var k in kv){a.push(encodeURIComponent(k)+'='+encodeURIComponent(kv[k]))}
+  return a.join('&');
+}
+function genCode(m,lang){
+  var kv=buildKv(m);
+  var url=location.origin+'/?'+kvQuery(kv);
+  if(lang==='curl'){return 'curl "'+url+'"'}
+  if(lang==='fetch'){
+    return ['fetch("'+url+'")',
+      '  .then(function(r){return r.json()})',
+      '  .then(function(j){',
+      '    if(j.ret===200){ console.log(j.data) }',
+      '    else{ console.error(j.msg) }',
+      '  });'].join(NL);
+  }
+  if(lang==='axios'){
+    return ['// 需先引入 axios',
+      'axios.get("'+location.origin+'/?", { params: '+JSON.stringify(kv)+' })',
+      '  .then(function(r){ console.log(r.data) })',
+      '  .catch(function(e){ console.error(e) });'].join(NL);
+  }
+  if(lang==='python'){
+    var pd=[];
+    for(var k in kv){
+      var v=kv[k];
+      var repr=typeof v==='string'?("'"+v+"'"):(v===true?'True':(v===false?'False':v));
+      pd.push("'"+k+"': "+repr);
+    }
+    return ['import requests',
+      '',
+      "r = requests.get('"+location.origin+"/?', params={"+pd.join(', ')+'})',
+      'print(r.json())'].join(NL);
+  }
+  // Markdown 文档
+  var md=[];
+  md.push('## '+m.service+(m.title&&m.title!==m.service?' '+m.title:''));
+  if(m.desc){md.push(m.desc)}
+  md.push('');
+  md.push('- 请求：GET '+location.origin+'/?s='+encodeURIComponent(m.service));
+  md.push('- 返回：`{ "ret": 200, "data": {...}, "msg": "" }`');
+  if(m.params.length){
+    md.push('');
+    md.push('**参数**');
+    md.push('');
+    md.push('| 参数 | 类型 | 必填 | 默认 | 说明 |');
+    md.push('| --- | --- | --- | --- | --- |');
+    m.params.forEach(function(p){
+      md.push('| '+p.name+' | '+p.type+' | '+(p.require?'是':'否')+' | '+(p.def||'-')+' | '+(p.desc||'')+' |');
+    });
+  }
+  if(m.returnNote){
+    md.push('');
+    md.push('**返回字段**');
+    m.returnNote.split(';').forEach(function(r2){r2=r2.trim();if(r2){md.push('- '+r2)}});
+  }
+  md.push('');
+  md.push('请求示例：'+url);
+  return md.join(NL);
+}
+function renderCode(){
+  var m=byService(CUR);if(!m)return;
+  var pre=document.getElementById('codeBlock');if(!pre)return;
+  pre.textContent=genCode(m,LANG);
+  var tabs=document.getElementById('langTabs');if(!tabs)return;
+  tabs.querySelectorAll('.lang-tab').forEach(function(b){
+    b.className='lang-tab'+(b.getAttribute('data-lang')===LANG?' on':'');
+  });
+}
+function setLang(btn){LANG=btn.getAttribute('data-lang');renderCode()}
+function copyText(t,btn,resetLabel){
+  var done=function(){btn.textContent='已复制';setTimeout(function(){btn.textContent=resetLabel||'复制'},1500)};
+  var fail=function(){btn.textContent='复制失败';setTimeout(function(){btn.textContent=resetLabel||'复制'},1500)};
+  var legacy=function(){
+    var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.select();
+    var ok=false;try{ok=document.execCommand('copy')}catch(e){}
+    document.body.removeChild(ta);
+    ok?done():fail();
+  };
+  if(navigator.clipboard&&window.isSecureContext){
+    // clipboard API 失败（如页面未聚焦）时降级到 execCommand
+    navigator.clipboard.writeText(t).then(done,function(){legacy()});
+  }else{
+    legacy();
+  }
+}
+function copyCode(btn){copyText(document.getElementById('codeBlock').textContent,btn,'一键复制')}
 function copyUrl(btn){
   var t=document.getElementById('exurl').textContent.replace(/^GET\\s*/,'').trim();
-  if(navigator.clipboard)navigator.clipboard.writeText(t);
-  btn.textContent='已复制';setTimeout(function(){btn.textContent='复制'},1500);
+  copyText(t,btn);
 }
 document.getElementById('kw').addEventListener('input',draw);
 document.getElementById('menu').addEventListener('click',function(ev){
