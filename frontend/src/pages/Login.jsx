@@ -3,9 +3,12 @@ import {
   Box, Button, Card, CardContent, TextField, Typography, Alert,
 } from '@mui/material';
 import LoginIcon from '@mui/icons-material/Login';
+import { useNavigate } from 'react-router-dom';
 import { api, setLogin } from '../api.js';
+import { homePath } from '../App.jsx';
 
-export default function Login({ onOk }) {
+export default function Login() {
+  const nav = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
@@ -22,7 +25,8 @@ export default function Login({ onOk }) {
     try {
       const data = await api('Auth.Login', { username, password }, { silent: true });
       setLogin(data.token, { username: data.username, group: data.group });
-      onOk();
+      // 按权限组分流：admin 组进管理后台，普通用户进数据门户
+      nav(homePath(), { replace: true });
     } catch (ex) {
       setErr(ex.message);
     } finally {

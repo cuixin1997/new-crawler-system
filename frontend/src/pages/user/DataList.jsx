@@ -3,7 +3,8 @@ import {
   Alert, Box, Card, CardContent, Chip, CircularProgress, Stack, Tab, Tabs, Typography,
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
-import { api, fetchApis } from '../api.js';
+import { api, fetchApis } from '../../api.js';
+import PageHeader from '../../PageHeader.jsx';
 
 // 数据源定义：爬虫业务接口就绪后，在这里加一个 tab 即可接入新数据表
 const SOURCES = [
@@ -86,12 +87,10 @@ export default function DataList() {
 
   return (
     <Stack>
-      <Box sx={{ mb: 1 }}>
-        <Typography variant="h6">数据展示</Typography>
-        <Typography variant="body2" color="text.secondary">
-          表格支持排序 / 快速筛选 / 分页，右上角可导出 CSV（爬虫业务接口就绪后在 SOURCES 中加一个数据源即可）
-        </Typography>
-      </Box>
+      <PageHeader
+        title="数据展示"
+        subtitle="表格支持排序 / 快速筛选 / 分页，右上角可导出 CSV（爬虫业务接口就绪后在 SOURCES 中加一个数据源即可）"
+      />
       <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
         {SOURCES.map((s) => (
           <Tab key={s.key} label={s.label} />

@@ -265,9 +265,15 @@ Map<String, Object> ping = Db.ping();   // {ok, serverVersion, latencyMs, host, 
 
 ## 前端数据平台（frontend/，React + Vite + MUI）
 
-`frontend/` 是数据平台前端（MUI 组件库），登录对接本系统 token 体系：
-数据概览（统计卡片 + 权限分布图表）、数据展示（DataGrid 表格：排序/筛选/分页/CSV 导出）。
-爬虫业务接口就绪后在 `frontend/src/pages/DataList.jsx` 的 `SOURCES` 数组里加一个数据源即可接入新表。
+`frontend/` 是数据平台前端（React 19 + Vite + MUI v9 + React Router），**admin/user 双路由结构**，
+登录对接本系统 token 体系，登录后按权限组自动分流：
+
+- **`#/admin/*` 管理后台**（仅 admin 组，路由守卫拦截普通用户）：
+  系统概览（统计卡直达）、用户管理（增删/改组/重置密码）、权限组管理、API 分组（含批量授权）、
+  接口授权（接口级精确规则，优先级最高）
+- **`#/user/*` 用户门户**（任何登录用户）：数据概览（统计 + 权限分布图表）、数据展示
+  （DataGrid：排序/筛选/分页/CSV 导出）；admin 组用户可从顶栏一键切回管理后台
+- 普通用户调 `Admin.*` 接口被后端拦 403，页面显示权限提示——前后端双重权限防护
 
 ```bash
 cd frontend
@@ -278,7 +284,7 @@ npm run build        # 生产构建 → frontend/dist
 
 - 构建后由后端托管，访问 **<http://localhost:8080/ui/>**（无需额外部署，run.bat 一个进程全搞定）
 - 未构建时访问 /ui/ 会显示构建提示页
-- 数据权限即登录账号的权限：普通账号看不到 admin 数据（页面会显示权限提示）
+- 爬虫业务接口就绪后在 `frontend/src/pages/user/DataList.jsx` 的 `SOURCES` 数组里加一个数据源即可接入新表
 
 ## MCP 接入（让 AI 直接调用全部接口）
 

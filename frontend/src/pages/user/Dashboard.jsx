@@ -7,7 +7,8 @@ import GroupWorkIcon from '@mui/icons-material/GroupWork';
 import RuleIcon from '@mui/icons-material/Rule';
 import OnlinePredictionIcon from '@mui/icons-material/OnlinePrediction';
 import { BarChart } from '@mui/x-charts/BarChart';
-import { api, fetchApis } from '../api.js';
+import { api, fetchApis } from '../../api.js';
+import PageHeader from '../../PageHeader.jsx';
 
 const ACCESS_LABEL = { public: '公开', login: '需登录', groups: '限权限组' };
 
@@ -47,12 +48,7 @@ export default function Dashboard() {
 
   return (
     <Stack spacing={3}>
-      <Box>
-        <Typography variant="h6">数据概览</Typography>
-        <Typography variant="body2" color="text.secondary">
-          爬虫任务与平台运行情况（爬虫业务接口就绪后，此处接入任务/数据统计）
-        </Typography>
-      </Box>
+      <PageHeader title="数据概览" subtitle="爬虫任务与平台运行情况（爬虫业务接口就绪后，此处接入任务/数据统计）" />
 
       {overviewErr ? (
         <Alert severity="info">
