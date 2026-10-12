@@ -40,7 +40,7 @@ backend/
 │   ├── ApiParam.java    参数规则（链式声明）
 │   ├── ApiResult.java   统一返回 {ret, data, msg}
 │   ├── ApiException.java 业务异常（throw 即报错）
-│   ├── AuthManager.java  登录与权限引擎（用户/权限组/API分组/规则/会话，持久化到 data/auth.json）
+│   ├── AuthManager.java  登录与权限引擎（用户/权限组/API分组/规则/会话，持久化到 MySQL auth_* 表）
 │   ├── AdminPage.java    /admin 可视化权限管理页
 │   ├── McpEndpoint.java  /mcp 端点（MCP Streamable HTTP：接口动态映射为 AI 可调用的 tools）
 │   ├── Json.java        极简 JSON 序列化 + 解析
@@ -55,9 +55,9 @@ backend/
 │   ├── Database.java    数据库管理（Ping/Tables/SQL控制台/Reload，仅 admin 组）
 │   └── Admin.java       权限管理（用户/权限组/API分组/规则/会话，仅 admin 组）
 └── data/
-    ├── auth.json        运行时自动生成的权限数据（已 gitignore，勿提交）
     ├── db.json          数据库连接配置（含密码，已 gitignore；模板见 db.example.json）
-    └── db.example.json  数据库配置模板（入库）
+    ├── db.example.json  数据库配置模板（入库）
+    └── auth.json.bak    旧文件版权限数据备份（首次启动已自动迁移 MySQL，均 gitignored）
 ```
 
 ## 新增一个接口（三步）
@@ -196,11 +196,13 @@ curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
 
 ### 登录状态说明
 
-- token 有效期默认 7 天（`Admin.TokenExpireSet&hours=N` 可调），**服务重启后全部失效需重新登录**
+- **权限数据（用户/组/规则/配置项）全部存于 MySQL 的 auth_\* 六张表**，启动时自动建表并加载；
+  旧 data/auth.json 首次启动自动迁移并备份为 auth.json.bak；**数据库不可用时服务启动失败**（绝不静默降级成默认账号）
+- token 有效期默认 7 天（`Admin.TokenExpireSet&hours=N` 可调），**服务重启后全部失效需重新登录**（会话按设计只存内存）
 - 改用户权限组、删用户、重置密码均**立即生效**（无需重新登录）
-- 会话只存在内存：更安全，也意味着重启即下线；在线会话可在 /admin「在线会话」页查看/踢出
-- 密码为 SHA-256 加盐哈希后存储于 `data/auth.json`（该文件已 gitignore，切勿提交）
-- 忘记 admin 密码：停止服务 → 删除 `backend/data/auth.json` → 重启，即重置为 admin/admin123
+- 在线会话可在 /admin「在线会话」页查看/踢出
+- 密码为 SHA-256 加盐哈希后存储于 MySQL 的 auth_user 表
+- 忘记 admin 密码：数据库执行 `DELETE FROM auth_user WHERE username='admin'` 后重启，即自动重建 admin/admin123
 - 业务接口内取当前登录用户：`getUsername()`（需登录的接口中恒非空）
 
 ## 数据库（MySQL，零依赖直连）
@@ -262,6 +264,7 @@ Map<String, Object> ping = Db.ping();   // {ok, serverVersion, latencyMs, host, 
 
 > 另可在 MCP 客户端配置 `mysql` 服务器（uvx mysql-mcp-server，见根目录 `zcode.json`，
 > 内含密码已 gitignore）让 AI 直接管理数据库。
+> 权限数据也在库里：`auth_user` / `auth_group` / `auth_api_group(_apis)` / `auth_rule` / `auth_setting`。
 
 ## 前端数据平台（frontend/，React + Vite + MUI）
 
@@ -332,6 +335,7 @@ JSON Schema），直接生成参数调用，无需查文档。
 - **新增接口类不显示**：类必须继承 `framework.Api`、是 public 的、有无参构造，且放在 `api/` 目录
 - **接口返回 NaN/Infinity**：JSON 标准不支持这两个值，框架会自动序列化为 `null`
 - **调数据库报「数据库未配置」**：创建 `backend/data/db.json`（格式见 `data/db.example.json`），改完调 `Database.Reload` 或重启
+- **启动提示「权限数据存于 MySQL，但加载失败」**：数据库不可用——检查 data/db.json 配置、网络与 MySQL 状态后重启（权限数据全在库里，服务不做静默降级）
 - **控制台中文乱码**：不影响接口返回（接口永远是 UTF-8 JSON），只是显示问题
 
 ## 与 PhalApi（π框架）的对应关系

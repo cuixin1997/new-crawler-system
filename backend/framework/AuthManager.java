@@ -17,7 +17,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 登录与权限管控引擎（零依赖，配置持久化到 data/auth.json）。
+ * 登录与权限管控引擎（零依赖，数据持久化到 MySQL 的 auth_* 表；旧 data/auth.json 首次启动自动迁移并备份）。
  *
  * 权限模型（多维度，精确优先）：
  * <ol>
@@ -41,6 +41,7 @@ public final class AuthManager {
     public static final String ADMIN_GROUP = "admin";
     /** 内置管理员账号（不可删除），首次启动默认密码 admin123 */
     public static final String ADMIN_USER = "admin";
+    /** 旧版文件持久化路径：仅作一次性迁移源（迁完备份为 auth.json.bak） */
     private static final Path DATA_FILE = Path.of("data", "auth.json");
     private static final long DEFAULT_TOKEN_HOURS = 168; // 7 天
 
@@ -116,30 +117,114 @@ public final class AuthManager {
 
     // ---------------- 初始化与持久化 ----------------
 
-    /** 启动时调用：文件存在则加载，否则初始化默认数据（admin 组 + admin 账号）并保存 */
+    /**
+     * 启动时调用：自动建表 → 从 MySQL 加载。数据库无用户数据时：
+     * 存在旧 data/auth.json 则一次性迁移（原文件备份为 auth.json.bak），否则初始化默认数据。
+     * 数据库不可用直接抛错终止启动——权限数据全在库里，绝不静默降级成默认管理员。
+     */
     public static synchronized void load() {
-        if (Files.exists(DATA_FILE)) {
-            try {
-                applyLoaded(Json.readMap(Files.readString(DATA_FILE, StandardCharsets.UTF_8)));
-            } catch (Exception e) {
-                // 配置损坏时备份旧文件并重建默认数据，保证服务可启动
-                System.out.println("[警告] auth.json 解析失败（" + e + "），已备份为 auth.json.bak 并重建默认配置");
-                try {
-                    Files.move(DATA_FILE, DATA_FILE.resolveSibling("auth.json.bak"),
-                            StandardCopyOption.REPLACE_EXISTING);
-                } catch (IOException ignored) {
+        try {
+            ensureTables();
+            if (!loadFromDb()) {
+                if (Files.exists(DATA_FILE)) {
+                    applyLoaded(Json.readMap(Files.readString(DATA_FILE, StandardCharsets.UTF_8)));
+                    save();
+                    try {
+                        Files.move(DATA_FILE, DATA_FILE.resolveSibling("auth.json.bak"),
+                                StandardCopyOption.REPLACE_EXISTING);
+                    } catch (IOException ignored) {
+                    }
+                    System.out.println("[权限] 已把 data/auth.json 迁移到 MySQL（原文件备份为 auth.json.bak）");
+                } else {
+                    initDefaults();
+                    save();
+                    System.out.println("[权限] 首次初始化：内置管理员账号 admin / admin123（请登录后尽快修改密码）");
                 }
-                initDefaults();
-                save();
             }
-        } else {
-            initDefaults();
-            save();
-            System.out.println("[权限] 首次初始化：内置管理员账号 admin / admin123（请登录后尽快修改密码）");
+            ensureBuiltin();
+            System.out.println("[权限] 已从 MySQL 加载：用户 " + users.size() + " 个，权限组 "
+                    + groups.size() + " 个，API 分组 " + apiGroups.size() + " 个，接口规则 "
+                    + (serviceRules.size() + apiGroupRules.size()) + " 条");
+        } catch (Exception e) {
+            throw new RuntimeException("[错误] 权限数据存于 MySQL，但加载失败：" + e.getMessage()
+                    + "。请检查 backend/data/db.json 与数据库连通性后重启。", e);
         }
-        ensureBuiltin();
-        System.out.println("[权限] 已加载 data/auth.json：用户 " + users.size() + " 个，权限组 "
-                + groups.size() + " 个，API 分组 " + apiGroups.size() + " 个，接口规则 " + serviceRules.size() + " 条");
+    }
+
+    /** 建 auth_* 六张表（幂等；group/desc 是 MySQL 保留字，列名用 grp/descr） */
+    private static void ensureTables() {
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_user (username VARCHAR(32) PRIMARY KEY,"
+                + " salt CHAR(32) NOT NULL, hash CHAR(64) NOT NULL, grp VARCHAR(64) NOT NULL,"
+                + " created_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台用户'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_group (name VARCHAR(64) PRIMARY KEY,"
+                + " descr VARCHAR(255) NOT NULL DEFAULT '') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限组'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_api_group (name VARCHAR(64) PRIMARY KEY,"
+                + " descr VARCHAR(255) NOT NULL DEFAULT '') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='API 分组'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_api_group_apis (group_name VARCHAR(64) NOT NULL,"
+                + " api VARCHAR(128) NOT NULL, PRIMARY KEY (group_name, api))"
+                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='API 分组成员（类.方法 / 类.* / *）'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_rule (scope VARCHAR(16) NOT NULL,"
+                + " target VARCHAR(128) NOT NULL, access VARCHAR(16) NOT NULL,"
+                + " allow_groups VARCHAR(2048) NOT NULL DEFAULT '', PRIMARY KEY (scope, target))"
+                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='访问规则（scope=service/apiGroup，access=public/login/groups）'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_setting (k VARCHAR(32) PRIMARY KEY,"
+                + " v VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='配置项（如 tokenExpireHours）'");
+    }
+
+    /** 从 MySQL 读入内存模型；库中无任何用户（空库/新装）返回 false */
+    private static boolean loadFromDb() {
+        users.clear();
+        groups.clear();
+        apiGroups.clear();
+        serviceRules.clear();
+        apiGroupRules.clear();
+        for (Map<String, Object> r : Db.query("SELECT username, salt, hash, grp, created_at FROM auth_user")) {
+            User u = new User();
+            u.username = str(r.get("username"));
+            u.salt = str(r.get("salt"));
+            u.hash = str(r.get("hash"));
+            u.group = str(r.get("grp"));
+            u.createdAt = asLong(r.get("created_at"), 0);
+            if (!u.username.isEmpty() && !u.salt.isEmpty() && !u.hash.isEmpty()) users.add(u);
+        }
+        if (users.isEmpty()) return false;
+        for (Map<String, Object> r : Db.query("SELECT name, descr FROM auth_group ORDER BY name")) {
+            Group g = new Group();
+            g.name = str(r.get("name"));
+            g.desc = str(r.get("descr"));
+            if (!g.name.isEmpty()) groups.add(g);
+        }
+        Map<String, ApiGroup> agm = new LinkedHashMap<>();
+        for (Map<String, Object> r : Db.query("SELECT name, descr FROM auth_api_group ORDER BY name")) {
+            ApiGroup g = new ApiGroup();
+            g.name = str(r.get("name"));
+            g.desc = str(r.get("descr"));
+            if (!g.name.isEmpty()) {
+                apiGroups.add(g);
+                agm.put(g.name, g);
+            }
+        }
+        for (Map<String, Object> r : Db.query("SELECT group_name, api FROM auth_api_group_apis ORDER BY group_name, api")) {
+            ApiGroup g = agm.get(str(r.get("group_name")));
+            String api = str(r.get("api")).trim();
+            if (g != null && !api.isEmpty()) g.apis.add(api);
+        }
+        for (Map<String, Object> r : Db.query("SELECT scope, target, access, allow_groups FROM auth_rule")) {
+            Rule x = new Rule();
+            x.target = str(r.get("target"));
+            x.access = str(r.get("access"));
+            for (String g : str(r.get("allow_groups")).split(",")) {
+                if (!g.trim().isEmpty()) x.allowGroups.add(g.trim());
+            }
+            if (!x.target.isEmpty() && List.of("public", "login", "groups").contains(x.access)) {
+                if ("apiGroup".equals(str(r.get("scope")))) apiGroupRules.add(x);
+                else serviceRules.add(x);
+            }
+        }
+        for (Map<String, Object> r : Db.query("SELECT v FROM auth_setting WHERE k = ?", "tokenExpireHours")) {
+            tokenExpireHours = asLong(r.get("v"), DEFAULT_TOKEN_HOURS);
+        }
+        return true;
     }
 
     private static void initDefaults() {
@@ -231,23 +316,35 @@ public final class AuthManager {
         }
     }
 
-    /** 保存全部配置（先写临时文件再替换，避免写坏原文件） */
+    /** 全量写回 MySQL（数据量极小，整表重写最简单可靠；所有值参数绑定） */
     public static synchronized void save() {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("tokenExpireHours", tokenExpireHours);
-        m.put("groups", groups);
-        m.put("users", users);
-        m.put("apiGroups", apiGroups);
-        m.put("serviceRules", ruleInfos(serviceRules));
-        m.put("apiGroupRules", ruleInfos(apiGroupRules));
-        try {
-            Files.createDirectories(DATA_FILE.getParent());
-            Path tmp = DATA_FILE.resolveSibling("auth.json.tmp");
-            Files.writeString(tmp, Json.write(m), StandardCharsets.UTF_8);
-            Files.move(tmp, DATA_FILE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
-            throw new ApiException(500, "权限配置保存失败：" + e.getMessage());
+        Db.execute("DELETE FROM auth_user");
+        Db.execute("DELETE FROM auth_group");
+        Db.execute("DELETE FROM auth_api_group");
+        Db.execute("DELETE FROM auth_api_group_apis");
+        Db.execute("DELETE FROM auth_rule");
+        Db.execute("DELETE FROM auth_setting");
+        for (User u : users) {
+            Db.execute("INSERT INTO auth_user (username, salt, hash, grp, created_at) VALUES (?, ?, ?, ?, ?)",
+                    u.username, u.salt, u.hash, u.group, u.createdAt);
         }
+        for (Group g : groups) {
+            Db.execute("INSERT INTO auth_group (name, descr) VALUES (?, ?)", g.name, g.desc);
+        }
+        for (ApiGroup g : apiGroups) {
+            Db.execute("INSERT INTO auth_api_group (name, descr) VALUES (?, ?)", g.name, g.desc);
+            for (String api : g.apis) {
+                Db.execute("INSERT INTO auth_api_group_apis (group_name, api) VALUES (?, ?)", g.name, api);
+            }
+        }
+        for (Rule r : serviceRules) insertRule("service", r);
+        for (Rule r : apiGroupRules) insertRule("apiGroup", r);
+        Db.execute("INSERT INTO auth_setting (k, v) VALUES ('tokenExpireHours', ?)", String.valueOf(tokenExpireHours));
+    }
+
+    private static void insertRule(String scope, Rule r) {
+        Db.execute("INSERT INTO auth_rule (scope, target, access, allow_groups) VALUES (?, ?, ?, ?)",
+                scope, r.target, r.access, String.join(",", r.allowGroups));
     }
 
     private static List<Map<String, Object>> ruleInfos(List<Rule> rules) {
