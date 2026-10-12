@@ -4,7 +4,8 @@
 
 ## 目录
 
-- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板）
+- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理）
+- `frontend/` — React+Vite+MUI 前端数据平台（`npm run build` 后由后端 `/ui/` 托管；数据表在 DataList.jsx 的 SOURCES 里加）
 - `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、DocsPage 文档页、AdminPage 管理页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解）
 - `backend/App.java` — 启动入口，`PORT = 8080`（可命令行传参覆盖）
 - `backend/run.bat` / `stop.bat` — 编译+启动 / 结束占用端口的进程

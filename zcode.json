@@ -1,0 +1,17 @@
+{
+  "mcp": {
+    "servers": {
+      "crawler-api": {
+        "type": "http",
+        "url": "http://172.16.26.50:8080/mcp",
+        "timeoutMs": 10000
+      },
+      "mui-mcp-server": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "@mui/mcp@latest"],
+        "env": {}
+      }
+    }
+  }
+}

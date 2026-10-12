@@ -12,6 +12,7 @@ import java.lang.reflect.Modifier;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -105,6 +106,11 @@ public class ApiServer {
                 McpEndpoint.handle(ex);
                 return;
             }
+            // 前端静态资源（frontend 构建产物）：/ui/ 或 /ui/index.html
+            if ("/ui".equals(path) || "/ui/".equals(path) || path.startsWith("/ui/")) {
+                serveUi(ex, path);
+                return;
+            }
             if ("/favicon.ico".equals(path)) {
                 ex.sendResponseHeaders(204, -1);
                 return;
@@ -162,6 +168,53 @@ public class ApiServer {
             }
         } finally {
             ex.close();
+        }
+    }
+
+    // ---------------- 前端静态托管（frontend/dist） ----------------
+
+    private static final java.nio.file.Path UI_ROOT = java.nio.file.Path.of("..", "frontend", "dist");
+
+    /** 托管 /ui/* 为 frontend 构建产物（HashRouter 无需 SPA fallback，直接精准文件匹配） */
+    private void serveUi(HttpExchange ex, String path) throws IOException {
+        if (!Files.exists(UI_ROOT) || !Files.isDirectory(UI_ROOT)) {
+            send(ex, 200, "text/html; charset=utf-8",
+                    "<h3>前端尚未构建</h3><p>请在 frontend/ 目录执行：<code>npm install && npm run build</code>，"
+                            + "构建产物会出现在 frontend/dist 并由本服务托管；开发模式可直接 <code>npm run dev</code>（端口 5173）。</p>");
+            return;
+        }
+        String rel = path.substring("/ui/".length());
+        if (rel.isEmpty()) rel = "index.html";
+        java.nio.file.Path f = UI_ROOT.resolve(rel).normalize();
+        // 防路径穿越：解析后必须仍在 dist 内
+        if (!f.startsWith(UI_ROOT.normalize()) || !Files.isRegularFile(f)) {
+            f = UI_ROOT.resolve("index.html"); // 兜底首页（未知子路径）
+        }
+        String name = f.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String ext = dot < 0 ? "" : name.substring(dot + 1).toLowerCase();
+        String ct = switch (ext) {
+            case "html", "htm" -> "text/html; charset=utf-8";
+            case "js", "mjs" -> "text/javascript; charset=utf-8";
+            case "css" -> "text/css; charset=utf-8";
+            case "json", "map" -> "application/json; charset=utf-8";
+            case "svg" -> "image/svg+xml";
+            case "png" -> "image/png";
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "gif" -> "image/gif";
+            case "ico" -> "image/x-icon";
+            case "woff" -> "font/woff";
+            case "woff2" -> "font/woff2";
+            case "txt" -> "text/plain; charset=utf-8";
+            default -> "application/octet-stream";
+        };
+        byte[] b = Files.readAllBytes(f);
+        ex.getResponseHeaders().set("Content-Type", ct);
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        ex.sendResponseHeaders(200, b.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(b);
         }
     }
 

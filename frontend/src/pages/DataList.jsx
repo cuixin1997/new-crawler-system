@@ -1,0 +1,128 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Alert, Box, Card, CardContent, Chip, CircularProgress, Stack, Tab, Tabs, Typography,
+} from '@mui/material';
+import { DataGrid } from '@mui/x-data-grid';
+import { api, fetchApis } from '../api.js';
+
+// 数据源定义：爬虫业务接口就绪后，在这里加一个 tab 即可接入新数据表
+const SOURCES = [
+  {
+    key: 'apis',
+    label: '接口数据',
+    desc: '全部对外接口及生效权限（数据来自公开端点 /apis，任何登录用户可看）',
+    load: async () => {
+      const classes = await fetchApis();
+      return classes.flatMap((c) =>
+        c.methods.map((m) => ({
+          id: m.service,
+          service: m.service,
+          title: m.title,
+          cls: c.class,
+          desc: m.desc,
+          access: m.access?.access === 'public' ? '公开'
+            : m.access?.access === 'login' ? '需登录'
+            : `限组：${(m.access?.allowGroups || []).join('/')}`,
+        })),
+      );
+    },
+    columns: [
+      { field: 'service', headerName: '接口', width: 210 },
+      { field: 'title', headerName: '标题', width: 150 },
+      { field: 'cls', headerName: '接口类', width: 110 },
+      { field: 'access', headerName: '生效权限', width: 160 },
+      { field: 'desc', headerName: '说明', flex: 1, sortable: false },
+    ],
+  },
+  {
+    key: 'users',
+    label: '平台用户',
+    desc: '用户与所属权限组（Admin.UserList，需要 admin 权限——普通账号会看到权限提示）',
+    load: async () => {
+      const users = await api('Admin.UserList');
+      return users.map((u) => ({
+        id: u.username,
+        username: u.username,
+        group: u.group,
+        createdAt: u.createdAt ? new Date(u.createdAt * 1000).toLocaleString() : '-',
+      }));
+    },
+    columns: [
+      { field: 'username', headerName: '用户名', width: 180 },
+      { field: 'group', headerName: '权限组', width: 160 },
+      { field: 'createdAt', headerName: '创建时间', flex: 1 },
+    ],
+  },
+];
+
+function AccessChip({ value }) {
+  const color = value === '公开' ? 'success' : value === '需登录' ? 'warning' : 'error';
+  return <Chip label={value} color={color} size="small" variant="outlined" />;
+}
+
+export default function DataList() {
+  const [tab, setTab] = useState(0);
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState('');
+  const source = SOURCES[tab];
+
+  useEffect(() => {
+    setRows(null);
+    setErr('');
+    source.load().then(setRows).catch((e) => setErr(e.message));
+  }, [source]);
+
+  const columns = useMemo(
+    () =>
+      source.key === 'apis'
+        ? source.columns.map((c) =>
+            c.field === 'access'
+              ? { ...c, renderCell: (p) => <AccessChip value={p.value} /> }
+              : c,
+          )
+        : source.columns,
+    [source],
+  );
+
+  return (
+    <Stack>
+      <Box sx={{ mb: 1 }}>
+        <Typography variant="h6">数据展示</Typography>
+        <Typography variant="body2" color="text.secondary">
+          表格支持排序 / 快速筛选 / 分页，右上角可导出 CSV（爬虫业务接口就绪后在 SOURCES 中加一个数据源即可）
+        </Typography>
+      </Box>
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
+        {SOURCES.map((s) => (
+          <Tab key={s.key} label={s.label} />
+        ))}
+      </Tabs>
+      <Card>
+        <CardContent sx={{ height: 620 }}>
+          {err ? (
+            <Alert severity="error" sx={{ mt: 2 }}>加载失败：{err}</Alert>
+          ) : !rows ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', pt: 10 }}>
+              <CircularProgress />
+            </Box>
+          ) : (
+            <>
+              <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: 'block' }}>
+                {source.desc}
+              </Typography>
+              <DataGrid
+                rows={rows}
+                columns={columns}
+                pageSizeOptions={[10, 25, 50]}
+                initialState={{
+                  pagination: { paginationModel: { page: 0, pageSize: 25 } },
+                }}
+                sx={{ border: 'none', height: 540 }}
+              />
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </Stack>
+  );
+}

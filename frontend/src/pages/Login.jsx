@@ -1,0 +1,64 @@
+import { useState } from 'react';
+import {
+  Box, Button, Card, CardContent, TextField, Typography, Alert,
+} from '@mui/material';
+import LoginIcon from '@mui/icons-material/Login';
+import { api, setLogin } from '../api.js';
+
+export default function Login({ onOk }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!username || !password) {
+      setErr('请输入用户名和密码');
+      return;
+    }
+    setLoading(true);
+    setErr('');
+    try {
+      const data = await api('Auth.Login', { username, password }, { silent: true });
+      setLogin(data.token, { username: data.username, group: data.group });
+      onOk();
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
+      <Card sx={{ width: 380, boxShadow: 3 }}>
+        <CardContent sx={{ p: 4 }}>
+          <Typography variant="h5" fontWeight={700} gutterBottom>
+            爬虫系统 · 数据平台
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+            登录后查看与导出爬取数据（账号由管理员在 /admin 分配）
+          </Typography>
+          <form onSubmit={submit}>
+            <TextField
+              label="用户名" fullWidth size="small" autoFocus sx={{ mb: 2 }}
+              value={username} onChange={(e) => setUsername(e.target.value)}
+            />
+            <TextField
+              label="密码" type="password" fullWidth size="small"
+              value={password} onChange={(e) => setPassword(e.target.value)}
+            />
+            {err && <Alert severity="error" sx={{ mt: 2 }}>{err}</Alert>}
+            <Button
+              type="submit" fullWidth variant="contained" size="large"
+              startIcon={<LoginIcon />} disabled={loading} sx={{ mt: 3 }}
+            >
+              {loading ? '登录中...' : '登 录'}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    </Box>
+  );
+}

@@ -23,6 +23,7 @@
 
 - 接口文档（自动生成，可在线调试）：<http://localhost:8080/docs>
 - 权限管理页（登录/用户/权限组/接口授权）：<http://localhost:8080/admin>（默认账号 admin / admin123）
+- 前端数据平台（React + MUI）：<http://localhost:8080/ui/>（需先构建前端，见下文）
 - 文档页每个接口都有**调用代码一键复制**：fetch / axios / curl / Python / Markdown 文档五种格式，复制给前端或同事直接用
 - 换端口：改 `App.java` 里的 `PORT`，或命令行 `java -cp out App 9090`
 
@@ -195,6 +196,23 @@ curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
 - 密码为 SHA-256 加盐哈希后存储于 `data/auth.json`（该文件已 gitignore，切勿提交）
 - 忘记 admin 密码：停止服务 → 删除 `backend/data/auth.json` → 重启，即重置为 admin/admin123
 - 业务接口内取当前登录用户：`getUsername()`（需登录的接口中恒非空）
+
+## 前端数据平台（frontend/，React + Vite + MUI）
+
+`frontend/` 是数据平台前端（MUI 组件库），登录对接本系统 token 体系：
+数据概览（统计卡片 + 权限分布图表）、数据展示（DataGrid 表格：排序/筛选/分页/CSV 导出）。
+爬虫业务接口就绪后在 `frontend/src/pages/DataList.jsx` 的 `SOURCES` 数组里加一个数据源即可接入新表。
+
+```bash
+cd frontend
+npm install          # 首次
+npm run dev          # 开发模式：http://localhost:5173（热更新，API 直连 8080）
+npm run build        # 生产构建 → frontend/dist
+```
+
+- 构建后由后端托管，访问 **<http://localhost:8080/ui/>**（无需额外部署，run.bat 一个进程全搞定）
+- 未构建时访问 /ui/ 会显示构建提示页
+- 数据权限即登录账号的权限：普通账号看不到 admin 数据（页面会显示权限提示）
 
 ## MCP 接入（让 AI 直接调用全部接口）
 
