@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li>admin 组为超级管理员：永远拥有全部权限，Admin.* 管理接口仅 admin 组可调用</li>
  *   <li>Auth.Login / Auth.Logout 公开；Auth.Me / Auth.ChangePassword 需登录</li>
+ *   <li>Database.* 数据库管理接口仅 admin 组可调用（连接配置见 data/db.json）</li>
  *   <li>会话只存用户名，权限实时取用户表：改组/删用户立即生效</li>
  * </ul>
  */
@@ -300,6 +301,9 @@ public final class AuthManager {
         }
         if (low.startsWith("admin.")) {
             return eff("groups", List.of(ADMIN_GROUP), "内置（管理接口仅 admin 组）");
+        }
+        if (low.startsWith("database.")) {
+            return eff("groups", List.of(ADMIN_GROUP), "内置（数据库管理接口仅 admin 组）");
         }
         // 接口级规则（精确匹配，忽略大小写）
         for (Rule r : serviceRules) {

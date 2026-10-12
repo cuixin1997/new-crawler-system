@@ -4,9 +4,9 @@
 
 ## 目录
 
-- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理）
+- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理、Database.java 数据库管理）
 - `frontend/` — React+Vite+MUI 前端数据平台（`npm run build` 后由后端 `/ui/` 托管；数据表在 DataList.jsx 的 SOURCES 里加）
-- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、DocsPage 文档页、AdminPage 管理页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解）
+- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、MySql+Db 零依赖 MySQL 客户端与门面、DocsPage 文档页、AdminPage 管理页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解）
 - `backend/App.java` — 启动入口，`PORT = 8080`（可命令行传参覆盖）
 - `backend/run.bat` / `stop.bat` — 编译+启动 / 结束占用端口的进程
 - `backend/README.md` — 最完整的使用说明，**扩展功能前先读**
@@ -29,6 +29,7 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 - **新增接口**：在 `api/` 新建 public 类 `extends framework.Api`（必须有无参构造），`getRules()` 用 `ApiParam` 链式声明参数（框架自动校验，出错返回 `ret=400`），业务方法加 `@Title/@Desc/@ReturnNote` 注解。ApiServer 启动时扫描 `api/*.java` 自动发现接口类，**无需改框架**。
 - **统一返回** `{ret, data, msg}`：200 成功 / 400 参数或业务错误 / 404 接口不存在 / 500 内部错误。业务主动报错：`throw new ApiException("...")`。
 - **路由**：`?s=类名.方法名`（兼容 `?service=` 与 `/api/类名/方法名`，不传默认 `Site.Index`）。
+- **数据库**：业务里用 `framework.Db` 静态门面——`Db.query(sql, params...)` / `Db.execute`（返回 affectedRows+insertId）/ `Db.cell`，**全部走预处理参数绑定（`?` 占位），禁止把外部值拼进 SQL 文本**。连接配置 `backend/data/db.json`（模板 db.example.json；改后调用 `Database.Reload` 或重启生效）。`Database.*` 管理接口框架内置仅 admin 组。
 
 ## 约定与坑
 
@@ -39,6 +40,8 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 - 控制台中文乱码只是显示问题，接口返回永远是 UTF-8 JSON。
 - 端口 8080 被占：先 `stop.bat`，或换端口启动。
 - `out/`、`.mimosa/`、`.zcode/` 是本地/工具产物，已 gitignore，勿提交。
+- `backend/data/db.json`（数据库密码）与根目录 `zcode.json`（MCP 内含数据库密码）已 gitignore，勿提交；模板 `data/db.example.json` 入库。
+- MySQL 客户端（framework/MySql.java）只用预处理语句（COM_STMT）；SHA-1 仅为 mysql_native_password 协议要求的挑战应答（带 mimosa-ignore 注释），勿另作他用。
 
 ## Git
 

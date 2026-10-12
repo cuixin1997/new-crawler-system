@@ -44,14 +44,20 @@ backend/
 │   ├── AdminPage.java    /admin 可视化权限管理页
 │   ├── McpEndpoint.java  /mcp 端点（MCP Streamable HTTP：接口动态映射为 AI 可调用的 tools）
 │   ├── Json.java        极简 JSON 序列化 + 解析
+│   ├── MySql.java       零依赖 MySQL 客户端（纯 JDK 实现 41 号协议：认证/COM_STMT 预处理/参数绑定）
+│   ├── Db.java          数据库访问门面（Db.query/execute/cell，单连接复用+自动重连，配置读 data/db.json）
 │   ├── DocsPage.java    /docs 文档页（含权限徽标）
 │   └── Title/Desc/ReturnNote.java  接口元信息注解
 ├── api/               业务接口目录（以后在这里写）
 │   ├── Site.java        示例：欢迎接口、服务器时间
 │   ├── Demo.java        模板：回声接口（含完整参数校验示例）
 │   ├── Auth.java        登录鉴权（Login/Logout/Me/ChangePassword）
+│   ├── Database.java    数据库管理（Ping/Tables/SQL控制台/Reload，仅 admin 组）
 │   └── Admin.java       权限管理（用户/权限组/API分组/规则/会话，仅 admin 组）
-└── data/auth.json     运行时自动生成的权限数据（已 gitignore，勿提交）
+└── data/
+    ├── auth.json        运行时自动生成的权限数据（已 gitignore，勿提交）
+    ├── db.json          数据库连接配置（含密码，已 gitignore；模板见 db.example.json）
+    └── db.example.json  数据库配置模板（入库）
 ```
 
 ## 新增一个接口（三步）
@@ -197,6 +203,66 @@ curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
 - 忘记 admin 密码：停止服务 → 删除 `backend/data/auth.json` → 重启，即重置为 admin/admin123
 - 业务接口内取当前登录用户：`getUsername()`（需登录的接口中恒非空）
 
+## 数据库（MySQL，零依赖直连）
+
+后端内置**纯 JDK 实现的 MySQL 客户端**（`framework/MySql.java`，实现 MySQL 41 号协议子集：
+mysql_native_password / caching_sha2_password 认证、COM_STMT 预处理与参数绑定、utf8mb4、
+断线自动重连），依旧零依赖——不需要任何驱动 jar，连接配置见 `data/db.json`（当前库：MySQL 5.7.44）。
+
+### 业务接口里用数据库（framework.Db 门面）
+
+```java
+import framework.Db;
+
+// 查询（? 占位 + 参数绑定，防注入，等价 JDBC PreparedStatement）
+List<Map<String, Object>> rows = Db.query(
+        "SELECT id, name FROM task WHERE status = ? ORDER BY id DESC LIMIT ?", "done", 50);
+
+// 写入：返回 {affectedRows, insertId}
+Map<String, Object> r = Db.execute("INSERT INTO task (name) VALUES (?)", "t1");
+long newId = (Long) r.get("insertId");
+
+// 单值：COUNT / SUM 等
+Object cnt = Db.cell("SELECT COUNT(*) FROM task");
+
+// 连接检测（业务一般用不到）
+Map<String, Object> ping = Db.ping();   // {ok, serverVersion, latencyMs, host, ...}
+```
+
+要点：
+
+- **所有语句都走服务端预处理（参数绑定）**：外部值一律用 `?` 占位传参，绝不拼进 SQL 文本
+- 类型映射：整数 → Long（无符号超界 → BigInteger）、浮点 → Double、DECIMAL/日期时间 → 字符串（保精度）
+- 单连接串行复用 + 空闲探活 + 出错自动重连重试，业务无需关心连接生命周期
+
+### 连接配置（backend/data/db.json）
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 3306,
+  "user": "your_user",
+  "password": "your_password",
+  "database": "your_database",
+  "timeoutSeconds": 120
+}
+```
+
+- **含密码，已 gitignore 勿提交**；模板见 `data/db.example.json`
+- 改完配置不重启：admin 调用 `Database.Reload` 热生效
+
+### 管理接口（Database.*，仅 admin 组）
+
+登录后携带 token 可用（/docs 在线调试同享）：
+
+- `Database.Ping`：连接检测（版本、耗时、连接信息）
+- `Database.Tables`：表清单（近似行数、体积 KB、表注释）
+- `Database.Query`：SQL 控制台——`sql`（必填，`?` 占位）+ `params`（逗号分隔绑定值）+ `limit`（默认 200 行截断）
+- `Database.Reload`：修改 db.json 后热重载
+
+> 另可在 MCP 客户端配置 `mysql` 服务器（uvx mysql-mcp-server，见根目录 `zcode.json`，
+> 内含密码已 gitignore）让 AI 直接管理数据库。
+
 ## 前端数据平台（frontend/，React + Vite + MUI）
 
 `frontend/` 是数据平台前端（MUI 组件库），登录对接本系统 token 体系：
@@ -259,6 +325,7 @@ JSON Schema），直接生成参数调用，无需查文档。
 - **改了代码不生效**：重启 `run.bat`（每次启动都会重新编译）
 - **新增接口类不显示**：类必须继承 `framework.Api`、是 public 的、有无参构造，且放在 `api/` 目录
 - **接口返回 NaN/Infinity**：JSON 标准不支持这两个值，框架会自动序列化为 `null`
+- **调数据库报「数据库未配置」**：创建 `backend/data/db.json`（格式见 `data/db.example.json`），改完调 `Database.Reload` 或重启
 - **控制台中文乱码**：不影响接口返回（接口永远是 UTF-8 JSON），只是显示问题
 
 ## 与 PhalApi（π框架）的对应关系
@@ -272,4 +339,4 @@ JSON Schema），直接生成参数调用，无需查文档。
 | `docs.php` 在线文档 | `/docs` 在线文档 |
 | `{ret, data, msg}` | `{ret, data, msg}`（一致） |
 
-后续要接数据库、登录鉴权、定时任务时再按需扩展，保持「接口，从简单开始」。
+后续要接定时任务时再按需扩展，保持「接口，从简单开始」。
