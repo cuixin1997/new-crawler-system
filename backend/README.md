@@ -199,6 +199,7 @@ curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
 - **权限数据（用户/组/规则/配置项）全部存于 MySQL 的 auth_\* 六张表**，启动时自动建表并加载；
   旧 data/auth.json 首次启动自动迁移并备份为 auth.json.bak；**数据库不可用时服务启动失败**（绝不静默降级成默认账号）
 - token 有效期默认 7 天（`Admin.TokenExpireSet&hours=N` 可调），**服务重启后全部失效需重新登录**（会话按设计只存内存）
+- **防在线爆破：同一账号连续 5 次密码错误临时锁定 10 分钟**（锁定期间正确密码也拒绝；管理员重置密码可立即解除；MCP 的 pi_login 同样受限）
 - 改用户权限组、删用户、重置密码均**立即生效**（无需重新登录）
 - 在线会话可在 /admin「在线会话」页查看/踢出
 - 密码为 SHA-256 加盐哈希后存储于 MySQL 的 auth_user 表

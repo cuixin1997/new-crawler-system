@@ -477,12 +477,49 @@ public final class AuthManager {
 
     // ---------------- 会话（登录状态） ----------------
 
-    /** 校验用户名密码，成功创建会话并返回；失败抛 ApiException（ret=401） */
+    /** 连续登录失败计数与临时锁定（防在线爆破；仅对已存在的用户名计数，避免随机用户名撑爆内存） */
+    private static final Map<String, Fail> LOGIN_FAILS = new ConcurrentHashMap<>();
+    private static final int MAX_LOGIN_FAILS = 5;
+    private static final long LOGIN_LOCK_MS = 10 * 60 * 1000L;
+
+    private static final class Fail {
+        int count;
+        long lockUntil;
+    }
+
+    /** 记录一次登录失败：达到上限则临时锁定（锁定期间正确密码也拒绝） */
+    private static void recordLoginFail(String username) {
+        LOGIN_FAILS.compute(username, (k, old) -> {
+            Fail f = old == null ? new Fail() : old;
+            f.count++;
+            if (f.count >= MAX_LOGIN_FAILS) {
+                f.lockUntil = System.currentTimeMillis() + LOGIN_LOCK_MS;
+                f.count = 0;
+            }
+            return f;
+        });
+    }
+
+    private static boolean isLoginLocked(String username) {
+        Fail f = LOGIN_FAILS.get(username);
+        return f != null && f.lockUntil > System.currentTimeMillis();
+    }
+
+    /** 校验用户名密码，成功创建会话并返回；失败抛 ApiException（ret=401）。连续失败过多临时锁定 */
     public static synchronized Session login(String username, String password) {
         User u = findUser(username);
-        if (u == null || !verifyPassword(u, password)) {
+        if (u == null) {
             throw new ApiException(401, "用户名或密码错误");
         }
+        if (isLoginLocked(u.username)) {
+            long leftMin = 1 + (LOGIN_FAILS.get(u.username).lockUntil - System.currentTimeMillis()) / 60000;
+            throw new ApiException(401, "登录失败次数过多，账号已临时锁定，请约 " + leftMin + " 分钟后再试");
+        }
+        if (!verifyPassword(u, password)) {
+            recordLoginFail(u.username);
+            throw new ApiException(401, "用户名或密码错误");
+        }
+        LOGIN_FAILS.remove(u.username);
         // 同一用户重复登录：踢掉旧会话，保持一处在线（可按需放开为多端并存）
         sessions.values().removeIf(s -> s.username.equals(u.username));
         byte[] b = new byte[32];
@@ -590,6 +627,7 @@ public final class AuthManager {
         if (u == null) throw new ApiException("用户不存在：" + username);
         users.remove(u);
         sessions.values().removeIf(s -> s.username.equals(u.username));
+        LOGIN_FAILS.remove(u.username);
         save();
     }
 
@@ -603,7 +641,7 @@ public final class AuthManager {
         save(); // 会话只存用户名，改组后权限立即生效
     }
 
-    /** 管理员重置他人密码：重置后该用户所有会话下线 */
+    /** 管理员重置他人密码：重置后该用户所有会话下线，登录锁定一并解除 */
     public static synchronized void userResetPassword(String username, String newPassword) {
         User u = requireUser(username);
         if (newPassword == null || newPassword.length() < 6) throw new ApiException("密码至少 6 位");
@@ -611,6 +649,7 @@ public final class AuthManager {
         u.salt = sh[0];
         u.hash = sh[1];
         sessions.values().removeIf(s -> s.username.equals(u.username));
+        LOGIN_FAILS.remove(u.username);
         save();
     }
 

@@ -79,6 +79,7 @@ public final class Db {
      * 底层执行：SQL 模板 + 绑定参数（全部走 COM_STMT 预处理），查询/更新通吃。
      * 网络故障会自动重连并重试一次；注意非幂等语句（如 INSERT）在"已到达服务器但响应丢失"的
      * 极端场景下可能被执行两次，对重复敏感的业务请用唯一键约束兜底。
+     * 例外：事务进行中的连接故障不重试（防语句脱离事务自动提交），由上层走回滚。
      */
     public static MySql.Result run(String sql, Object... params) {
         MySql c = connection();
@@ -88,6 +89,9 @@ public final class Db {
             return r;
         } catch (IOException e) { // 连接级故障：重连一次重试（SQL 语法/约束错误是 SqlException，不会走到这）
             close();
+            if (inTx) {
+                throw new ApiException(500, "数据库连接在事务中中断，本次事务将整体回滚：" + e.getMessage());
+            }
             MySql c2 = connection();
             try {
                 MySql.Result r = runStmt(c2, sql, params);
@@ -131,17 +135,29 @@ public final class Db {
 
     // ---------------- 事务控制（仅框架内部全量写回使用） ----------------
 
+    /** 事务进行中标志：事务内的连接故障不重试——重跑会让语句脱离事务自动提交，造成部分提交 */
+    private static boolean inTx;
+
     /** 事务开始；事务期间调用方必须持有 Db.class 锁，防止其他请求的语句混进同一事务 */
     public static void txBegin() {
         txFixed("START TRANSACTION");
+        inTx = true;
     }
 
     public static void txCommit() {
-        txFixed("COMMIT");
+        try {
+            txFixed("COMMIT");
+        } finally {
+            inTx = false;
+        }
     }
 
     public static void txRollback() {
-        txFixed("ROLLBACK");
+        try {
+            txFixed("ROLLBACK");
+        } finally {
+            inTx = false;
+        }
     }
 
     private static void txFixed(String fixed) {
@@ -149,6 +165,7 @@ public final class Db {
         try {
             c.txControl(fixed);
         } catch (IOException e) {
+            close(); // 事务控制失败：连接已不可信，直接丢弃不重试（服务端断连自动回滚未提交事务）
             throw new ApiException(500, "数据库事务控制失败（" + fixed + "）：" + e.getMessage());
         }
     }
