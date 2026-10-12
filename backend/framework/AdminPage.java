@@ -233,11 +233,14 @@ function loadTab(t){
         CACHE.rules=rs;CACHE.groups=gs;
         var byTarget={};
         (rs.serviceRules||[]).forEach(function(r){byTarget[r.target.toLowerCase()]=r});
-        var h='<p class="muted" style="margin-bottom:12px">精确配置单个接口的访问权限（优先级最高）。未配置的接口走 API 分组规则或默认公开。</p>';
+        var h='<p class="muted" style="margin-bottom:12px">精确配置单个接口的访问权限（优先级最高）。未配置的接口走 API 分组规则或默认公开。'
+          +'内置接口（Auth / Admin / Database）的权限由框架固定——admin 账号默认拥有全部权限——配置对它们不生效，故不展示。</p>';
         (j.data||[]).forEach(function(c){
+          var ms=c.methods.filter(function(m){return !(m.access&&(''+(m.access.source||'')).indexOf('内置')===0)});
+          if(!ms.length)return;
           h+='<div class="card"><h3>'+esc(c.class)+' <span class="muted">'+esc(c.title||'')+'</span></h3>';
           h+='<table><tr><th style="width:240px">接口</th><th>标题</th><th style="width:200px">生效权限</th><th style="width:120px">操作</th></tr>';
-          c.methods.forEach(function(m){
+          ms.forEach(function(m){
             var r=byTarget[m.service.toLowerCase()];
             h+='<tr><td><code>'+esc(m.service)+'</code></td><td>'+esc(m.title||'')+'</td>'
               +'<td>'+badge(m.access&&m.access.access,m.access&&m.access.allowGroups)
@@ -288,6 +291,7 @@ function accessForm(kind,name,rule){
     +'<label class="ck"><input type="radio" name="'+kind+'_'+esc(name)+'" value="groups"'+(acc==='groups'?' checked':'')+'>限权限组</label>'
     +'<div style="margin-top:8px" id="gs_'+kind+'_'+esc(name)+'">';
   CACHE.groups.forEach(function(g){
+    if(g.name==='admin')return; // admin 组为超级管理员永远放行，不参与「限权限组」授权配置
     var on=rule&&rule.allowGroups&&rule.allowGroups.indexOf(g.name)>=0;
     h+='<label class="ck"><input type="checkbox" data-gname="'+esc(g.name)+'"'+(on?' checked':'')+'>'+esc(g.name)+'</label>';
   });
