@@ -41,6 +41,7 @@ backend/
 │   ├── ApiException.java 业务异常（throw 即报错）
 │   ├── AuthManager.java  登录与权限引擎（用户/权限组/API分组/规则/会话，持久化到 data/auth.json）
 │   ├── AdminPage.java    /admin 可视化权限管理页
+│   ├── McpEndpoint.java  /mcp 端点（MCP Streamable HTTP：接口动态映射为 AI 可调用的 tools）
 │   ├── Json.java        极简 JSON 序列化 + 解析
 │   ├── DocsPage.java    /docs 文档页（含权限徽标）
 │   └── Title/Desc/ReturnNote.java  接口元信息注解
@@ -194,6 +195,45 @@ curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
 - 密码为 SHA-256 加盐哈希后存储于 `data/auth.json`（该文件已 gitignore，切勿提交）
 - 忘记 admin 密码：停止服务 → 删除 `backend/data/auth.json` → 重启，即重置为 admin/admin123
 - 业务接口内取当前登录用户：`getUsername()`（需登录的接口中恒非空）
+
+## MCP 接入（让 AI 直接调用全部接口）
+
+服务内置 **MCP 端点**（Model Context Protocol，Streamable HTTP 传输）：把 `/apis` 里的全部接口
+**动态映射为 MCP tools**，其他同事在自己电脑的 MCP 客户端（ZCode / Claude Code / Cursor 等）里
+配置一个 URL，就能让 AI 直接调用本系统接口进行开发调试——**新增接口重启后自动出现，无需改任何配置**。
+
+### 同事接入（一次配置）
+
+在 MCP 客户端配置（以 ZCode / Claude Code 的 `mcpServers` 为例，把 IP 换成服务器实际地址）：
+
+```json
+{
+  "mcpServers": {
+    "crawler-api": {
+      "url": "http://172.16.26.50:8080/mcp"
+    }
+  }
+}
+```
+
+配置后对 AI 说「用 crawler-api 调一下 Demo.echo」即可。AI 会先拿到全部工具清单（含参数说明与
+JSON Schema），直接生成参数调用，无需查文档。
+
+### 登录态怎么处理
+
+- 每个工具的描述里都标注了权限要求（公开 / 需登录 / 需某权限组），AI 能看到
+- 受控接口：让 AI 先调内置工具 `pi_login`（参数 username/password），登录态**自动绑定到 MCP 会话**，
+  本会话后续调用全部自动携带 token；token 过期或服务重启后 AI 会收到 401 提示，重新 `pi_login` 即可
+- 客户端重连（重新 initialize）时登录态自动继承，不用重复登录
+- 内置工具共 2 个：`pi_login` / `pi_logout`；系统接口按 `类名_方法名` 命名（如 `Demo_echo`、`Admin_userAdd`）
+
+### 协议与安全说明
+
+- 端点：`POST /mcp`（JSON-RPC 2.0，支持 initialize / notifications/initialized / ping / tools/list / tools/call），
+  `DELETE /mcp` 结束会话，`GET` 返回 405（不提供 SSE 推流）——兼容主流 MCP 客户端的 Streamable HTTP 模式
+- MCP 会话登录态仅存服务器内存，重启即清空
+- 权限拦截与 HTTP 调用完全一致：AI 未登录调受控接口得到 401、权限组不符得到 403，
+  账号该有的权限它才有（给同事的账号按需分权即可）
 
 ## 常见问题
 

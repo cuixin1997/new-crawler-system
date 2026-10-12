@@ -5,7 +5,7 @@
 ## 目录
 
 - `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板）
-- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现、Api 基类、ApiParam、ApiResult、Json、DocsPage、@Title/@Desc/@ReturnNote 注解）
+- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、DocsPage 文档页、AdminPage 管理页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解）
 - `backend/App.java` — 启动入口，`PORT = 8080`（可命令行传参覆盖）
 - `backend/run.bat` / `stop.bat` — 编译+启动 / 结束占用端口的进程
 - `backend/README.md` — 最完整的使用说明，**扩展功能前先读**
@@ -20,7 +20,7 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 ```
 
 - 一键启动 `run.bat`；停止 `stop.bat`（结束占用 8080 的进程）
-- 验证：<http://localhost:8080/docs>（自动生成的在线文档+调试）；`curl "http://localhost:8080/?s=Site.Index"`
+- 验证：<http://localhost:8080/docs>（自动生成的在线文档+调试）；`curl "http://localhost:8080/?s=Site.Index"`；权限管理页 `/admin`（默认 admin/admin123）；MCP 端点 `/mcp`
 - **无热加载**：改完代码必须重启 `run.bat` 才生效
 
 ## 架构规则

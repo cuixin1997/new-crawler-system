@@ -42,6 +42,7 @@ public class ApiServer {
 
     public void start() throws IOException {
         discoverApis();
+        McpEndpoint.init(this);
 
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/", this::handle);
@@ -97,6 +98,11 @@ public class ApiServer {
             }
             if ("/admin".equals(path) || "/admin/".equals(path)) {
                 send(ex, 200, "text/html; charset=utf-8", AdminPage.html());
+                return;
+            }
+            // MCP（Streamable HTTP）：POST=JSON-RPC，GET/DELETE=会话管理
+            if ("/mcp".equals(path)) {
+                McpEndpoint.handle(ex);
                 return;
             }
             if ("/favicon.ico".equals(path)) {
@@ -164,8 +170,8 @@ public class ApiServer {
         return apiClasses.keySet().stream().findFirst().map(c -> c + ".Index").orElse("Site.Index");
     }
 
-    /** 调用一个接口服务：定位类与方法 -> 登录鉴权 -> 校验参数 -> 反射执行 -> 统一返回 */
-    private ApiResult invoke(String service, Map<String, String> raw, String token) {
+    /** 调用一个接口服务：定位类与方法 -> 登录鉴权 -> 校验参数 -> 反射执行 -> 统一返回（McpEndpoint 复用） */
+    ApiResult invoke(String service, Map<String, String> raw, String token) {
         int dot = service.lastIndexOf('.');
         if (dot <= 0 || dot == service.length() - 1) {
             return ApiResult.fail(400, "非法的服务名：" + service + "，格式应为 类名.方法名");
@@ -305,7 +311,7 @@ public class ApiServer {
 
     // ---------------- 文档清单（/docs 页的数据来源） ----------------
 
-    private Map<String, Object> manifest() {
+    Map<String, Object> manifest() {
         List<Object> classes = new ArrayList<>();
         for (Map.Entry<String, Class<? extends Api>> e : apiClasses.entrySet()) {
             Class<? extends Api> clazz = e.getValue();
