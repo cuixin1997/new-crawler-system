@@ -6,8 +6,6 @@ import UserLayout from './layouts/UserLayout.jsx';
 import AdminOverview from './pages/admin/Overview.jsx';
 import AdminUsers from './pages/admin/Users.jsx';
 import AdminGroups from './pages/admin/Groups.jsx';
-import AdminApiGroups from './pages/admin/ApiGroups.jsx';
-import AdminAuthorize from './pages/admin/Authorize.jsx';
 import UserDashboard from './pages/user/Dashboard.jsx';
 import UserDataList from './pages/user/DataList.jsx';
 
@@ -48,8 +46,6 @@ export default function App() {
         <Route path="overview" element={<AdminOverview />} />
         <Route path="users" element={<AdminUsers />} />
         <Route path="groups" element={<AdminGroups />} />
-        <Route path="apigroups" element={<AdminApiGroups />} />
-        <Route path="authorize" element={<AdminAuthorize />} />
       </Route>
 
       <Route

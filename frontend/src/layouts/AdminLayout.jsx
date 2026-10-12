@@ -5,8 +5,6 @@ import {
 import DashboardIcon from '@mui/icons-material/Dashboard';
 import PeopleIcon from '@mui/icons-material/People';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
-import FolderIcon from '@mui/icons-material/Folder';
-import SecurityIcon from '@mui/icons-material/Security';
 import LogoutIcon from '@mui/icons-material/Logout';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import SwitchAccountIcon from '@mui/icons-material/SwitchAccount';
@@ -19,8 +17,6 @@ const NAV = [
   { to: '/admin/overview', label: '系统概览', icon: <DashboardIcon /> },
   { to: '/admin/users', label: '用户管理', icon: <PeopleIcon /> },
   { to: '/admin/groups', label: '权限组', icon: <GroupWorkIcon /> },
-  { to: '/admin/apigroups', label: 'API 分组', icon: <FolderIcon /> },
-  { to: '/admin/authorize', label: '接口授权', icon: <SecurityIcon /> },
 ];
 
 /** 管理后台布局：仅 admin 组（App 路由守卫保证） */

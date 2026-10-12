@@ -4,9 +4,8 @@ import {
 } from '@mui/material';
 import PeopleIcon from '@mui/icons-material/People';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
-import FolderIcon from '@mui/icons-material/Folder';
-import RuleIcon from '@mui/icons-material/Rule';
 import OnlinePredictionIcon from '@mui/icons-material/OnlinePrediction';
+import ScheduleIcon from '@mui/icons-material/Schedule';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
@@ -36,26 +35,24 @@ export default function Overview() {
 
   return (
     <Stack spacing={3}>
-      <PageHeader title="系统概览" subtitle="用户 / 权限组 / 规则统计与在线会话（点击卡片直达管理页）" />
+      <PageHeader title="系统概览" subtitle="用户 / 权限组 / 在线会话统计（点击卡片直达管理页）" />
       {!ov ? (
         <CircularProgress size={28} />
       ) : (
         <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
           <StatCard icon={<PeopleIcon />} label="平台用户" value={ov.users} onClick={() => nav('/admin/users')} />
           <StatCard icon={<GroupWorkIcon />} label="权限组" value={ov.groups} onClick={() => nav('/admin/groups')} />
-          <StatCard icon={<FolderIcon />} label="API 分组" value={ov.apiGroups} onClick={() => nav('/admin/apigroups')} />
-          <StatCard icon={<RuleIcon />} label="接口级规则" value={ov.serviceRules} onClick={() => nav('/admin/authorize')} />
           <StatCard icon={<OnlinePredictionIcon />} label="在线会话" value={ov.online} />
-          <StatCard icon={<RuleIcon />} label="分组级规则" value={ov.apiGroupRules} onClick={() => nav('/admin/apigroups')} />
-          <StatCard icon={<OnlinePredictionIcon />} label="token 有效期(时)" value={ov.tokenExpireHours} />
+          <StatCard icon={<ScheduleIcon />} label="token 有效期(时)" value={ov.tokenExpireHours} />
         </Box>
       )}
       <Card>
         <CardContent>
           <Typography variant="subtitle1" fontWeight={600} gutterBottom>权限模型速览</Typography>
           <Typography variant="body2" sx={{ lineHeight: 2, color: 'text.secondary' }}>
-            接口生效权限按优先级判定：<b>接口级规则</b>（精确到 类.方法）&gt; <b>API 分组规则</b>（批量，命中多条取并集）&gt; <b>默认公开</b>。<br />
-            访问级别：🌐 public 公开 / 🔒 login 需登录 / 👥 groups 需登录且属于指定权限组；admin 组为超级管理员。<br />
+            在「权限组」里为每个组<b>勾选可用的接口</b>：接口被某组勾选后，仅该组用户（登录后）可调用；
+            未被任何组勾选的接口默认公开。<br />
+            admin 组为超级管理员，默认拥有全部权限、无需配置；登录/管理/数据库等接口的权限由框架内置固定。<br />
             改组、重置密码、删用户均立即生效；服务重启后所有登录态失效需重新登录。
           </Typography>
         </CardContent>

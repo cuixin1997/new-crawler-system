@@ -40,7 +40,7 @@ backend/
 │   ├── ApiParam.java    参数规则（链式声明）
 │   ├── ApiResult.java   统一返回 {ret, data, msg}
 │   ├── ApiException.java 业务异常（throw 即报错）
-│   ├── AuthManager.java  登录与权限引擎（用户/权限组/API分组/规则/会话，持久化到 MySQL auth_* 表）
+│   ├── AuthManager.java  登录与权限引擎（用户/权限组（含接口勾选授权）/会话，持久化到 MySQL auth_* 表）
 │   ├── McpEndpoint.java  /mcp 端点（MCP Streamable HTTP：接口动态映射为 AI 可调用的 tools）
 │   ├── Json.java        极简 JSON 序列化 + 解析
 │   ├── MySql.java       零依赖 MySQL 客户端（纯 JDK 实现 41 号协议：认证/COM_STMT 预处理/参数绑定）
@@ -52,7 +52,7 @@ backend/
 │   ├── Demo.java        模板：回声接口（含完整参数校验示例）
 │   ├── Auth.java        登录鉴权（Login/Logout/Me/ChangePassword）
 │   ├── Database.java    数据库管理（Ping/Tables/SQL控制台/Reload，仅 admin 组）
-│   └── Admin.java       权限管理（用户/权限组/API分组/规则/会话，仅 admin 组）
+│   └── Admin.java       权限管理（用户/权限组/接口勾选授权/会话，仅 admin 组）
 └── data/
     ├── db.json          数据库连接配置（含密码，已 gitignore；模板见 db.example.json）
     ├── db.example.json  数据库配置模板（入库）
@@ -152,15 +152,12 @@ http://localhost:8080/api/Site/Time
 多维度权限模型，在**前端管理后台 <http://localhost:8080/ui/>**（admin 账号登录后进入 #/admin/* 路由）可视化配置（推荐），
 也可通过 `Auth.*` / `Admin.*` 接口用 curl 操作。首次启动自动创建内置管理员 **admin / admin123**（请尽快改密）。
 
-### 权限模型（每个接口的生效权限按优先级判定）
+### 权限模型（只有权限组一层，简单直接）
 
-1. **接口级规则**（最精确，优先级最高）：如 `Demo.echo` → 仅「爬虫组」可访问 —— 对应"接口1只能权限组1"
-2. **API 分组级规则**（批量）：把一批接口归为 API 分组（成员支持 `类.方法` 精确与 `类.*` 通配），
-   按分组整体授权；一个接口命中多个分组时授权取并集（更宽松的生效）
-3. **默认公开**：没配置任何规则的接口任何人可访问（兼容既有行为）
-
-每个规则的访问级别三选一：`public` 公开 / `login` 需登录（任意账号） / `groups` 需登录且属于指定权限组。
-一个用户只属一个权限组；**admin 组为超级管理员**，永远拥有全部权限，`Admin.*` 管理接口仅 admin 组可用。
+1. **每个权限组勾选一批接口**（管理后台「权限组 → 设置权限」勾选；也支持 `类.方法` 精确 / `类.*` 整类 / `*` 全部）
+2. **未被任何组勾选的接口默认公开**（无需登录即可调用）；接口一旦被某组勾选，就只有勾选它的组（登录后）能调用
+3. **admin 组为超级管理员**：默认拥有全部权限、无需任何配置；`Admin.*` / `Database.*` 管理接口仅 admin 组可用（内置固定）
+4. 登录/登出公开、`Auth.Me` / `Auth.ChangePassword` 需登录（内置固定）；一个用户只属一个权限组，改组立即生效
 
 ### 快速上手（curl）
 
@@ -175,19 +172,15 @@ curl "$B/?s=Admin.Overview&token=$TK"                # 参数
 curl -H "token: $TK" "$B/?s=Admin.UserList"          # Header token
 curl -H "Authorization: Bearer $TK" "$B/?s=Admin.UserList"
 
-# 3. 完整配置流：建组 → 建用户 → 限某接口仅该组
+# 3. 完整配置流：建组 → 勾选接口 → 建用户
 curl "$B/?s=Admin.GroupAdd&name=爬虫组&desc=爬虫业务&token=$TK"
+curl "$B/?s=Admin.GroupSetApis&name=爬虫组&apis=Site.Time&token=$TK"   # 也可整类 Site.* 或 *
 curl "$B/?s=Admin.UserAdd&username=u1&password=123456&group=爬虫组&token=$TK"
-curl "$B/?s=Admin.RuleSetService&service=Demo.echo&access=groups&allowGroups=爬虫组&token=$TK"
-# 此时：无 token 访问 Demo.echo → ret=401；u1 → 200；其他组用户 → 403；admin → 200
+# 此时 Site.Time：无 token → ret=401；u1（爬虫组）→ 200；其他组用户 → 403；admin → 200
+# 未被任何组勾选的接口（如 Site.Index）对所有人公开
 
-# 4. API 分组批量授权（组内接口一次配置）
-curl "$B/?s=Admin.ApiGroupAdd&name=爬虫接口&apis=Crawler.*&token=$TK"
-curl "$B/?s=Admin.RuleSetApiGroup&apiGroup=爬虫接口&access=login&token=$TK"   # 整组需登录
-
-# 5. 撤销规则（恢复默认公开）
-curl "$B/?s=Admin.RuleDelService&service=Demo.echo&token=$TK"
-curl "$B/?s=Admin.RuleDelApiGroup&apiGroup=爬虫接口&token=$TK"
+# 4. 撤销（清空该组全部接口授权，恢复这些接口默认公开）
+curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 ```
 
 > Windows 下 curl 传中文参数建议用 `curl -G "$B/" --data-urlencode "name=爬虫组" ...` 避免编码问题；

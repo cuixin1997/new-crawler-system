@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Stack, TextField, Typography,
+  Alert, Box, Button, Card, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, Divider, FormControlLabel, Stack, TextField, Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
+import SecurityIcon from '@mui/icons-material/Security';
 import { DataGrid } from '@mui/x-data-grid';
-import { api } from '../../api.js';
+import { api, fetchApis } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
 
+/** 权限组管理：新建组、改说明、删组；每组可勾选可用的接口（设置权限） */
 export default function Groups() {
   const [rows, setRows] = useState(null);
   const [users, setUsers] = useState([]);
@@ -16,6 +18,12 @@ export default function Groups() {
   const [form, setForm] = useState({ name: '', desc: '' });
   const [descFor, setDescFor] = useState(null);
   const [desc, setDesc] = useState('');
+
+  // 设置权限弹窗：全部可配置接口（按类分组）+ 当前勾选
+  const [permFor, setPermFor] = useState(null); // 目标权限组
+  const [permClasses, setPermClasses] = useState(null); // [{cls,title,methods:[{service,title}]}]
+  const [selected, setSelected] = useState(new Set());
+  const [saving, setSaving] = useState(false);
 
   const reload = () => {
     api('Admin.GroupList').then(setRows).catch((e) => setErr(e.message));
@@ -54,18 +62,84 @@ export default function Groups() {
     }
   };
 
+  /** 打开设置权限：拉全部接口清单（过滤掉权限由框架内置固定的），按组当前勾选预填 */
+  const openPerm = async (group) => {
+    setPermFor(group);
+    setSelected(new Set());
+    let classes = permClasses;
+    if (!classes) {
+      try {
+        const raw = await fetchApis();
+        classes = raw
+          .map((c) => ({
+            cls: c.class,
+            title: c.title,
+            methods: c.methods.filter((m) => !(m.access && String(m.access.source || '').startsWith('内置'))),
+          }))
+          .filter((c) => c.methods.length > 0);
+        setPermClasses(classes);
+      } catch (e) {
+        setErr(e.message);
+        classes = [];
+      }
+    }
+    const s = new Set();
+    for (const p of group.apis || []) {
+      if (p === '*') {
+        classes.forEach((c) => c.methods.forEach((m) => s.add(m.service)));
+      } else if (p.endsWith('.*')) {
+        const cls = p.slice(0, -2).toLowerCase();
+        classes.filter((c) => c.cls.toLowerCase() === cls)
+          .forEach((c) => c.methods.forEach((m) => s.add(m.service)));
+      } else {
+        s.add(p);
+      }
+    }
+    setSelected(s);
+  };
+
+  const toggle = (service) => setSelected((prev) => {
+    const n = new Set(prev);
+    if (n.has(service)) n.delete(service);
+    else n.add(service);
+    return n;
+  });
+
+  const toggleClass = (c) => setSelected((prev) => {
+    const n = new Set(prev);
+    const all = c.methods.every((m) => n.has(m.service));
+    c.methods.forEach((m) => (all ? n.delete(m.service) : n.add(m.service)));
+    return n;
+  });
+
+  const savePerm = async () => {
+    setSaving(true);
+    try {
+      await api('Admin.GroupSetApis', { name: permFor.name, apis: [...selected].join(',') });
+      setPermFor(null);
+      reload();
+    } catch (e) {
+      setErr(e.message);
+    }
+    setSaving(false);
+  };
+
   const columns = [
-    { field: 'name', headerName: '组名', width: 200, renderCell: (p) => (
+    { field: 'name', headerName: '组名', width: 180, renderCell: (p) => (
       <Stack direction="row" spacing={1} alignItems="center">
         <Typography variant="body2" component="span">{p.value}</Typography>
         {p.value === 'admin' && <Chip label="内置超管" size="small" color="warning" variant="outlined" />}
       </Stack>
     ) },
     { field: 'desc', headerName: '说明', flex: 1 },
-    { field: 'count', headerName: '用户数', width: 100, valueGetter: (v, row) =>
+    { field: 'apis', headerName: '接口权限', width: 160, valueGetter: (v, row) =>
+      (row.name === 'admin' ? '全部（超管默认）' : `${(row.apis || []).length} 个接口`) },
+    { field: 'count', headerName: '用户数', width: 90, valueGetter: (v, row) =>
       users.filter((u) => u.group === row.name).length },
-    { field: 'op', headerName: '操作', width: 200, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: 300, sortable: false, renderCell: (p) => (
       <Stack direction="row" spacing={1}>
+        <Button size="small" variant="outlined" startIcon={<SecurityIcon />} disabled={p.row.name === 'admin'}
+          onClick={() => openPerm(p.row)}>设置权限</Button>
         <Button size="small" variant="outlined"
           onClick={() => { setDescFor(p.row.name); setDesc(p.row.desc || ''); }}>改说明</Button>
         <Button size="small" color="error" variant="outlined" disabled={p.row.name === 'admin'}
@@ -78,7 +152,7 @@ export default function Groups() {
     <Stack spacing={2}>
       <PageHeader
         title="权限组管理"
-        subtitle="用户只属一个权限组；组删除前需先移走组内用户，引用该组的授权规则会同步清理"
+        subtitle="每个权限组勾选可用的接口；组内用户登录后可调用勾选的接口；未被任何组勾选的接口默认公开；admin 默认拥有全部权限"
         action={<Button variant="contained" startIcon={<AddIcon />} onClick={() => setAddOpen(true)}>新建权限组</Button>}
       />
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
@@ -119,6 +193,55 @@ export default function Groups() {
         <DialogActions>
           <Button onClick={() => setDescFor(null)}>取消</Button>
           <Button variant="contained" onClick={saveDesc}>保存</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={!!permFor} onClose={() => setPermFor(null)} maxWidth="md" fullWidth>
+        <DialogTitle>设置接口权限：{permFor?.name}</DialogTitle>
+        <DialogContent dividers sx={{ pt: '16px !important', maxHeight: 480, overflow: 'auto' }}>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            勾选该组可用的接口（支持整类全选）。接口一旦被任何组勾选，就只有勾选它的组（登录后）能调用；
+            未被任何组勾选的接口对所有人公开；admin 组默认全部权限，无需在此设置。
+          </Typography>
+          {!permClasses ? (
+            <CircularProgress size={24} />
+          ) : permClasses.map((c) => (
+            <Box key={c.cls} sx={{ mb: 2 }}>
+              <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5 }}>
+                <Checkbox size="small"
+                  checked={c.methods.every((m) => selected.has(m.service))}
+                  indeterminate={c.methods.some((m) => selected.has(m.service))
+                    && !c.methods.every((m) => selected.has(m.service))}
+                  onChange={() => toggleClass(c)} />
+                <Typography variant="subtitle2">{c.cls}</Typography>
+                <Typography variant="caption" color="text.secondary">{c.title}（整类全选）</Typography>
+              </Stack>
+              <Box sx={{ pl: 4, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>
+                {c.methods.map((m) => (
+                  <FormControlLabel key={m.service} sx={{ m: 0 }}
+                    label={(
+                      <Typography variant="body2" noWrap>
+                        <code>{m.service}</code>
+                        {m.title && m.title !== m.service ? ` — ${m.title}` : ''}
+                      </Typography>
+                    )}
+                    control={<Checkbox size="small" checked={selected.has(m.service)} onChange={() => toggle(m.service)} />} />
+                ))}
+              </Box>
+              <Divider />
+            </Box>
+          ))}
+          {permClasses && !permClasses.length && (
+            <Typography variant="body2" color="text.secondary">
+              暂无可配置接口（登录/管理/数据库等接口权限由框架内置固定）
+            </Typography>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPermFor(null)}>取消</Button>
+          <Button variant="contained" onClick={savePerm} disabled={saving}>
+            保存{selected.size > 0 ? `（已选 ${selected.size} 个）` : '（清空权限）'}
+          </Button>
         </DialogActions>
       </Dialog>
     </Stack>

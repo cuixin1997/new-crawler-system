@@ -8,31 +8,26 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 登录与权限管控引擎（零依赖，数据持久化到 MySQL 的 auth_* 表；旧 data/auth.json 首次启动自动迁移并备份）。
  *
- * 权限模型（多维度，精确优先）：
+ * 权限模型（简洁版，只有权限分组一层）：
  * <ol>
- *   <li>接口级规则：如 Demo.echo -&gt; 仅权限组「组1」可访问</li>
- *   <li>API 分组级规则：接口属于某 API 分组（成员支持 类.* 通配），按分组批量授权；命中多条时授权取并集（更宽松的生效）</li>
- *   <li>默认：公开（未配置任何规则的接口任何人可访问）</li>
+ *   <li>每个权限组直接勾选一批接口（类.方法 精确 / 类.* 通配 / * 全部）——组内用户即可调用这些接口</li>
+ *   <li>未被任何组勾选的接口默认公开（无需登录）；被至少一个组勾选后，仅勾选它的组（登录后）可用</li>
  * </ol>
- * 规则的访问级别三选一：public（公开）/ login（任何登录用户）/ groups（需登录且属于指定权限组）。
- *
  * 内置语义：
  * <ul>
- *   <li>admin 组为超级管理员：永远拥有全部权限，Admin.* 管理接口仅 admin 组可调用</li>
+ *   <li>admin 组为超级管理员：默认拥有全部权限、无需配置，Admin.* 管理接口仅 admin 组可调用</li>
  *   <li>Auth.Login / Auth.Logout 公开；Auth.Me / Auth.ChangePassword 需登录</li>
  *   <li>Database.* 数据库管理接口仅 admin 组可调用（连接配置见 data/db.json）</li>
  *   <li>会话只存用户名，权限实时取用户表：改组/删用户立即生效</li>
+ *   <li>同一账号连续 5 次密码错误临时锁定 10 分钟（重置密码/删用户即解除）</li>
  * </ul>
  */
 public final class AuthManager {
@@ -65,32 +60,11 @@ public final class AuthManager {
         }
     }
 
-    /** 权限组 */
+    /** 权限组：勾选的接口列表即组内用户可用的接口 */
     public static class Group {
         public String name;
         public String desc;
-    }
-
-    /** API 分组：把一批接口（支持 类.方法 精确 / 类.* 通配 / * 全部）归为一组便于批量授权 */
-    public static class ApiGroup {
-        public String name;
-        public String desc;
-        public List<String> apis = new ArrayList<>();
-    }
-
-    /** 访问规则：serviceRules 的 target 为 类.方法；apiGroupRules 的 target 为 API 分组名 */
-    public static class Rule {
-        public String target;
-        public String access; // public / login / groups
-        public List<String> allowGroups = new ArrayList<>();
-
-        Map<String, Object> info() {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("target", target);
-            m.put("access", access);
-            m.put("allowGroups", allowGroups);
-            return m;
-        }
+        public List<String> apis = new ArrayList<>(); // 类.方法 / 类.* / *
     }
 
     /** 登录会话（仅存用户名，权限实时查用户表） */
@@ -105,9 +79,6 @@ public final class AuthManager {
 
     private static final List<User> users = new ArrayList<>();
     private static final List<Group> groups = new ArrayList<>();
-    private static final List<ApiGroup> apiGroups = new ArrayList<>();
-    private static final List<Rule> serviceRules = new ArrayList<>();
-    private static final List<Rule> apiGroupRules = new ArrayList<>();
     private static final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static long tokenExpireHours = DEFAULT_TOKEN_HOURS;
@@ -142,100 +113,19 @@ public final class AuthManager {
                 }
             }
             ensureBuiltin();
-            System.out.println("[权限] 已从 MySQL 加载：用户 " + users.size() + " 个，权限组 "
-                    + groups.size() + " 个，API 分组 " + apiGroups.size() + " 个，接口规则 "
-                    + (serviceRules.size() + apiGroupRules.size()) + " 条");
+            System.out.println("[权限] 已从 MySQL 加载：用户 " + users.size() + " 个，权限组 " + groups.size() + " 个");
         } catch (Exception e) {
             throw new RuntimeException("[错误] 权限数据存于 MySQL，但加载失败：" + e.getMessage()
                     + "。请检查 backend/data/db.json 与数据库连通性后重启。", e);
         }
     }
 
-    /** 建 auth_* 六张表（幂等；group/desc 是 MySQL 保留字，列名用 grp/descr） */
-    private static void ensureTables() {
-        Db.execute("CREATE TABLE IF NOT EXISTS auth_user (username VARCHAR(32) PRIMARY KEY,"
-                + " salt CHAR(32) NOT NULL, hash CHAR(64) NOT NULL, grp VARCHAR(64) NOT NULL,"
-                + " created_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台用户'");
-        Db.execute("CREATE TABLE IF NOT EXISTS auth_group (name VARCHAR(64) PRIMARY KEY,"
-                + " descr VARCHAR(255) NOT NULL DEFAULT '') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限组'");
-        Db.execute("CREATE TABLE IF NOT EXISTS auth_api_group (name VARCHAR(64) PRIMARY KEY,"
-                + " descr VARCHAR(255) NOT NULL DEFAULT '') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='API 分组'");
-        Db.execute("CREATE TABLE IF NOT EXISTS auth_api_group_apis (group_name VARCHAR(64) NOT NULL,"
-                + " api VARCHAR(128) NOT NULL, PRIMARY KEY (group_name, api))"
-                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='API 分组成员（类.方法 / 类.* / *）'");
-        Db.execute("CREATE TABLE IF NOT EXISTS auth_rule (scope VARCHAR(16) NOT NULL,"
-                + " target VARCHAR(128) NOT NULL, access VARCHAR(16) NOT NULL,"
-                + " allow_groups VARCHAR(2048) NOT NULL DEFAULT '', PRIMARY KEY (scope, target))"
-                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='访问规则（scope=service/apiGroup，access=public/login/groups）'");
-        Db.execute("CREATE TABLE IF NOT EXISTS auth_setting (k VARCHAR(32) PRIMARY KEY,"
-                + " v VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='配置项（如 tokenExpireHours）'");
-    }
-
-    /** 从 MySQL 读入内存模型；库中无任何用户（空库/新装）返回 false */
-    private static boolean loadFromDb() {
-        users.clear();
-        groups.clear();
-        apiGroups.clear();
-        serviceRules.clear();
-        apiGroupRules.clear();
-        for (Map<String, Object> r : Db.query("SELECT username, salt, hash, grp, created_at FROM auth_user")) {
-            User u = new User();
-            u.username = str(r.get("username"));
-            u.salt = str(r.get("salt"));
-            u.hash = str(r.get("hash"));
-            u.group = str(r.get("grp"));
-            u.createdAt = asLong(r.get("created_at"), 0);
-            if (!u.username.isEmpty() && !u.salt.isEmpty() && !u.hash.isEmpty()) users.add(u);
-        }
-        if (users.isEmpty()) return false;
-        for (Map<String, Object> r : Db.query("SELECT name, descr FROM auth_group ORDER BY name")) {
-            Group g = new Group();
-            g.name = str(r.get("name"));
-            g.desc = str(r.get("descr"));
-            if (!g.name.isEmpty()) groups.add(g);
-        }
-        Map<String, ApiGroup> agm = new LinkedHashMap<>();
-        for (Map<String, Object> r : Db.query("SELECT name, descr FROM auth_api_group ORDER BY name")) {
-            ApiGroup g = new ApiGroup();
-            g.name = str(r.get("name"));
-            g.desc = str(r.get("descr"));
-            if (!g.name.isEmpty()) {
-                apiGroups.add(g);
-                agm.put(g.name, g);
-            }
-        }
-        for (Map<String, Object> r : Db.query("SELECT group_name, api FROM auth_api_group_apis ORDER BY group_name, api")) {
-            ApiGroup g = agm.get(str(r.get("group_name")));
-            String api = str(r.get("api")).trim();
-            if (g != null && !api.isEmpty()) g.apis.add(api);
-        }
-        for (Map<String, Object> r : Db.query("SELECT scope, target, access, allow_groups FROM auth_rule")) {
-            Rule x = new Rule();
-            x.target = str(r.get("target"));
-            x.access = str(r.get("access"));
-            for (String g : str(r.get("allow_groups")).split(",")) {
-                if (!g.trim().isEmpty()) x.allowGroups.add(g.trim());
-            }
-            if (!x.target.isEmpty() && List.of("public", "login", "groups").contains(x.access)) {
-                if ("apiGroup".equals(str(r.get("scope")))) apiGroupRules.add(x);
-                else serviceRules.add(x);
-            }
-        }
-        for (Map<String, Object> r : Db.query("SELECT v FROM auth_setting WHERE k = ?", "tokenExpireHours")) {
-            tokenExpireHours = asLong(r.get("v"), DEFAULT_TOKEN_HOURS);
-        }
-        return true;
-    }
-
     private static void initDefaults() {
         groups.clear();
         users.clear();
-        apiGroups.clear();
-        serviceRules.clear();
-        apiGroupRules.clear();
         Group g = new Group();
         g.name = ADMIN_GROUP;
-        g.desc = "超级管理员（拥有全部权限，可管理用户与权限配置）";
+        g.desc = "超级管理员（默认拥有全部权限，可管理用户与权限配置）";
         groups.add(g);
         User u = new User();
         u.username = ADMIN_USER;
@@ -247,7 +137,7 @@ public final class AuthManager {
         users.add(u);
     }
 
-    /** 从解析后的 JSON Map 填充内存模型 */
+    /** 从旧版 auth.json 迁移（仅用户/组/配置；旧模型里的 API 分组与规则数据不迁移） */
     private static void applyLoaded(Map<String, Object> m) {
         tokenExpireHours = asLong(m.get("tokenExpireHours"), DEFAULT_TOKEN_HOURS);
         for (Object o : asList(m.get("groups"))) {
@@ -267,31 +157,6 @@ public final class AuthManager {
             x.createdAt = asLong(u.get("createdAt"), 0);
             if (!x.username.isEmpty() && !x.salt.isEmpty() && !x.hash.isEmpty()) users.add(x);
         }
-        for (Object o : asList(m.get("apiGroups"))) {
-            Map<?, ?> g = asMap(o);
-            ApiGroup x = new ApiGroup();
-            x.name = str(g.get("name"));
-            x.desc = str(g.get("desc"));
-            for (Object p : asList(g.get("apis"))) {
-                String s = str(p).trim();
-                if (!s.isEmpty()) x.apis.add(s);
-            }
-            if (!x.name.isEmpty()) apiGroups.add(x);
-        }
-        for (Object o : asList(m.get("serviceRules"))) applyRule(o, serviceRules);
-        for (Object o : asList(m.get("apiGroupRules"))) applyRule(o, apiGroupRules);
-    }
-
-    private static void applyRule(Object o, List<Rule> out) {
-        Map<?, ?> r = asMap(o);
-        Rule x = new Rule();
-        x.target = str(r.get("target"));
-        x.access = str(r.get("access"));
-        for (Object g : asList(r.get("allowGroups"))) {
-            String s = str(g).trim();
-            if (!s.isEmpty()) x.allowGroups.add(s);
-        }
-        if (!x.target.isEmpty() && List.of("public", "login", "groups").contains(x.access)) out.add(x);
     }
 
     /** 无论库中数据如何，保证 admin 组与 admin 账号始终存在（有补建立即落库，避免内存与库不一致） */
@@ -301,7 +166,7 @@ public final class AuthManager {
         if (!hasGroup) {
             Group g = new Group();
             g.name = ADMIN_GROUP;
-            g.desc = "超级管理员（拥有全部权限，可管理用户与权限配置）";
+            g.desc = "超级管理员（默认拥有全部权限，可管理用户与权限配置）";
             groups.add(g);
             changed = true;
         }
@@ -318,6 +183,58 @@ public final class AuthManager {
             changed = true;
         }
         if (changed) save();
+    }
+
+    /** 建 auth_* 表（幂等；group/desc 是 MySQL 保留字，列名用 grp/descr）。旧模型的 API 分组/规则表一并清理 */
+    private static void ensureTables() {
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_user (username VARCHAR(32) PRIMARY KEY,"
+                + " salt CHAR(32) NOT NULL, hash CHAR(64) NOT NULL, grp VARCHAR(64) NOT NULL,"
+                + " created_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台用户'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_group (name VARCHAR(64) PRIMARY KEY,"
+                + " descr VARCHAR(255) NOT NULL DEFAULT '') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限组'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_group_apis (group_name VARCHAR(64) NOT NULL,"
+                + " api VARCHAR(128) NOT NULL, PRIMARY KEY (group_name, api))"
+                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限组勾选的接口授权（类.方法 / 类.* / *）'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_setting (k VARCHAR(32) PRIMARY KEY,"
+                + " v VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='配置项（如 tokenExpireHours）'");
+        Db.execute("DROP TABLE IF EXISTS auth_api_group");
+        Db.execute("DROP TABLE IF EXISTS auth_api_group_apis");
+        Db.execute("DROP TABLE IF EXISTS auth_rule");
+    }
+
+    /** 从 MySQL 读入内存模型；库中无任何用户（空库/新装）返回 false */
+    private static boolean loadFromDb() {
+        users.clear();
+        groups.clear();
+        for (Map<String, Object> r : Db.query("SELECT username, salt, hash, grp, created_at FROM auth_user")) {
+            User u = new User();
+            u.username = str(r.get("username"));
+            u.salt = str(r.get("salt"));
+            u.hash = str(r.get("hash"));
+            u.group = str(r.get("grp"));
+            u.createdAt = asLong(r.get("created_at"), 0);
+            if (!u.username.isEmpty() && !u.salt.isEmpty() && !u.hash.isEmpty()) users.add(u);
+        }
+        if (users.isEmpty()) return false;
+        Map<String, Group> gm = new LinkedHashMap<>();
+        for (Map<String, Object> r : Db.query("SELECT name, descr FROM auth_group ORDER BY name")) {
+            Group g = new Group();
+            g.name = str(r.get("name"));
+            g.desc = str(r.get("descr"));
+            if (!g.name.isEmpty()) {
+                groups.add(g);
+                gm.put(g.name, g);
+            }
+        }
+        for (Map<String, Object> r : Db.query("SELECT group_name, api FROM auth_group_apis ORDER BY group_name, api")) {
+            Group g = gm.get(str(r.get("group_name")));
+            String api = str(r.get("api")).trim();
+            if (g != null && !api.isEmpty()) g.apis.add(api);
+        }
+        for (Map<String, Object> r : Db.query("SELECT v FROM auth_setting WHERE k = ?", "tokenExpireHours")) {
+            tokenExpireHours = asLong(r.get("v"), DEFAULT_TOKEN_HOURS);
+        }
+        return true;
     }
 
     /** 全量写回 MySQL：持 Db 锁 + 单事务整表重写（防并发混入语句、防写一半断连丢数据；所有值参数绑定） */
@@ -341,9 +258,7 @@ public final class AuthManager {
     private static void rewriteAll() {
         Db.execute("DELETE FROM auth_user");
         Db.execute("DELETE FROM auth_group");
-        Db.execute("DELETE FROM auth_api_group");
-        Db.execute("DELETE FROM auth_api_group_apis");
-        Db.execute("DELETE FROM auth_rule");
+        Db.execute("DELETE FROM auth_group_apis");
         Db.execute("DELETE FROM auth_setting");
         for (User u : users) {
             Db.execute("INSERT INTO auth_user (username, salt, hash, grp, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -351,27 +266,11 @@ public final class AuthManager {
         }
         for (Group g : groups) {
             Db.execute("INSERT INTO auth_group (name, descr) VALUES (?, ?)", g.name, g.desc);
-        }
-        for (ApiGroup g : apiGroups) {
-            Db.execute("INSERT INTO auth_api_group (name, descr) VALUES (?, ?)", g.name, g.desc);
-            for (String api : g.apis) {
-                Db.execute("INSERT INTO auth_api_group_apis (group_name, api) VALUES (?, ?)", g.name, api);
+            for (String a : g.apis) {
+                Db.execute("INSERT INTO auth_group_apis (group_name, api) VALUES (?, ?)", g.name, a);
             }
         }
-        for (Rule r : serviceRules) insertRule("service", r);
-        for (Rule r : apiGroupRules) insertRule("apiGroup", r);
         Db.execute("INSERT INTO auth_setting (k, v) VALUES ('tokenExpireHours', ?)", String.valueOf(tokenExpireHours));
-    }
-
-    private static void insertRule(String scope, Rule r) {
-        Db.execute("INSERT INTO auth_rule (scope, target, access, allow_groups) VALUES (?, ?, ?, ?)",
-                scope, r.target, r.access, String.join(",", r.allowGroups));
-    }
-
-    private static List<Map<String, Object>> ruleInfos(List<Rule> rules) {
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Rule r : rules) out.add(r.info());
-        return out;
     }
 
     // ---------------- 鉴权（框架拦截入口） ----------------
@@ -395,7 +294,7 @@ public final class AuthManager {
         }
         if (ADMIN_GROUP.equals(u.group)) return null; // 超级管理员放行
         if ("login".equals(access)) return null;
-        // groups：属于任一允许的权限组
+        // groups：属于任一勾选了该接口的权限组
         @SuppressWarnings("unchecked")
         List<String> allow = (List<String>) eff.get("allowGroups");
         if (allow != null && allow.contains(u.group)) return null;
@@ -404,13 +303,13 @@ public final class AuthManager {
 
     /**
      * 计算接口的生效权限（文档展示与鉴权共用同一逻辑）：
-     * 内置豁免 -&gt; 接口级规则 -&gt; API 分组规则（多条取并集，更宽松的生效） -&gt; 默认公开。
-     * 返回 {access: public|login|groups, allowGroups: [...], source: 规则来源说明}
+     * 内置固定权限（Auth/Admin/Database）-&gt; 权限组勾选（勾选了该接口的组可用）-&gt; 默认公开。
+     * 返回 {access: public|login|groups, allowGroups: [...], source: 说明}
      */
     public static synchronized Map<String, Object> effective(String service) {
         String svc = service == null ? "" : service.trim();
         String low = svc.toLowerCase();
-        // 内置豁免
+        // 内置固定权限
         if (low.equals("auth.login") || low.equals("auth.logout")) {
             return eff("public", List.of(), "内置（登录接口公开）");
         }
@@ -423,31 +322,13 @@ public final class AuthManager {
         if (low.startsWith("database.")) {
             return eff("groups", List.of(ADMIN_GROUP), "内置（数据库管理接口仅 admin 组）");
         }
-        // 接口级规则（精确匹配，忽略大小写）
-        for (Rule r : serviceRules) {
-            if (r.target.equalsIgnoreCase(svc)) {
-                return eff(r.access, r.allowGroups, "接口级规则");
-            }
+        // 权限组勾选：被至少一个组勾选的接口仅勾选它的组（登录后）可用，未被任何组勾选的默认公开
+        List<String> matched = new ArrayList<>();
+        for (Group g : groups) {
+            if (matchAny(g.apis, svc)) matched.add(g.name);
         }
-        // API 分组级规则（可能命中多条，授权并集：public > login > groups）
-        boolean anyLogin = false;
-        Set<String> union = new LinkedHashSet<>();
-        List<String> hitNames = new ArrayList<>();
-        for (ApiGroup g : apiGroups) {
-            if (!matchAny(g.apis, svc)) continue;
-            for (Rule r : apiGroupRules) {
-                if (!r.target.equals(g.name)) continue;
-                hitNames.add(g.name);
-                if ("public".equals(r.access)) return eff("public", List.of(), "API分组:" + g.name);
-                if ("login".equals(r.access)) anyLogin = true;
-                else union.addAll(r.allowGroups);
-            }
-        }
-        if (!hitNames.isEmpty()) {
-            if (anyLogin) return eff("login", List.of(), "API分组:" + String.join("+", hitNames));
-            if (!union.isEmpty()) return eff("groups", new ArrayList<>(union), "API分组:" + String.join("+", hitNames));
-        }
-        return eff("public", List.of(), "默认公开");
+        if (matched.isEmpty()) return eff("public", List.of(), "默认公开（未被任何权限组勾选）");
+        return eff("groups", matched, "权限组勾选");
     }
 
     private static Map<String, Object> eff(String access, List<String> allowGroups, String source) {
@@ -547,7 +428,7 @@ public final class AuthManager {
         Session s = sessions.get(token);
         if (s == null) return null;
         if (System.currentTimeMillis() / 1000 >= s.expireAt || findUser(s.username) == null) {
-            sessions.remove(token);
+            sessions.remove(s.token);
             return null;
         }
         return s;
@@ -672,6 +553,7 @@ public final class AuthManager {
             Group c = new Group();
             c.name = g.name;
             c.desc = g.desc;
+            c.apis = new ArrayList<>(g.apis);
             out.add(c);
         }
         return out;
@@ -695,10 +577,6 @@ public final class AuthManager {
         boolean used = users.stream().anyMatch(u -> name.equals(u.group));
         if (used) throw new ApiException("权限组下仍有用户，请先移走用户再删除");
         groups.remove(g);
-        // 同步清理引用了该组的规则
-        for (Rule r : serviceRules) r.allowGroups.remove(name);
-        for (Rule r : apiGroupRules) r.allowGroups.remove(name);
-        serviceRules.removeIf(r -> "groups".equals(r.access) && r.allowGroups.isEmpty());
         save();
     }
 
@@ -708,46 +586,15 @@ public final class AuthManager {
         save();
     }
 
-    // ---------------- API 分组 ----------------
-
-    public static synchronized List<ApiGroup> apiGroupList() {
-        List<ApiGroup> out = new ArrayList<>();
-        for (ApiGroup g : apiGroups) {
-            ApiGroup c = new ApiGroup();
-            c.name = g.name;
-            c.desc = g.desc;
-            c.apis = new ArrayList<>(g.apis);
-            out.add(c);
+    /**
+     * 设置权限组勾选的接口列表（类.方法 精确 / 类.* 整类 / * 全部）。
+     * 空列表 = 该组没有专属权限（仅能用公开接口与登录接口）。
+     */
+    public static synchronized void groupSetApis(String name, List<String> apis) {
+        Group g = requireGroup(name);
+        if (ADMIN_GROUP.equals(name)) {
+            throw new ApiException("admin 组为超级管理员默认拥有全部权限，无需配置");
         }
-        return out;
-    }
-
-    public static synchronized void apiGroupAdd(String name, String desc, List<String> apis) {
-        if (name == null || name.trim().isEmpty()) throw new ApiException("API 分组名不能为空");
-        name = name.trim();
-        if (findApiGroup(name) != null) throw new ApiException("API 分组已存在：" + name);
-        ApiGroup g = new ApiGroup();
-        g.name = name;
-        g.desc = desc == null ? "" : desc.trim();
-        g.apis = normalizePatterns(apis);
-        apiGroups.add(g);
-        save();
-    }
-
-    public static synchronized void apiGroupSetApis(String name, List<String> apis) {
-        ApiGroup g = requireApiGroup(name);
-        g.apis = normalizePatterns(apis);
-        save();
-    }
-
-    public static synchronized void apiGroupDel(String name) {
-        ApiGroup g = requireApiGroup(name);
-        apiGroups.remove(g);
-        apiGroupRules.removeIf(r -> r.target.equals(name)); // 关联的分组规则一并清理
-        save();
-    }
-
-    private static List<String> normalizePatterns(List<String> apis) {
         List<String> out = new ArrayList<>();
         if (apis != null) {
             for (String p : apis) {
@@ -755,75 +602,13 @@ public final class AuthManager {
                 if (!t.isEmpty()) out.add(t);
             }
         }
-        if (out.isEmpty()) throw new ApiException("API 分组至少需要一个接口（支持 类.方法 或 类.* 通配）");
-        return out;
-    }
-
-    // ---------------- 规则 ----------------
-
-    public static synchronized List<Map<String, Object>> serviceRuleList() {
-        return ruleInfos(serviceRules);
-    }
-
-    public static synchronized List<Map<String, Object>> apiGroupRuleList() {
-        return ruleInfos(apiGroupRules);
-    }
-
-    /** 配置接口级规则（target 为 类.方法），access=groups 时 allowGroups 必填且组需存在 */
-    public static synchronized void ruleSetService(String service, String access, List<String> allowGroups) {
-        if (service == null || !service.trim().contains(".")) {
-            throw new ApiException("接口名格式应为 类名.方法名");
-        }
-        Rule r = upsertRule(serviceRules, service.trim(), access, allowGroups);
-        if (r != null) save();
-    }
-
-    public static synchronized void ruleDelService(String service) {
-        if (serviceRules.removeIf(r -> r.target.equalsIgnoreCase(service))) save();
-        else throw new ApiException("该接口没有配置规则（默认公开）");
-    }
-
-    /** 配置 API 分组级规则（对分组内全部接口批量生效） */
-    public static synchronized void ruleSetApiGroup(String apiGroup, String access, List<String> allowGroups) {
-        requireApiGroup(apiGroup);
-        Rule r = upsertRule(apiGroupRules, apiGroup, access, allowGroups);
-        if (r != null) save();
-    }
-
-    public static synchronized void ruleDelApiGroup(String apiGroup) {
-        requireApiGroup(apiGroup);
-        if (apiGroupRules.removeIf(r -> r.target.equals(apiGroup))) save();
-        else throw new ApiException("该 API 分组没有配置规则（默认公开）");
-    }
-
-    /** 新建或更新规则；access 为 public/login 时相当于仅设登录级别 */
-    private static Rule upsertRule(List<Rule> rules, String target, String access, List<String> allowGroups) {
-        if (!List.of("public", "login", "groups").contains(access)) {
-            throw new ApiException("access 只能为 public / login / groups");
-        }
-        Rule r = null;
-        for (Rule x : rules) if (x.target.equalsIgnoreCase(target)) { r = x; break; }
-        if (r == null) {
-            r = new Rule();
-            r.target = target;
-            rules.add(r);
-        }
-        r.access = access;
-        r.allowGroups = new ArrayList<>();
-        if ("groups".equals(access)) {
-            if (allowGroups == null || allowGroups.isEmpty()) {
-                throw new ApiException("access=groups 时必须指定至少一个权限组");
+        for (String p : out) {
+            if (!p.equals("*") && !p.matches("\\w+\\.\\*") && !p.matches("\\w+\\.\\w+")) {
+                throw new ApiException("接口格式应为 类名.方法名 / 类名.* / *：" + p);
             }
-            for (String g : allowGroups) {
-                String t = g == null ? "" : g.trim();
-                if (!t.isEmpty()) {
-                    requireGroup(t);
-                    r.allowGroups.add(t);
-                }
-            }
-            if (r.allowGroups.isEmpty()) throw new ApiException("allowGroups 无有效权限组");
         }
-        return r;
+        g.apis = out;
+        save();
     }
 
     // ---------------- 其他配置 ----------------
@@ -888,23 +673,12 @@ public final class AuthManager {
         return u;
     }
 
-    private static ApiGroup findApiGroup(String name) {
-        for (ApiGroup g : apiGroups) if (g.name.equals(name)) return g;
-        return null;
-    }
-
-    private static ApiGroup requireApiGroup(String name) {
-        ApiGroup g = findApiGroup(name == null ? "" : name.trim());
-        if (g == null) throw new ApiException("API 分组不存在：" + name);
-        return g;
-    }
-
     private static Map<?, ?> asMap(Object o) {
-        return o instanceof Map<?, ?> m ? m : Collections.emptyMap();
+        return o instanceof Map<?, ?> m ? m : java.util.Collections.emptyMap();
     }
 
     private static List<?> asList(Object o) {
-        return o instanceof List<?> l ? l : Collections.emptyList();
+        return o instanceof List<?> l ? l : java.util.Collections.emptyList();
     }
 
     private static String str(Object o) {

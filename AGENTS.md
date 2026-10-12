@@ -29,7 +29,7 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 - **新增接口**：在 `api/` 新建 public 类 `extends framework.Api`（必须有无参构造），`getRules()` 用 `ApiParam` 链式声明参数（框架自动校验，出错返回 `ret=400`），业务方法加 `@Title/@Desc/@ReturnNote` 注解。ApiServer 启动时扫描 `api/*.java` 自动发现接口类，**无需改框架**。
 - **统一返回** `{ret, data, msg}`：200 成功 / 400 参数或业务错误 / 404 接口不存在 / 500 内部错误。业务主动报错：`throw new ApiException("...")`。
 - **路由**：`?s=类名.方法名`（兼容 `?service=` 与 `/api/类名/方法名`，不传默认 `Site.Index`）。
-- **数据库**：业务里用 `framework.Db` 静态门面——`Db.query(sql, params...)` / `Db.execute`（返回 affectedRows+insertId）/ `Db.cell`，**全部走预处理参数绑定（`?` 占位），禁止把外部值拼进 SQL 文本**。连接配置 `backend/data/db.json`（模板 db.example.json；改后调用 `Database.Reload` 或重启生效）。`Database.*` 管理接口框架内置仅 admin 组。**权限数据（用户/组/规则）也全在 MySQL**：AuthManager 启动自动建表（auth_* 六张表）/加载/变更后全量写回，数据库不可用则启动失败（不静默降级）；旧 data/auth.json 首次启动自动迁移备份为 auth.json.bak；会话仍只存内存（重启下线）。
+- **数据库**：业务里用 `framework.Db` 静态门面——`Db.query(sql, params...)` / `Db.execute`（返回 affectedRows+insertId）/ `Db.cell`，**全部走预处理参数绑定（`?` 占位），禁止把外部值拼进 SQL 文本**。连接配置 `backend/data/db.json`（模板 db.example.json；改后调用 `Database.Reload` 或重启生效）。`Database.*` 管理接口框架内置仅 admin 组。**权限数据（用户/组/组接口授权）也全在 MySQL**：权限模型=权限组勾选接口（`类.方法`/`类.*`/`*`），未被任何组勾选默认公开，admin 组超管全权限（AuthManager 内置旁路）；启动自动建表（auth_user/auth_group/auth_group_apis/auth_setting 四表）/加载/变更后事务化全量写回，数据库不可用则启动失败（不静默降级）；旧 data/auth.json 首次启动自动迁移备份为 auth.json.bak；会话仍只存内存（重启下线）。
 
 ## 约定与坑
 
