@@ -65,12 +65,12 @@ public class Admin extends Api {
                 new ApiParam("name").require(true).desc("要删除的 API 分组名（其授权规则一并删除）")
         ));
         rules.put("rulesetservice", List.of(
-                new ApiParam("service").require(true).desc("接口名，格式 类名.方法名，如 Demo.echo"),
+                new ApiParam("service").require(true).max(128).desc("接口名，格式 类名.方法名，如 Demo.echo"),
                 new ApiParam("access").type("enum").require(true).range("public", "login", "groups").desc("访问级别：public 公开 / login 需登录 / groups 限指定权限组"),
                 new ApiParam("allowGroups").type("array").desc("access=groups 时的权限组列表，逗号分隔")
         ));
         rules.put("ruledelservice", List.of(
-                new ApiParam("service").require(true).desc("接口名（删除后恢复默认公开）")
+                new ApiParam("service").require(true).max(128).desc("接口名（删除后恢复默认公开）")
         ));
         rules.put("rulesetapigroup", List.of(
                 new ApiParam("apiGroup").require(true).desc("API 分组名"),

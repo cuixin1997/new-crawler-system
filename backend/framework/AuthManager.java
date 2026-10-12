@@ -294,14 +294,16 @@ public final class AuthManager {
         if (!x.target.isEmpty() && List.of("public", "login", "groups").contains(x.access)) out.add(x);
     }
 
-    /** 无论配置文件如何，保证 admin 组与 admin 账号始终存在 */
-    private static void ensureBuiltin() {
+    /** 无论库中数据如何，保证 admin 组与 admin 账号始终存在（有补建立即落库，避免内存与库不一致） */
+    private static synchronized void ensureBuiltin() {
+        boolean changed = false;
         boolean hasGroup = groups.stream().anyMatch(g -> ADMIN_GROUP.equals(g.name));
         if (!hasGroup) {
             Group g = new Group();
             g.name = ADMIN_GROUP;
             g.desc = "超级管理员（拥有全部权限，可管理用户与权限配置）";
             groups.add(g);
+            changed = true;
         }
         boolean hasUser = users.stream().anyMatch(u -> ADMIN_USER.equals(u.username));
         if (!hasUser) {
@@ -313,11 +315,30 @@ public final class AuthManager {
             u.group = ADMIN_GROUP;
             u.createdAt = System.currentTimeMillis() / 1000;
             users.add(u);
+            changed = true;
+        }
+        if (changed) save();
+    }
+
+    /** 全量写回 MySQL：持 Db 锁 + 单事务整表重写（防并发混入语句、防写一半断连丢数据；所有值参数绑定） */
+    public static synchronized void save() {
+        synchronized (Db.class) {
+            Db.txBegin();
+            try {
+                rewriteAll();
+                Db.txCommit();
+            } catch (Exception e) {
+                try {
+                    Db.txRollback();
+                } catch (Exception ignored) {
+                    // 连接已断时回滚必然失败：服务端会在断连时自动回滚未提交事务
+                }
+                throw e;
+            }
         }
     }
 
-    /** 全量写回 MySQL（数据量极小，整表重写最简单可靠；所有值参数绑定） */
-    public static synchronized void save() {
+    private static void rewriteAll() {
         Db.execute("DELETE FROM auth_user");
         Db.execute("DELETE FROM auth_group");
         Db.execute("DELETE FROM auth_api_group");

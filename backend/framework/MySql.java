@@ -116,6 +116,17 @@ public final class MySql implements AutoCloseable {
     }
 
     /**
+     * 事务控制语句通道（COM_QUERY）：MySQL 1295 限制 START TRANSACTION/COMMIT/ROLLBACK
+     * 不能走预处理协议，故保留此极窄通道——只接受上述三个固定常量、无任何外部输入，注入面为零。
+     */
+    void txControl(String fixed) throws IOException {
+        seqReset();
+        writePacket(command(0x03, fixed));
+        byte[] p = readPacket();
+        if ((p[0] & 0xff) == 0xFF) throw errorPacket(p); // 事务控制只回 OK 包
+    }
+
+    /**
      * COM_STMT_PREPARE：把 SQL 模板（? 占位）交给服务端预编译（用法等同 JDBC 的 prepareStatement）。
      * 参数值随后经 {@link #execute(Stmt, Object[])} 以二进制协议逐个绑定发送，不进入 SQL 文本。
      */

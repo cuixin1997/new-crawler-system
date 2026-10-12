@@ -75,7 +75,11 @@ public final class Db {
         return r.rows.isEmpty() || r.cols.isEmpty() ? null : r.rows.get(0)[0];
     }
 
-    /** 底层执行：SQL 模板 + 绑定参数（全部走 COM_STMT 预处理），查询/更新通吃 */
+    /**
+     * 底层执行：SQL 模板 + 绑定参数（全部走 COM_STMT 预处理），查询/更新通吃。
+     * 网络故障会自动重连并重试一次；注意非幂等语句（如 INSERT）在"已到达服务器但响应丢失"的
+     * 极端场景下可能被执行两次，对重复敏感的业务请用唯一键约束兜底。
+     */
     public static MySql.Result run(String sql, Object... params) {
         MySql c = connection();
         try {
@@ -123,6 +127,30 @@ public final class Db {
     public static synchronized void reload() {
         close();
         cfg = null;
+    }
+
+    // ---------------- 事务控制（仅框架内部全量写回使用） ----------------
+
+    /** 事务开始；事务期间调用方必须持有 Db.class 锁，防止其他请求的语句混进同一事务 */
+    public static void txBegin() {
+        txFixed("START TRANSACTION");
+    }
+
+    public static void txCommit() {
+        txFixed("COMMIT");
+    }
+
+    public static void txRollback() {
+        txFixed("ROLLBACK");
+    }
+
+    private static void txFixed(String fixed) {
+        MySql c = connection();
+        try {
+            c.txControl(fixed);
+        } catch (IOException e) {
+            throw new ApiException(500, "数据库事务控制失败（" + fixed + "）：" + e.getMessage());
+        }
     }
 
     public static synchronized void close() {
