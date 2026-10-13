@@ -35,6 +35,10 @@ export function api(service, params = {}, opts = {}) {
   const token = opts.token ?? getToken();
   if (token) headers.token = token;
   return fetch(`${BASE}/?${qs.toString()}`, { headers })
+    .catch(() => {
+      // 网络层失败（后端没启动/断网）：包装成可读的业务错误，页面提示不露出英文 TypeError
+      throw Object.assign(new Error('无法连接服务器，请确认后端已启动（backend/run.bat）'), { ret: 0 });
+    })
     .then((r) => r.text().then((text) => ({ r, text })))
     .then(({ r, text }) => {
       let j;
@@ -46,6 +50,10 @@ export function api(service, params = {}, opts = {}) {
       if (j.ret === 200) return j.data;
       if (j.ret === 401 && !opts.silent) {
         clearLogin();
+        // 留一次性提示：被踢/过期弹回登录页时让用户知道原因
+        try {
+          sessionStorage.setItem('login_hint', '登录已过期或账号在其他处登录，请重新登录');
+        } catch { /* 隐私模式等场景忽略 */ }
         location.hash = '#/login';
       }
       throw Object.assign(new Error(j.msg || `ret=${j.ret}`), { ret: j.ret });

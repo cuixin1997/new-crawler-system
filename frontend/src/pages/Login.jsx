@@ -13,6 +13,16 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
+  // 会话过期/被踢后由 api.js 留下的一次性提示（读走即清）
+  const [hint, setHint] = useState(() => {
+    try {
+      const h = sessionStorage.getItem('login_hint') || '';
+      sessionStorage.removeItem('login_hint');
+      return h;
+    } catch {
+      return '';
+    }
+  });
 
   // 已登录再访问登录页：直接回对应首页（退出登录会清 token，不受影响）
   useEffect(() => {
@@ -49,6 +59,7 @@ export default function Login() {
           <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
             登录后查看与导出爬取数据（账号由管理员分配）
           </Typography>
+          {hint && <Alert severity="warning" sx={{ mb: 2 }}>{hint}</Alert>}
           <form onSubmit={submit}>
             <TextField
               label="用户名" fullWidth size="small" autoFocus sx={{ mb: 2 }}
