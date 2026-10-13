@@ -10,7 +10,12 @@ import { BarChart } from '@mui/x-charts/BarChart';
 import { api, fetchApis } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
 
-const ACCESS_LABEL = { public: '公开', login: '需登录', groups: '限权限组' };
+// 图表三色与下方 chips 语义一致：公开=绿 需登录=橙 限权限组=红
+const ACCESS_META = {
+  public: { label: '公开', color: '#27ae60' },
+  login: { label: '需登录', color: '#e67e22' },
+  groups: { label: '限权限组', color: '#c0392b' },
+};
 
 function StatCard({ icon, label, value, color = 'primary' }) {
   return (
@@ -18,7 +23,7 @@ function StatCard({ icon, label, value, color = 'primary' }) {
       <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
         <Box sx={{ color: `${color}.main` }}>{icon}</Box>
         <Box>
-          <Typography variant="h5" fontWeight={700}>{value}</Typography>
+          <Typography variant="h5" fontWeight={700}>{value == null ? '–' : value}</Typography>
           <Typography variant="body2" color="text.secondary">{label}</Typography>
         </Box>
       </CardContent>
@@ -45,6 +50,7 @@ export default function Dashboard() {
     const a = m.access?.access;
     if (dist[a] != null) dist[a] += 1;
   }));
+  const totalApis = apis.reduce((n, c) => n + c.methods.length, 0);
 
   return (
     <Stack spacing={3}>
@@ -60,7 +66,7 @@ export default function Dashboard() {
         <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
           <StatCard icon={<PeopleIcon />} label="平台用户" value={overview.users} />
           <StatCard icon={<GroupWorkIcon color="warning" />} label="权限组" value={overview.groups} color="warning" />
-          <StatCard icon={<RuleIcon color="success" />} label="接口级规则" value={overview.serviceRules} color="success" />
+          <StatCard icon={<RuleIcon color="success" />} label="接口总数" value={totalApis} color="success" />
           <StatCard icon={<OnlinePredictionIcon color="secondary" />} label="在线会话" value={overview.online} color="secondary" />
         </Box>
       )}
@@ -76,8 +82,14 @@ export default function Dashboard() {
           <BarChart
             height={300}
             borderRadius={8}
-            xAxis={[{ data: Object.keys(dist).map((k) => ACCESS_LABEL[k]), scaleType: 'band' }]}
-            series={[{ data: Object.values(dist), label: '接口数', barLabel: 'value' }]}
+            xAxis={[{ data: Object.keys(dist).map((k) => ACCESS_META[k].label), scaleType: 'band' }]}
+            series={Object.keys(dist).map((k) => ({
+              label: ACCESS_META[k].label,
+              color: ACCESS_META[k].color,
+              stack: 'total',
+              data: Object.keys(dist).map((key) => (key === k ? dist[key] : null)),
+              barLabel: 'value',
+            }))}
           />
           <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
             <Chip size="small" color="success" label={`🌐 公开 ${dist.public}`} />

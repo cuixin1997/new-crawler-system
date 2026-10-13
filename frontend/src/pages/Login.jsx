@@ -42,7 +42,7 @@ export default function Login() {
             爬虫系统 · 数据平台
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-            登录后查看与导出爬取数据（账号由管理员在 /admin 分配）
+            登录后查看与导出爬取数据（账号由管理员分配）
           </Typography>
           <form onSubmit={submit}>
             <TextField
