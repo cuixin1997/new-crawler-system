@@ -34,13 +34,17 @@ function StatCard({ icon, label, value, color = 'primary' }) {
 export default function Dashboard() {
   const [overview, setOverview] = useState(null);
   const [overviewErr, setOverviewErr] = useState('');
+  const [overviewErrRet, setOverviewErrRet] = useState(null);
   const [apis, setApis] = useState([]);
 
   useEffect(() => {
     // 权限概览（仅 admin 组）：非管理员显示权限提示，正好演示权限体系
     api('Admin.Overview')
       .then(setOverview)
-      .catch((e) => setOverviewErr(e.message));
+      .catch((e) => {
+        setOverviewErr(e.message);
+        setOverviewErrRet(e.ret ?? null);
+      });
     fetchApis().then(setApis).catch(() => {});
   }, []);
 
@@ -57,8 +61,10 @@ export default function Dashboard() {
       <PageHeader title="数据概览" subtitle="爬虫任务与平台运行情况（爬虫业务接口就绪后，此处接入任务/数据统计）" />
 
       {overviewErr ? (
-        <Alert severity="info">
-          权限概览需要 admin 组账号（当前账号无权查看：{overviewErr}）——这正是接口权限管控在工作
+        <Alert severity={overviewErrRet === 403 ? 'info' : 'warning'}>
+          {overviewErrRet === 403
+            ? `权限概览需要 admin 组账号（当前账号无权查看）——这正是接口权限管控在工作`
+            : `权限概览加载失败：${overviewErr}`}
         </Alert>
       ) : !overview ? (
         <CircularProgress size={28} />

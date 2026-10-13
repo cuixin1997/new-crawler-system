@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Box, Button, Card, CardContent, TextField, Typography, Alert,
 } from '@mui/material';
 import LoginIcon from '@mui/icons-material/Login';
 import { useNavigate } from 'react-router-dom';
-import { api, setLogin } from '../api.js';
+import { api, getToken, setLogin } from '../api.js';
 import { homePath } from '../App.jsx';
 
 export default function Login() {
@@ -13,6 +13,11 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // 已登录再访问登录页：直接回对应首页（退出登录会清 token，不受影响）
+  useEffect(() => {
+    if (getToken()) nav(homePath(), { replace: true });
+  }, [nav]);
 
   const submit = async (e) => {
     e.preventDefault();

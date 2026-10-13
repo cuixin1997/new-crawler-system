@@ -19,8 +19,9 @@ function RequireLogin({ children }) {
   return getToken() ? children : <Navigate to="/login" replace />;
 }
 
-/** 管理后台仅 admin 组可进，普通用户送回用户门户 */
+/** 管理后台仅 admin 组（且已登录）可进，否则送回登录页/用户门户 */
 function RequireAdmin({ children }) {
+  if (!getToken()) return <Navigate to="/login" replace />;
   return getLoginUser().group === 'admin' ? (
     children
   ) : (

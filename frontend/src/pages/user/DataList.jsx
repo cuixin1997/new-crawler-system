@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Box, Card, CardContent, Chip, CircularProgress, Stack, Tab, Tabs, Typography,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Stack, Tab, Tabs, Typography,
 } from '@mui/material';
+import DownloadIcon from '@mui/icons-material/Download';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
 import { gridLocaleText, centerCols } from '../../gridLocale.js';
@@ -46,13 +47,14 @@ const SOURCES = [
         id: u.username,
         username: u.username,
         group: u.group,
-        createdAt: u.createdAt ? new Date(u.createdAt * 1000).toLocaleString() : '-',
+        createdAt: u.createdAt || null, // 原始秒级时间戳，保证按时间排序；展示用 valueFormatter
       }));
     },
     columns: [
       { field: 'username', headerName: '用户名', width: 180 },
       { field: 'group', headerName: '权限组', width: 160 },
-      { field: 'createdAt', headerName: '创建时间', flex: 1 },
+      { field: 'createdAt', headerName: '创建时间', flex: 1, valueFormatter: (v) =>
+        v ? new Date(v * 1000).toLocaleString() : '-' },
     ],
   },
 ];
@@ -60,6 +62,24 @@ const SOURCES = [
 function AccessChip({ value }) {
   const color = value === '公开' ? 'success' : value === '需登录' ? 'warning' : 'error';
   return <Chip label={value} color={color} size="small" variant="outlined" />;
+}
+
+/** 当前表格数据导出 CSV（带 UTF-8 BOM，Excel 直接打开不乱码） */
+function exportCsv(source, rows) {
+  const esc = (v) => {
+    const s = v == null ? '' : String(v);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [
+    source.columns.map((c) => esc(c.headerName)).join(','),
+    ...rows.map((r) => source.columns.map((c) => esc(r[c.field])).join(',')),
+  ];
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${source.label}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 export default function DataList() {
@@ -90,7 +110,17 @@ export default function DataList() {
     <Stack>
       <PageHeader
         title="数据展示"
-        subtitle="表格支持排序 / 快速筛选 / 分页，右上角可导出 CSV（爬虫业务接口就绪后在 SOURCES 中加一个数据源即可）"
+        subtitle="表格支持排序 / 快速筛选 / 分页，右上角可导出当前数据为 CSV（爬虫业务接口就绪后在 SOURCES 中加一个数据源即可）"
+        action={
+          <Button
+            variant="outlined"
+            startIcon={<DownloadIcon />}
+            disabled={!rows}
+            onClick={() => exportCsv(source, rows)}
+          >
+            导出 CSV
+          </Button>
+        }
       />
       <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
         {SOURCES.map((s) => (

@@ -13,10 +13,15 @@ export default function Users() {
   const [rows, setRows] = useState(null);
   const [groups, setGroups] = useState([]);
   const [err, setErr] = useState('');
+  const [ok, setOk] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState({ username: '', password: '', group: '' });
+  const [addErr, setAddErr] = useState('');
+  const [addLoading, setAddLoading] = useState(false);
   const [pwdFor, setPwdFor] = useState(null); // 重置密码对象
   const [newPwd, setNewPwd] = useState('');
+  const [pwdErr, setPwdErr] = useState('');
+  const [pwdLoading, setPwdLoading] = useState(false);
 
   const reload = () => {
     api('Admin.UserList').then(setRows).catch((e) => setErr(e.message));
@@ -24,14 +29,24 @@ export default function Users() {
   };
   useEffect(reload, []);
 
+  const openAdd = () => {
+    // 权限组默认选第一个组，保证「显示的值 = 提交的值」
+    setForm({ username: '', password: '', group: groups[0]?.name || '' });
+    setAddErr('');
+    setAddOpen(true);
+  };
+
   const addUser = async () => {
+    setAddLoading(true);
+    setAddErr('');
     try {
-      await api('Admin.UserAdd', form);
+      await api('Admin.UserAdd', { ...form, username: form.username.trim() });
       setAddOpen(false);
-      setForm({ username: '', password: '', group: groups[0]?.name || '' });
       reload();
     } catch (e) {
-      setErr(e.message);
+      setAddErr(e.message); // 显示在弹窗内（页面级 Alert 会被弹窗遮住）
+    } finally {
+      setAddLoading(false);
     }
   };
 
@@ -54,15 +69,27 @@ export default function Users() {
     }
   };
 
+  const openResetPwd = (username) => {
+    setPwdFor(username);
+    setNewPwd('');
+    setPwdErr('');
+  };
+
   const resetPwd = async () => {
+    setPwdLoading(true);
+    setPwdErr('');
     try {
       await api('Admin.UserResetPassword', { username: pwdFor, newPassword: newPwd });
+      setOk(`已重置 ${pwdFor} 的密码，该用户全部登录会话已下线`);
       setPwdFor(null);
-      setNewPwd('');
     } catch (e) {
-      setErr(e.message);
+      setPwdErr(e.message); // 显示在弹窗内
+    } finally {
+      setPwdLoading(false);
     }
   };
+
+  const canAdd = form.username.trim().length >= 2 && form.password.length >= 6 && !!form.group;
 
   const columns = [
     { field: 'username', headerName: '用户名', width: 180, renderCell: (p) => (
@@ -72,7 +99,7 @@ export default function Users() {
       </Stack>
     ) },
     { field: 'group', headerName: '权限组（切换即改，立即生效）', width: 260, renderCell: (p) => (
-      <TextField select size="small" defaultValue={p.value} sx={{ minWidth: 160 }}
+      <TextField select size="small" value={p.value} sx={{ minWidth: 160 }}
         onChange={(e) => setGroup(p.row.username, e.target.value)}>
         {groups.map((g) => (
           <MenuItem key={g.name} value={g.name}>{g.name}</MenuItem>
@@ -83,7 +110,7 @@ export default function Users() {
       v ? new Date(v * 1000).toLocaleString() : '-' },
     { field: 'op', headerName: '操作', width: 220, sortable: false, renderCell: (p) => (
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>
-        <Button size="small" variant="outlined" onClick={() => setPwdFor(p.row.username)}>重置密码</Button>
+        <Button size="small" variant="outlined" onClick={() => openResetPwd(p.row.username)}>重置密码</Button>
         <Button size="small" color="error" variant="outlined" disabled={p.row.username === 'admin'}
           onClick={() => delUser(p.row.username)}>删除</Button>
       </Stack>
@@ -96,12 +123,13 @@ export default function Users() {
         title="用户管理"
         subtitle="新建账号、调整所属权限组（权限立即生效）、重置密码（该用户全部登录下线）"
         action={
-          <Button variant="contained" startIcon={<PersonAddIcon />} onClick={() => setAddOpen(true)}>
+          <Button variant="contained" startIcon={<PersonAddIcon />} onClick={openAdd}>
             新建用户
           </Button>
         }
       />
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
+      {ok && <Alert severity="success" onClose={() => setOk('')}>{ok}</Alert>}
       <Card>
         <CardContent sx={{ height: 560 }}>
           {!rows ? (
@@ -123,11 +151,12 @@ export default function Users() {
       <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>新建用户</DialogTitle>
         <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
-          <TextField label="用户名" size="small" value={form.username}
+          {addErr && <Alert severity="error">{addErr}</Alert>}
+          <TextField label="用户名（至少 2 位）" size="small" value={form.username}
             onChange={(e) => setForm({ ...form, username: e.target.value })} />
           <TextField label="密码（至少 6 位）" size="small" type="password" value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })} />
-          <TextField select label="权限组" size="small" value={form.group || groups[0]?.name || ''}
+          <TextField select label="权限组" size="small" value={form.group}
             onChange={(e) => setForm({ ...form, group: e.target.value })}>
             {groups.map((g) => (
               <MenuItem key={g.name} value={g.name}>{g.name}（{g.desc || '无说明'}）</MenuItem>
@@ -136,20 +165,25 @@ export default function Users() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setAddOpen(false)}>取消</Button>
-          <Button variant="contained" onClick={addUser}>创建</Button>
+          <Button variant="contained" onClick={addUser} disabled={!canAdd || addLoading}>
+            {addLoading ? '创建中...' : '创建'}
+          </Button>
         </DialogActions>
       </Dialog>
 
       <Dialog open={!!pwdFor} onClose={() => setPwdFor(null)} maxWidth="xs" fullWidth>
         <DialogTitle>重置密码：{pwdFor}</DialogTitle>
         <DialogContent sx={{ pt: '16px !important' }}>
+          {pwdErr && <Alert severity="error" sx={{ mb: 2 }}>{pwdErr}</Alert>}
           <TextField label="新密码（至少 6 位）" size="small" type="password" fullWidth
             value={newPwd} onChange={(e) => setNewPwd(e.target.value)}
             helperText="重置后该用户全部登录会话立即下线" />
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setPwdFor(null)}>取消</Button>
-          <Button variant="contained" onClick={resetPwd} disabled={newPwd.length < 6}>确认重置</Button>
+          <Button variant="contained" onClick={resetPwd} disabled={newPwd.length < 6 || pwdLoading}>
+            {pwdLoading ? '重置中...' : '确认重置'}
+          </Button>
         </DialogActions>
       </Dialog>
     </Stack>
