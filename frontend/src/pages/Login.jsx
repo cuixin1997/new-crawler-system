@@ -53,7 +53,7 @@ export default function Login() {
     <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
       <Card sx={{ width: 380, boxShadow: 3 }}>
         <CardContent sx={{ p: 4 }}>
-          <Typography variant="h5" fontWeight={700} gutterBottom>
+          <Typography variant="h5" sx={{ fontWeight: 700 }} gutterBottom>
             爬虫系统 · 数据平台
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>

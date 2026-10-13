@@ -1,4 +1,6 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Button, Stack, Typography } from '@mui/material';
+import HomeIcon from '@mui/icons-material/Home';
 import { getLoginUser, getToken } from './api.js';
 import Login from './pages/Login.jsx';
 import AdminLayout from './layouts/AdminLayout.jsx';
@@ -29,6 +31,18 @@ function RequireAdmin({ children }) {
     children
   ) : (
     <Navigate to="/user/dashboard" replace />
+  );
+}
+
+/** 404：明确的“页面不存在”，不再静默跳首页让用户摸不着头脑 */
+function NotFound() {
+  const nav = useNavigate();
+  return (
+    <Stack spacing={2} sx={{ py: 14, alignItems: 'center' }}>
+      <Typography variant="h2" sx={{ fontWeight: 700 }} color="text.disabled">404</Typography>
+      <Typography variant="body1" color="text.secondary">页面不存在或地址有误</Typography>
+      <Button variant="contained" startIcon={<HomeIcon />} onClick={() => nav('/')}>返回首页</Button>
+    </Stack>
   );
 }
 
@@ -69,7 +83,7 @@ export default function App() {
         <Route path="tasks" element={<UserTasks />} />
       </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<NotFound />} />
     </Routes>
   );
 }

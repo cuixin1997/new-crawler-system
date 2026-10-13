@@ -8,8 +8,11 @@ import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import { gridLocaleText, centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
+import { useToast, useConfirm } from '../../feedback.jsx';
 
 export default function Users() {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [rows, setRows] = useState(null);
   const [groups, setGroups] = useState([]);
   const [err, setErr] = useState('');
@@ -43,6 +46,7 @@ export default function Users() {
     try {
       await api('Admin.UserAdd', { ...form, username: form.username.trim() });
       setAddOpen(false);
+      toast(`用户「${form.username.trim()}」已创建`);
       reload();
     } catch (e) {
       setAddErr(e.message); // 显示在弹窗内（页面级 Alert 会被弹窗遮住）
@@ -54,16 +58,24 @@ export default function Users() {
   const setGroup = async (username, group) => {
     try {
       await api('Admin.UserSetGroup', { username, group });
+      toast(`已将「${username}」移入权限组「${group}」，权限立即生效`);
       reload();
     } catch (e) {
       setErr(e.message);
+      reload();
     }
   };
 
   const delUser = async (username) => {
-    if (!window.confirm(`确定删除用户 ${username}？其登录将立即失效`)) return;
+    if (!(await confirm({
+      title: '删除用户',
+      content: `确定删除用户「${username}」？\n其登录将立即失效，删除后不可恢复。`,
+      danger: true,
+      confirmText: '删除',
+    }))) return;
     try {
       await api('Admin.UserDel', { username });
+      toast(`用户「${username}」已删除`);
       reload();
     } catch (e) {
       setErr(e.message);
@@ -93,13 +105,13 @@ export default function Users() {
   const canAdd = form.username.trim().length >= 2 && form.password.length >= 6 && !!form.group;
 
   const columns = [
-    { field: 'username', headerName: '用户名', width: 180, renderCell: (p) => (
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ justifyContent: 'center' }}>
+    { field: 'username', headerName: '用户名', flex: 1, minWidth: 160, renderCell: (p) => (
+      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center', alignItems: 'center' }}>
         <Typography variant="body2" component="span">{p.value}</Typography>
         {p.value === 'admin' && <Chip label="内置" size="small" variant="outlined" />}
       </Stack>
     ) },
-    { field: 'group', headerName: '权限组（切换即改，立即生效）', width: 260, renderCell: (p) => (
+    { field: 'group', headerName: '权限组（切换即改，立即生效）', width: 280, renderCell: (p) => (
       <TextField select size="small" value={p.value} sx={{ minWidth: 160 }}
         onChange={(e) => setGroup(p.row.username, e.target.value)}>
         {groups.map((g) => (
@@ -107,7 +119,7 @@ export default function Users() {
         ))}
       </TextField>
     ) },
-    { field: 'createdAt', headerName: '创建时间', flex: 1, valueFormatter: (v) =>
+    { field: 'createdAt', headerName: '创建时间', width: 200, valueFormatter: (v) =>
       v ? new Date(v * 1000).toLocaleString() : '-' },
     { field: 'op', headerName: '操作', width: 220, sortable: false, renderCell: (p) => (
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>

@@ -9,9 +9,12 @@ import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
 import { gridLocaleText, centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
+import { useToast, useConfirm } from '../../feedback.jsx';
 
 /** 权限组管理：新建组、改说明、删组；每组可勾选可用的接口（设置权限） */
 export default function Groups() {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [rows, setRows] = useState(null);
   const [users, setUsers] = useState(null); // null=未加载完（用户数列显示占位）
   const [err, setErr] = useState('');
@@ -50,6 +53,7 @@ export default function Groups() {
     try {
       await api('Admin.GroupAdd', { name: form.name.trim(), desc: form.desc });
       setAddOpen(false);
+      toast(`权限组「${form.name.trim()}」已创建`);
       reload();
     } catch (e) {
       setAddErr(e.message); // 显示在弹窗内（页面级 Alert 会被弹窗遮住）
@@ -59,9 +63,15 @@ export default function Groups() {
   };
 
   const del = async (name) => {
-    if (!window.confirm(`确定删除权限组 ${name}？（组下仍有用户时会被拒绝）`)) return;
+    if (!(await confirm({
+      title: '删除权限组',
+      content: `确定删除权限组「${name}」？\n组下仍有用户时会被拒绝。`,
+      danger: true,
+      confirmText: '删除',
+    }))) return;
     try {
       await api('Admin.GroupDel', { name });
+      toast(`权限组「${name}」已删除`);
       reload();
     } catch (e) {
       setErr(e.message);
@@ -80,6 +90,7 @@ export default function Groups() {
     try {
       await api('Admin.GroupSetDesc', { name: descFor, desc });
       setDescFor(null);
+      toast('组说明已更新');
       reload();
     } catch (e) {
       setDescErr(e.message); // 显示在弹窗内
@@ -171,6 +182,7 @@ export default function Groups() {
       }
       await api('Admin.GroupSetApis', { name: permFor.name, apis: [...result].join(',') });
       setPermFor(null);
+      toast(`已保存「${permFor.name}」的接口权限（${result.size} 项）`);
       reload();
     } catch (e) {
       setPermErr(e.message); // 显示在弹窗内
@@ -181,7 +193,7 @@ export default function Groups() {
 
   const columns = [
     { field: 'name', headerName: '组名', width: 180, renderCell: (p) => (
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ justifyContent: 'center' }}>
+      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center', alignItems: 'center' }}>
         <Typography variant="body2" component="span">{p.value}</Typography>
         {p.value === 'admin' && <Chip label="内置超管" size="small" color="warning" variant="outlined" />}
       </Stack>
@@ -271,7 +283,7 @@ export default function Groups() {
             <CircularProgress size={24} />
           ) : permClasses.map((c) => (
             <Box key={c.cls} sx={{ mb: 2 }}>
-              <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5 }}>
+              <Stack direction="row" spacing={1} sx={{ mb: 0.5, alignItems: 'center' }}>
                 <Checkbox size="small"
                   checked={c.methods.every((m) => selected.has(m.service))}
                   indeterminate={c.methods.some((m) => selected.has(m.service))

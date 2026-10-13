@@ -13,6 +13,7 @@ import BugReportIcon from '@mui/icons-material/BugReport';
 import SwitchAccountIcon from '@mui/icons-material/SwitchAccount';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api, clearLogin, getLoginUser } from '../api.js';
+import ChangePasswordButton from '../ChangePassword.jsx';
 
 const DRAWER_W = 230;
 
@@ -57,6 +58,7 @@ export default function AdminLayout() {
             onClick={() => nav('/user/dashboard')}>
             用户视图
           </Button>
+          <ChangePasswordButton />
           <Button color="inherit" size="small" startIcon={<LogoutIcon />} onClick={logout}>
             退出
           </Button>

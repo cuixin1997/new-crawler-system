@@ -8,9 +8,12 @@ import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import { gridLocaleText, centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
+import { useToast, useConfirm } from '../../feedback.jsx';
 
 /** 业务管理：爬虫业务类型目录（提交任务时必选），执行器按业务编码声明自己能接的单 */
 export default function Bizs() {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(false);
@@ -50,6 +53,7 @@ export default function Bizs() {
     try {
       await api('Biz.Save', { ...form, code: form.code.trim(), name: form.name.trim(), defaultParams: params });
       setOpen(false);
+      toast(form.id ? `业务「${form.name.trim()}」已更新` : `业务「${form.name.trim()}」已创建`);
       reload();
     } catch (e) {
       setFormErr(e.message);
@@ -59,9 +63,15 @@ export default function Bizs() {
   };
 
   const del = (row) => async () => {
-    if (!window.confirm(`确定删除业务「${row.name}」？（已被任务使用时不能删，可改为停用）`)) return;
+    if (!(await confirm({
+      title: '删除业务',
+      content: `确定删除业务「${row.name}」？\n已被任务使用时不能删（可改为停用）。`,
+      danger: true,
+      confirmText: '删除',
+    }))) return;
     try {
       await api('Biz.Del', { id: row.id });
+      toast(`业务「${row.name}」已删除`);
       reload();
     } catch (e) {
       setErr(e.message);

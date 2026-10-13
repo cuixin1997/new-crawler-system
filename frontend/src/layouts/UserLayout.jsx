@@ -10,6 +10,7 @@ import BugReportIcon from '@mui/icons-material/BugReport';
 import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api, clearLogin, getLoginUser } from '../api.js';
+import ChangePasswordButton from '../ChangePassword.jsx';
 
 const DRAWER_W = 220;
 
@@ -53,6 +54,7 @@ export default function UserLayout() {
               管理后台
             </Button>
           )}
+          <ChangePasswordButton />
           <Button color="inherit" size="small" startIcon={<LogoutIcon />} onClick={logout}>
             退出
           </Button>
