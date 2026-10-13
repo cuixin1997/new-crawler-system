@@ -4,7 +4,7 @@ import {
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
-import { gridLocaleText } from '../../gridLocale.js';
+import { gridLocaleText, centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 
 // 数据源定义：爬虫业务接口就绪后，在这里加一个 tab 即可接入新数据表
@@ -112,7 +112,7 @@ export default function DataList() {
               </Typography>
               <DataGrid
                 rows={rows}
-                columns={columns}
+                columns={centerCols(columns)}
                 pageSizeOptions={[10, 25, 50]}
                 initialState={{
                   pagination: { paginationModel: { page: 0, pageSize: 25 } },

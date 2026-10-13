@@ -6,7 +6,7 @@ import {
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { gridLocaleText } from '../../gridLocale.js';
+import { gridLocaleText, centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 
 export default function Users() {
@@ -66,7 +66,7 @@ export default function Users() {
 
   const columns = [
     { field: 'username', headerName: '用户名', width: 180, renderCell: (p) => (
-      <Stack direction="row" spacing={1} alignItems="center">
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ justifyContent: 'center' }}>
         <Typography variant="body2" component="span">{p.value}</Typography>
         {p.value === 'admin' && <Chip label="内置" size="small" variant="outlined" />}
       </Stack>
@@ -82,7 +82,7 @@ export default function Users() {
     { field: 'createdAt', headerName: '创建时间', flex: 1, valueFormatter: (v) =>
       v ? new Date(v * 1000).toLocaleString() : '-' },
     { field: 'op', headerName: '操作', width: 220, sortable: false, renderCell: (p) => (
-      <Stack direction="row" spacing={1}>
+      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>
         <Button size="small" variant="outlined" onClick={() => setPwdFor(p.row.username)}>重置密码</Button>
         <Button size="small" color="error" variant="outlined" disabled={p.row.username === 'admin'}
           onClick={() => delUser(p.row.username)}>删除</Button>
@@ -109,7 +109,7 @@ export default function Users() {
           ) : (
             <DataGrid
               rows={rows.map((u) => ({ ...u, id: u.username, op: '' }))}
-              columns={columns}
+              columns={centerCols(columns)}
               pageSizeOptions={[10, 25, 50]}
               initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
               localeText={gridLocaleText}

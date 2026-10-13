@@ -7,7 +7,7 @@ import AddIcon from '@mui/icons-material/Add';
 import SecurityIcon from '@mui/icons-material/Security';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
-import { gridLocaleText } from '../../gridLocale.js';
+import { gridLocaleText, centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 
 /** 权限组管理：新建组、改说明、删组；每组可勾选可用的接口（设置权限） */
@@ -127,7 +127,7 @@ export default function Groups() {
 
   const columns = [
     { field: 'name', headerName: '组名', width: 180, renderCell: (p) => (
-      <Stack direction="row" spacing={1} alignItems="center">
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ justifyContent: 'center' }}>
         <Typography variant="body2" component="span">{p.value}</Typography>
         {p.value === 'admin' && <Chip label="内置超管" size="small" color="warning" variant="outlined" />}
       </Stack>
@@ -138,7 +138,7 @@ export default function Groups() {
     { field: 'count', headerName: '用户数', width: 90, valueGetter: (v, row) =>
       users.filter((u) => u.group === row.name).length },
     { field: 'op', headerName: '操作', width: 300, sortable: false, renderCell: (p) => (
-      <Stack direction="row" spacing={1}>
+      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>
         <Button size="small" variant="outlined" startIcon={<SecurityIcon />} disabled={p.row.name === 'admin'}
           onClick={() => openPerm(p.row)}>设置权限</Button>
         <Button size="small" variant="outlined"
@@ -164,7 +164,7 @@ export default function Groups() {
           ) : (
             <DataGrid
               rows={rows.map((g) => ({ ...g, id: g.name }))}
-              columns={columns}
+              columns={centerCols(columns)}
               pageSizeOptions={[10, 25]}
               localeText={gridLocaleText}
               disableRowSelectionOnClick
