@@ -6,8 +6,11 @@ import UserLayout from './layouts/UserLayout.jsx';
 import AdminOverview from './pages/admin/Overview.jsx';
 import AdminUsers from './pages/admin/Users.jsx';
 import AdminGroups from './pages/admin/Groups.jsx';
+import AdminDevices from './pages/admin/Devices.jsx';
+import AdminBizs from './pages/admin/Bizs.jsx';
 import UserDashboard from './pages/user/Dashboard.jsx';
 import UserDataList from './pages/user/DataList.jsx';
+import UserTasks from './pages/user/Tasks.jsx';
 
 /** 登录后按权限组返回入口路径：admin 组进管理后台，其他进用户门户 */
 export function homePath() {
@@ -47,6 +50,9 @@ export default function App() {
         <Route path="overview" element={<AdminOverview />} />
         <Route path="users" element={<AdminUsers />} />
         <Route path="groups" element={<AdminGroups />} />
+        <Route path="tasks" element={<UserTasks />} />
+        <Route path="devices" element={<AdminDevices />} />
+        <Route path="bizs" element={<AdminBizs />} />
       </Route>
 
       <Route
@@ -60,6 +66,7 @@ export default function App() {
         <Route index element={<Navigate to="dashboard" replace />} />
         <Route path="dashboard" element={<UserDashboard />} />
         <Route path="data" element={<UserDataList />} />
+        <Route path="tasks" element={<UserTasks />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

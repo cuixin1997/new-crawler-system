@@ -4,6 +4,7 @@ import {
 } from '@mui/material';
 import DashboardIcon from '@mui/icons-material/Dashboard';
 import TableChartIcon from '@mui/icons-material/TableChart';
+import AssignmentIcon from '@mui/icons-material/Assignment';
 import LogoutIcon from '@mui/icons-material/Logout';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
@@ -14,6 +15,7 @@ const DRAWER_W = 220;
 
 const NAV = [
   { to: '/user/dashboard', label: '数据概览', icon: <DashboardIcon /> },
+  { to: '/user/tasks', label: '任务管理', icon: <AssignmentIcon /> },
   { to: '/user/data', label: '数据展示', icon: <TableChartIcon /> },
 ];
 

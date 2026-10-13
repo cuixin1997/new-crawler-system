@@ -80,8 +80,11 @@ public final class Db {
      * 网络故障会自动重连并重试一次；注意非幂等语句（如 INSERT）在"已到达服务器但响应丢失"的
      * 极端场景下可能被执行两次，对重复敏感的业务请用唯一键约束兜底。
      * 例外：事务进行中的连接故障不重试（防语句脱离事务自动提交），由上层走回滚。
+     *
+     * 加锁：单连接上两条语句的收发绝对不允许交叉（协议流会错乱且无法恢复），
+     * 故本方法必须串行——query/execute/cell 全部经由它，此处加锁即覆盖全部语句执行。
      */
-    public static MySql.Result run(String sql, Object... params) {
+    public static synchronized MySql.Result run(String sql, Object... params) {
         MySql c = connection();
         try {
             MySql.Result r = runStmt(c, sql, params);

@@ -4,12 +4,13 @@
 
 ## 目录
 
-- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理、Database.java 数据库管理）
-- `frontend/` — React+Vite+MUI 前端数据平台（`npm run build` 后由后端 `/ui/` 托管；数据表在 DataList.jsx 的 SOURCES 里加）
-- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、MySql+Db 零依赖 MySQL 客户端与门面、DocsPage 文档页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解；管理后台在前端 /ui/，AdminPage 已删）
-- `backend/App.java` — 启动入口，`PORT = 8080`（可命令行传参覆盖）
+- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理、Database.java 数据库管理、Task/Biz/Device.java 爬虫任务三模块）
+- `frontend/` — React+Vite+MUI 前端数据平台（`npm run build` 后由后端 `/ui/` 托管；数据表在 DataList.jsx 的 SOURCES 里加；任务管理页在 pages/user/Tasks.jsx，admin 门户的设备/业务管理在 pages/admin/）
+- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、TaskManager 任务引擎+WsServer 手写 WebSocket（8081，执行器接入）、MySql+Db 零依赖 MySQL 客户端与门面、DocsPage 文档页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解；管理后台在前端 /ui/，AdminPage 已删）
+- `backend/App.java` — 启动入口，`PORT = 8080` + `WS_PORT = 8081`（均可命令行传参覆盖：`java -cp out App 8080 8081`）
+- `backend/examples/SampleWorker.java` — 示例执行器（WS 接入协议范例 + 联调工具，run.bat 不编译，单独 `javac -cp out -d out examples\SampleWorker.java`）
 - `backend/run.bat` / `stop.bat` — 编译+启动 / 结束占用端口的进程
-- `backend/README.md` — 最完整的使用说明，**扩展功能前先读**
+- `backend/README.md` — 最完整的使用说明（含爬虫任务 WS 协议表与执行器接入指南），**扩展功能前先读**
 
 ## 构建与运行（Windows）
 
@@ -30,6 +31,7 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 - **统一返回** `{ret, data, msg}`：200 成功 / 400 参数或业务错误 / 404 接口不存在 / 500 内部错误。业务主动报错：`throw new ApiException("...")`。
 - **路由**：`?s=类名.方法名`（兼容 `?service=` 与 `/api/类名/方法名`，不传默认 `Site.Index`）。
 - **数据库**：业务里用 `framework.Db` 静态门面——`Db.query(sql, params...)` / `Db.execute`（返回 affectedRows+insertId）/ `Db.cell`，**全部走预处理参数绑定（`?` 占位），禁止把外部值拼进 SQL 文本**。连接配置 `backend/data/db.json`（模板 db.example.json；改后调用 `Database.Reload` 或重启生效）。`Database.*` 管理接口框架内置仅 admin 组。**权限数据（用户/组/组接口授权）也全在 MySQL**：权限模型=权限组勾选接口（`类.方法`/`类.*`/`*`），未被任何组勾选默认公开，admin 组超管全权限（AuthManager 内置旁路）；启动自动建表（auth_user/auth_group/auth_group_apis/auth_setting 四表）/加载/变更后事务化全量写回，数据库不可用则启动失败（不静默降级）；旧 data/auth.json 首次启动自动迁移备份为 auth.json.bak；会话仍只存内存（重启下线）。
+- **爬虫任务模块**（TaskManager + WsServer，表 crawler_device/crawler_business/crawler_task/crawler_task_log 启动自动建）：执行器=任意语言的爬虫程序，WS 长连接（8081）发 hello（带平台 token + 支持的业务编码）自动注册；调度循环 3 秒一轮把到期任务派给支持该业务的空闲设备；三级任务=跟任务(0，可间隔重复)→1级(1)→2级(2)，下级任务由执行器 spawn 消息申报或用户手动建（parent 级别须相邻）；系统只存状态+日志（每任务留 500 行），不存抓取数据；超时/断连自动判失败。`Task.*/Biz.List/Device.List` 内置需登录，`Biz.Save/Del`、`Device.SetEnabled/Del` 业务层校验仅 admin。**Db.run 是 synchronized 的**（单连接上语句收发绝不能交叉，曾因缺锁导致协议流错乱挂死，勿移除）。
 
 ## 约定与坑
 
@@ -41,7 +43,9 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 - 端口 8080 被占：先 `stop.bat`，或换端口启动。
 - `out/`、`.mimosa/`、`.zcode/` 是本地/工具产物，已 gitignore，勿提交。
 - `backend/data/db.json`（数据库密码）与根目录 `zcode.json`（MCP 内含数据库密码）已 gitignore，勿提交；模板 `data/db.example.json` 入库。
-- MySQL 客户端（framework/MySql.java）只用预处理语句（COM_STMT）；SHA-1 仅为 mysql_native_password 协议要求的挑战应答（带 mimosa-ignore 注释），勿另作他用。
+- MySQL 客户端（framework/MySql.java）只用预处理语句（COM_STMT）；SHA-1 仅为 mysql_native_password 与 WebSocket 握手协议要求（均带 mimosa-ignore 注释），勿另作他用。
+- Git Bash 里 curl 直接传中文会按 GBK 发出导致乱码/匹配失败（曾踩：业务名入库乱码）——命令行测试带中文参数时改用 `out/t.mjs`（node 读 UTF-8 参数文件）等方式。
+- 浏览器自动化实测本项目 /ui/ 时：locator 的 click 常超时（fill 正常），按钮改用 `playwright.evaluate` 里 `el.click()` 触发；路由是 HashRouter，直接 `location.hash = '#/...'` 跳转。
 
 ## Git
 

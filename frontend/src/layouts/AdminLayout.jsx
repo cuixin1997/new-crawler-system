@@ -5,6 +5,9 @@ import {
 import DashboardIcon from '@mui/icons-material/Dashboard';
 import PeopleIcon from '@mui/icons-material/People';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
+import AssignmentIcon from '@mui/icons-material/Assignment';
+import DevicesIcon from '@mui/icons-material/Devices';
+import CategoryIcon from '@mui/icons-material/Category';
 import LogoutIcon from '@mui/icons-material/Logout';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import SwitchAccountIcon from '@mui/icons-material/SwitchAccount';
@@ -15,6 +18,9 @@ const DRAWER_W = 230;
 
 const NAV = [
   { to: '/admin/overview', label: '系统概览', icon: <DashboardIcon /> },
+  { to: '/admin/tasks', label: '任务管理', icon: <AssignmentIcon /> },
+  { to: '/admin/devices', label: '设备管理', icon: <DevicesIcon /> },
+  { to: '/admin/bizs', label: '业务管理', icon: <CategoryIcon /> },
   { to: '/admin/users', label: '用户管理', icon: <PeopleIcon /> },
   { to: '/admin/groups', label: '权限组', icon: <GroupWorkIcon /> },
 ];

@@ -22,10 +22,9 @@
 ```
 
 - 接口文档（自动生成，可在线调试）：<http://localhost:8080/docs>
-- 权限管理页（登录/用户/权限组/接口授权）：<http://localhost:8080/admin>（默认账号 admin / admin123）
-- 前端数据平台（React + MUI）：<http://localhost:8080/ui/>（需先构建前端，见下文）
+- 前端数据平台/管理后台（React + MUI）：<http://localhost:8080/ui/>（默认账号 admin / admin123；需先构建前端，见下文）
 - 文档页每个接口都有**调用代码一键复制**：fetch / axios / curl / Python / Markdown 文档五种格式，复制给前端或同事直接用
-- 换端口：改 `App.java` 里的 `PORT`，或命令行 `java -cp out App 9090`
+- 换端口：改 `App.java` 里的 `PORT` / `WS_PORT`，或命令行 `java -cp out App 9090 9091`（第 2 个参数是**执行器 WebSocket 端口**，默认 8081）
 
 ## 目录结构
 
@@ -41,6 +40,8 @@ backend/
 │   ├── ApiResult.java   统一返回 {ret, data, msg}
 │   ├── ApiException.java 业务异常（throw 即报错）
 │   ├── AuthManager.java  登录与权限引擎（用户/权限组（含接口勾选授权）/会话，持久化到 MySQL auth_* 表）
+│   ├── TaskManager.java  爬虫任务引擎（设备注册/业务目录/任务表/调度循环/下级任务派生，持久化到 MySQL crawler_* 表）
+│   ├── WsServer.java     极简 WebSocket 服务端（RFC 6455 子集，纯 JDK 手写，执行器接入端口 8081）
 │   ├── McpEndpoint.java  /mcp 端点（MCP Streamable HTTP：接口动态映射为 AI 可调用的 tools）
 │   ├── Json.java        极简 JSON 序列化 + 解析
 │   ├── MySql.java       零依赖 MySQL 客户端（纯 JDK 实现 41 号协议：认证/COM_STMT 预处理/参数绑定）
@@ -52,7 +53,12 @@ backend/
 │   ├── Demo.java        模板：回声接口（含完整参数校验示例）
 │   ├── Auth.java        登录鉴权（Login/Logout/Me/ChangePassword）
 │   ├── Database.java    数据库管理（Ping/Tables/SQL控制台/Reload，仅 admin 组）
-│   └── Admin.java       权限管理（用户/权限组/接口勾选授权/会话，仅 admin 组）
+│   ├── Admin.java       权限管理（用户/权限组/接口勾选授权/会话，仅 admin 组）
+│   ├── Task.java        爬虫任务（提交/列表/日志/立即执行/暂停恢复/删除，需登录）
+│   ├── Biz.java         业务目录（列表需登录；保存/删除仅 admin 组）
+│   └── Device.java      设备管理（列表需登录；启停/删除仅 admin 组）
+├── examples/
+│   └── SampleWorker.java 示例执行器（演示 WS 接入协议 + 三级任务链，也是联调测试工具）
 └── data/
     ├── db.json          数据库连接配置（含密码，已 gitignore；模板见 db.example.json）
     ├── db.example.json  数据库配置模板（入库）
@@ -198,6 +204,74 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 - 忘记 admin 密码：数据库执行 `DELETE FROM auth_user WHERE username='admin'` 后重启，即自动重建 admin/admin123
 - 业务接口内取当前登录用户：`getUsername()`（需登录的接口中恒非空）
 
+## 爬虫任务模块（设备 / 业务 / 任务三级体系）
+
+在 /ui/ 前端使用：**任务管理**（所有登录用户，管理后台与用户门户都有入口）、**设备管理 / 业务管理**（仅 admin 组）。
+系统只负责任务的提交、调度、状态与日志，**不存抓取到的业务数据**（由执行器自行处理）。
+
+### 三级任务模型（level 反映数据依赖）
+
+```
+跟任务（level 0）        周期抓「列表」，可设固定间隔重复执行
+  └─ 1级任务（level 1）   抓跟任务发现的目标（如「详情」），挂在上级任务下
+       └─ 2级任务（level 2） 再下一层
+```
+
+- 下级任务两个来源：①执行器跑完上级任务后通过 WS `spawn` 消息**自动申报**（主流程）；②用户在页面手动创建（必选上级任务，级别须相邻）
+- 一次性任务跑完即终态；间隔任务每次跑完自动排下一轮（`next_run_at = now + interval`），暂停/恢复/立即执行随时可控
+- 执行超时（默认 600 秒，可按任务配置）或设备断开连接的任务自动判失败，间隔任务照常排下一轮
+- 数据落在 MySQL 四张表（启动自动建表）：`crawler_device`（设备）、`crawler_business`（业务）、`crawler_task`（任务）、`crawler_task_log`（日志，每任务保留最近 500 行）
+
+### 执行器（设备）接入协议
+
+执行器是**任何语言实现的爬虫程序**，与后端通过 WebSocket 长连接通讯（`ws://主机:8081`，RFC 6455，
+消息为 UTF-8 JSON 文本帧）。接入四步：
+
+1. 调 `Auth.Login` 拿 token（**给执行器用专用账号**——平台单点在线，同一账号再登录会互踢）
+2. 连接 `ws://主机:8081`，发 hello 完成注册（服务端 10 秒内未收到 hello 会断开）
+3. 收到 `run` 就执行任务，过程中发 `log` 流式上报日志，结束时发 `status`
+4. 需要派生下级任务时发 `spawn`；连接保活靠协议级 Ping/Pong（服务端 30 秒一探，75 秒无响应断开）
+
+| 方向 | 消息 | 说明 |
+|---|---|---|
+| 设备→服务端 | `{"action":"hello","token":"...","name":"设备名","types":["业务编码",...]}` | 注册；types 为支持的业务编码，空 = 接受任意业务 |
+| 设备→服务端 | `{"action":"log","taskId":1,"lines":["行1","行2"]}` | 追加运行日志（单条上限 2000 字） |
+| 设备→服务端 | `{"action":"status","taskId":1,"status":"success","message":"..."}` | 结束回报，status 为 success/fail |
+| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 申报下级任务（level=父+1，最多到 2级） |
+| 服务端→设备 | `{"action":"welcome","deviceId":1,"name":"..."}` | 注册成功 |
+| 服务端→设备 | `{"action":"run","taskId":1,"name":"...","bizCode":"...","level":0,"parentTaskId":0,"timeoutSeconds":600,"params":{...}}` | 派单（超时不回报会被判失败） |
+| 服务端→设备 | `{"action":"spawned","parentTaskId":1,"taskId":9,"message":""}` | spawn 回执（taskId=0 表示被拒，看 message） |
+| 服务端→设备 | `{"action":"bye","reason":"..."}` | 被拒绝/被踢（token 无效、设备被停用等） |
+
+调度规则：服务端每 3 秒一轮，把到期任务分给「支持该业务且执行中最少」的在线设备（单设备并发上限 4）；
+没有可用设备时任务排队等待。设备重启后重连即恢复，身份按设备名归一（首次自动注册）。
+
+### 示例执行器（backend/examples/SampleWorker.java）
+
+纯 JDK 实现，演示完整接入与三级任务链（`demo_list` 抓完列表自动 spawn 3 个 `demo_detail` 1级任务）：
+
+```bat
+:: 在 backend 目录编译（run.bat 不编译 examples）
+javac -encoding UTF-8 -cp out -d out examples\SampleWorker.java
+
+:: 运行（先给执行器建专用账号，如 worker1）
+java -cp out SampleWorker worker1 worker123
+:: 可选参数：java -cp out SampleWorker <用户名> <密码> [设备名] [ws地址] [api地址]
+:: params 里传 {"sleep":秒数} 可模拟慢任务（验证超时判失败）
+```
+
+参考接口（提交后即可在 /ui/ 任务管理看到全链路）：
+
+```
+# 建业务（admin）：demo_list / demo_detail，见「业务管理」页
+# 提交跟任务（10 秒一轮）
+?s=Task.Submit&name=列表采集&bizCode=demo_list&level=0&intervalSeconds=10&params={"url":"https://example.com/"}
+```
+
+> 接口层提示：`Task.*` / `Biz.List` / `Device.List` 需登录（框架内置规则）；
+> `Biz.Save/Biz.Del/Device.SetEnabled/Device.Del` 仅 admin 组。
+> 通过 `/mcp` 接入的 AI 同样能提交/管理任务（Task_submit 等 tool 自动出现）。
+
 ## 数据库（MySQL，零依赖直连）
 
 后端内置**纯 JDK 实现的 MySQL 客户端**（`framework/MySql.java`，实现 MySQL 41 号协议子集：
@@ -257,7 +331,8 @@ Map<String, Object> ping = Db.ping();   // {ok, serverVersion, latencyMs, host, 
 
 > 另可在 MCP 客户端配置 `mysql` 服务器（uvx mysql-mcp-server，见根目录 `zcode.json`，
 > 内含密码已 gitignore）让 AI 直接管理数据库。
-> 权限数据也在库里：`auth_user` / `auth_group` / `auth_api_group(_apis)` / `auth_rule` / `auth_setting`。
+> 权限数据也在库里：`auth_user` / `auth_group` / `auth_group_apis` / `auth_setting`；
+> 爬虫任务模块的四张业务表：`crawler_device` / `crawler_business` / `crawler_task` / `crawler_task_log`。
 
 ## 前端数据平台（frontend/，React + Vite + MUI）
 
@@ -265,11 +340,12 @@ Map<String, Object> ping = Db.ping();   // {ok, serverVersion, latencyMs, host, 
 登录对接本系统 token 体系，登录后按权限组自动分流：
 
 - **`#/admin/*` 管理后台**（仅 admin 组，路由守卫拦截普通用户）：
-  系统概览（统计卡直达）、用户管理（增删/改组/重置密码）、权限组管理、API 分组（含批量授权）、
-  接口授权（接口级精确规则，优先级最高）
-- **`#/user/*` 用户门户**（任何登录用户）：数据概览（统计 + 权限分布图表）、数据展示
+  系统概览（统计卡直达）、任务管理（全部任务）、设备管理（执行器启停/删除）、业务管理（业务目录）、
+  用户管理（增删/改组/重置密码）、权限组管理（接口勾选授权）
+- **`#/user/*` 用户门户**（任何登录用户）：数据概览（统计 + 权限分布图表）、任务管理（提交跟任务/1级/2级任务、
+  状态跟踪、运行日志、暂停/恢复/立即执行/删除；普通用户只见自己的任务）、数据展示
   （DataGrid：排序/筛选/分页/CSV 导出）；admin 组用户可从顶栏一键切回管理后台
-- 普通用户调 `Admin.*` 接口被后端拦 403，页面显示权限提示——前后端双重权限防护
+- 普通用户调 `Admin.*` 等受限接口被后端拦 403，页面显示权限提示——前后端双重权限防护
 
 ```bash
 cd frontend
@@ -323,12 +399,13 @@ JSON Schema），直接生成参数调用，无需查文档。
 
 ## 常见问题
 
-- **端口被占用**（启动时提示"端口 8080 已被占用"）：双击 `stop.bat` 结束旧进程后重新运行 `run.bat`；或关闭旧的命令行窗口；或换端口启动
+- **端口被占用**（启动时提示"端口已被占用"）：双击 `stop.bat` 结束旧进程后重新运行 `run.bat`；或关闭旧的命令行窗口；或换端口启动 `java -cp out App 9090 9091`
 - **改了代码不生效**：重启 `run.bat`（每次启动都会重新编译）
 - **新增接口类不显示**：类必须继承 `framework.Api`、是 public 的、有无参构造，且放在 `api/` 目录
 - **接口返回 NaN/Infinity**：JSON 标准不支持这两个值，框架会自动序列化为 `null`
 - **调数据库报「数据库未配置」**：创建 `backend/data/db.json`（格式见 `data/db.example.json`），改完调 `Database.Reload` 或重启
 - **启动提示「权限数据存于 MySQL，但加载失败」**：数据库不可用——检查 data/db.json 配置、网络与 MySQL 状态后重启（权限数据全在库里，服务不做静默降级）
+- **执行器连不上 / 频繁掉线**：确认 8081 端口可达（防火墙/安全组）；hello 必须在连接后 10 秒内发出；token 失效会收到 bye（重新 Auth.Login 再连）；给执行器用专用账号避免登录互踢
 - **控制台中文乱码**：不影响接口返回（接口永远是 UTF-8 JSON），只是显示问题
 
 ## 与 PhalApi（π框架）的对应关系
@@ -342,4 +419,5 @@ JSON Schema），直接生成参数调用，无需查文档。
 | `docs.php` 在线文档 | `/docs` 在线文档 |
 | `{ret, data, msg}` | `{ret, data, msg}`（一致） |
 
-后续要接定时任务时再按需扩展，保持「接口，从简单开始」。
+定时/异步能力按「接口，从简单开始」的思路按需扩展：目前的任务调度（`TaskManager` + `WsServer`）
+就是在此骨架上长出来的第一个业务模块，后续同类需求照此模式扩展。
