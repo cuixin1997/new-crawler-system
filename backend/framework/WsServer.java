@@ -67,6 +67,7 @@ public final class WsServer {
     private final ConcurrentHashMap<Long, Conn> conns = new ConcurrentHashMap<>();
     private final AtomicLong seq = new AtomicLong();
     private final AtomicBoolean stopped = new AtomicBoolean();
+    private volatile ServerSocket serverSocket;
     private Handler handler;
 
     // ---------------- 启动 / 停机 ----------------
@@ -75,6 +76,7 @@ public final class WsServer {
     public void start(int port, Handler handler) throws IOException {
         this.handler = handler;
         ServerSocket ss = new ServerSocket(port, 64);
+        serverSocket = ss;
         Thread accept = new Thread(() -> acceptLoop(ss), "ws-accept");
         accept.setDaemon(true);
         accept.start();
@@ -90,6 +92,10 @@ public final class WsServer {
     /** 停机：关监听端口并向全部在线连接发送 Close 帧 */
     public void stop() {
         stopped.set(true);
+        try {
+            if (serverSocket != null) serverSocket.close(); // 解除 accept 阻塞，端口立即释放
+        } catch (IOException ignored) {
+        }
         for (Conn c : conns.values()) {
             closeConn(c, true, "服务关闭");
         }
@@ -136,9 +142,12 @@ public final class WsServer {
         Conn c = null;
         try {
             socket.setTcpNoDelay(true);
+            // 握手阶段限时：半截请求头挂住的连接不能永久占着线程与 FD（保活巡检只覆盖已注册连接）
+            socket.setSoTimeout(15_000);
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
             if (!handshake(in, out)) return; // 非 WebSocket 请求，已回 400
+            socket.setSoTimeout(0); // 帧循环不限时，空闲连接由保活巡检断开
             c = new Conn(id, socket, in, out);
             c.lastReadAt = System.currentTimeMillis();
             conns.put(id, c);
@@ -148,6 +157,10 @@ public final class WsServer {
             // 握手读写失败 / 连接被对端断开，交给 finally 清理
         } finally {
             if (c != null) closeConn(c, false, null);
+            else try {
+                socket.close(); // 握手未完成的连接也必须关闭，防 FD 泄漏
+            } catch (IOException ignored) {
+            }
         }
     }
 

@@ -133,12 +133,21 @@ export default function Tasks() {
     setLogErr('');
   };
 
-  // 日志弹窗打开期间 5 秒轮询
+  // 日志弹窗打开期间 5 秒轮询（任务被删除时自动关闭弹窗）
   useEffect(() => {
     if (!logFor) return;
     let stop = false;
     const load = () => api('Task.Log', { id: logFor.id, limit: 200 })
-      .then((r) => !stop && setLogLines(r)).catch((e) => !stop && setLogErr(e.message));
+      .then((r) => !stop && setLogLines(r))
+      .catch((e) => {
+        if (stop) return;
+        if (e.ret === 400) {
+          setLogFor(null);
+          setErr('任务已被删除，日志已不可查看');
+        } else {
+          setLogErr(e.message);
+        }
+      });
     load();
     const timer = setInterval(load, 5000);
     return () => { stop = true; clearInterval(timer); };

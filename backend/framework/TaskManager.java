@@ -43,6 +43,9 @@ public final class TaskManager {
     /** 每任务保留的日志行数上限 */
     private static final int LOG_KEEP = 500;
     private static final int DEFAULT_TIMEOUT = 600;
+    /** spawn 保护上限：单个父任务的子任务数 / 全库任务总数（防失控执行器无限灌库） */
+    private static final int SPAWN_MAX_PER_PARENT = 500;
+    private static final int TASK_MAX_TOTAL = 10_000;
 
     private static WsServer ws;
     private static ScheduledExecutorService ticker;
@@ -72,6 +75,17 @@ public final class TaskManager {
     public static synchronized void start(int wsPort) {
         ensureTables();
         Db.execute("UPDATE crawler_device SET online = 0"); // 重启后连接不复存在，等执行器重连
+        // 上一进程派出的执行中任务已无处回报：统一判失败（间隔任务按间隔重排），不能等超时清扫报"执行超时"误导排查
+        long now = now();
+        List<Map<String, Object>> stale = Db.query("SELECT id, interval_seconds FROM crawler_task WHERE status = 'running'");
+        for (Map<String, Object> row : stale) {
+            long id = asLong(row.get("id"));
+            long interval = asLong(row.get("interval_seconds"));
+            Db.execute("UPDATE crawler_task SET status = 'fail', last_status = 'fail', last_message = '服务重启，执行中断',"
+                    + " next_run_at = ? WHERE id = ?", interval > 0 ? now + interval : 0, id);
+            addLog(id, "服务重启，执行中断");
+        }
+        if (!stale.isEmpty()) System.out.println("[任务] 服务重启：" + stale.size() + " 个执行中任务已判定中断");
         ws = new WsServer();
         try {
             ws.start(wsPort, new WsServer.Handler() {
@@ -165,7 +179,7 @@ public final class TaskManager {
                 if (d != null) {
                     String st = str(m.get("status"));
                     if (st.equals("success") || st.equals("fail")) {
-                        finishTask(asLong(m.get("taskId")), st, str(m.get("message")));
+                        finishTask(d, asLong(m.get("taskId")), st, str(m.get("message")));
                     }
                 }
             }
@@ -202,14 +216,22 @@ public final class TaskManager {
                 return;
             }
         }
+        // 同名旧连接替换（设备名须唯一；半开连接因此自愈）。旧连接的执行中任务由其离线清理判失败
+        for (DeviceConn old : devices.values()) {
+            if (old.name.equals(name)) ws.close(old.connId, "同名设备重新接入，旧连接被替换");
+        }
         long now = now();
-        Map<String, Object> r = Db.execute(
+        Db.execute(
                 "INSERT INTO crawler_device (name, username, types, ip, online, enabled, registered_at, last_online_at)"
                         + " VALUES (?, ?, ?, ?, 1, 1, ?, ?) ON DUPLICATE KEY UPDATE"
                         + " username = VALUES(username), types = VALUES(types), ip = VALUES(ip),"
                         + " online = 1, last_online_at = VALUES(last_online_at)",
                 name, username, String.join(",", types), connIp.getOrDefault(connId, ""), now, now);
-        long deviceId = asLong(r.get("insertId"));
+        // 设备 id 一律按 name 重查：ON DUPLICATE KEY UPDATE 命中更新路径时 OK 包的 insertId 行为依版本而定，不可依赖
+        long deviceId = 0;
+        for (Map<String, Object> row : Db.query("SELECT id FROM crawler_device WHERE name = ?", name)) {
+            deviceId = asLong(row.get("id"));
+        }
         connIp.remove(connId);
         DeviceConn d = new DeviceConn();
         d.connId = connId;
@@ -218,6 +240,10 @@ public final class TaskManager {
         d.username = username;
         d.types = types;
         devices.put(connId, d);
+        // 竞态兜底：两次同时 hello 同名时，保留后注册者
+        for (DeviceConn other : devices.values()) {
+            if (other.connId != connId && other.name.equals(name)) ws.close(other.connId, "同名设备重复接入");
+        }
         helloDeadline.remove(connId);
         Map<String, Object> welcome = new LinkedHashMap<>();
         welcome.put("action", "welcome");
@@ -235,12 +261,18 @@ public final class TaskManager {
         ws.close(connId, reason);
     }
 
-    /** 执行器回报任务结束 */
-    private static void finishTask(long taskId, String status, String message) {
+    /**
+     * 结算一次任务执行（三个入口共用：执行器回报 / 超时清扫 / 设备离线清理）。
+     * reporter = 回报的设备连接（超时清扫与离线清理传 null）：非空时校验任务确实派给了该设备（防串报）。
+     * 设备并发额度（DeviceConn.running）只在结算成功时归还一次：迟到的重复回报在 status 检查处被
+     * 直接忽略、不重复扣减（超时清扫/离线清理路径已代为归还），保证每次派单的 +1 恰好对应一次 -1。
+     */
+    private static void finishTask(DeviceConn reporter, long taskId, String status, String message) {
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
         if (rows.isEmpty()) return;
         Map<String, Object> row = rows.get(0);
-        if (!"running".equals(str(row.get("status")))) return; // 重复回报 / 已被判超时，忽略
+        if (reporter != null && !reporter.name.equals(str(row.get("device_name")))) return; // 非本设备任务，忽略
+        if (!"running".equals(str(row.get("status")))) return; // 已被超时/离线/重复回报结算过，迟到回报忽略
         long interval = asLong(row.get("interval_seconds"));
         String deviceName = str(row.get("device_name"));
         long now = now();
@@ -250,19 +282,22 @@ public final class TaskManager {
                         + " next_run_at = ? WHERE id = ? AND status = 'running'",
                 status, status, cut(message, 1000), now, interval > 0 ? now + interval : 0, taskId);
         if (asLong(r.get("affectedRows")) == 0) return;
+        // 归还该次派单占用的并发额度（updateAndGet 钳制下限 0，防极端竞态减成负数）
+        DeviceConn owner = reporter != null ? reporter : findDeviceByName(deviceName);
+        if (owner != null) owner.running.updateAndGet(v -> Math.max(0, v - 1));
         if (!deviceName.isEmpty()) {
             Db.execute("UPDATE crawler_device SET task_ok = task_ok + ?, task_fail = task_fail + ? WHERE name = ?",
                     "success".equals(status) ? 1 : 0, "fail".equals(status) ? 1 : 0, deviceName);
-            DeviceConn d = findDeviceByName(deviceName);
-            if (d != null) d.running.decrementAndGet();
         }
         addLog(taskId, "执行结束：" + ("success".equals(status) ? "成功" : "失败") + (message.isEmpty() ? "" : " — " + cut(message, 200)));
         pruneLogs(taskId);
     }
 
-    /** 执行器批量写日志 */
+    /** 执行器批量写日志（只允许给自己名下的任务写，防串写与孤儿行） */
     private static void addDeviceLog(DeviceConn d, long taskId, Object lines) {
         if (!(lines instanceof List<?> l) || l.isEmpty()) return;
+        Object owner = Db.cell("SELECT device_name FROM crawler_task WHERE id = ?", taskId);
+        if (owner == null || !d.name.equals(str(owner))) return;
         long now = now();
         StringBuilder sql = new StringBuilder("INSERT INTO crawler_task_log (task_id, line, created_at) VALUES ");
         List<Object> ps = new ArrayList<>();
@@ -323,6 +358,21 @@ public final class TaskManager {
                 }
                 long interval = Math.max(0, asLong(m.get("intervalSeconds")));
                 if (interval > 0 && interval < 10) interval = 10;
+                // 灌库保护：单父任务子任务数与全库任务总数上限（失控执行器会被拒绝，回执 message 说明）
+                Object childCnt = Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id = ?", parentId);
+                if (asLong(childCnt) >= SPAWN_MAX_PER_PARENT) {
+                    reply.put("taskId", 0L);
+                    reply.put("message", "该父任务下的子任务数已达上限 " + SPAWN_MAX_PER_PARENT);
+                    ws.send(connId, Json.write(reply));
+                    return;
+                }
+                Object totalCnt = Db.cell("SELECT COUNT(*) FROM crawler_task");
+                if (asLong(totalCnt) >= TASK_MAX_TOTAL) {
+                    reply.put("taskId", 0L);
+                    reply.put("message", "系统任务总数已达上限 " + TASK_MAX_TOTAL + "，请清理历史任务");
+                    ws.send(connId, Json.write(reply));
+                    return;
+                }
                 long now = now();
                 Map<String, Object> r = Db.execute(
                         "INSERT INTO crawler_task (name, biz_code, level, parent_id, params, submitter,"
@@ -405,9 +455,10 @@ public final class TaskManager {
             run.put("params", params);
             if (!ws.send(best.connId, Json.write(run))) {
                 // 设备恰好断了：连接已被 onClose 清理，任务退回待执行等重连/其他设备
+                // （带 status 守卫：若离线清理已判失败则不覆盖其结果）
                 best.running.decrementAndGet();
                 Db.execute("UPDATE crawler_task SET status = 'pending', device_name = '',"
-                        + " last_message = '下发失败：设备连接中断' WHERE id = ?", id);
+                        + " last_message = '下发失败：设备连接中断' WHERE id = ? AND status = 'running'", id);
                 continue;
             }
             addLog(id, "已下发设备 " + best.name + "（第 " + runCount + " 次执行）");
@@ -420,7 +471,7 @@ public final class TaskManager {
                 "SELECT id FROM crawler_task WHERE status = 'running' AND last_run_at > 0"
                         + " AND last_run_at + timeout_seconds < ?", now());
         for (Map<String, Object> row : stuck) {
-            finishTask(asLong(row.get("id")), "fail", "执行超时（超时未回报，设备可能卡死）");
+            finishTask(null, asLong(row.get("id")), "fail", "执行超时（超时未回报，设备可能卡死）");
         }
     }
 
@@ -430,7 +481,7 @@ public final class TaskManager {
             Db.execute("UPDATE crawler_device SET online = 0, last_online_at = ? WHERE id = ?", now(), d.deviceId);
             for (Map<String, Object> row : Db.query(
                     "SELECT id FROM crawler_task WHERE device_name = ? AND status = 'running'", d.name)) {
-                finishTask(asLong(row.get("id")), "fail", "设备断开连接");
+                finishTask(null, asLong(row.get("id")), "fail", "设备断开连接");
             }
         } catch (Exception e) {
             System.out.println("[任务] 设备离线清理出错：" + e.getMessage());
@@ -522,7 +573,14 @@ public final class TaskManager {
         }
         descr = cut(descr, 255);
         if (id > 0) {
-            requireBiz(id);
+            Map<String, Object> cur = requireBiz(id);
+            // 已被任务引用的业务禁止改编码（前端禁了输入框，API 层同样拦）：改码会让旧任务的业务引用悬空
+            if (!code.equals(str(cur.get("code")))) {
+                Object used = Db.cell("SELECT COUNT(*) FROM crawler_task WHERE biz_code = ?", str(cur.get("code")));
+                if (asLong(used) > 0) {
+                    throw new ApiException("业务已被 " + asLong(used) + " 个任务引用，不能修改编码（可停用后按新编码新建）");
+                }
+            }
             for (Map<String, Object> r : Db.query("SELECT id FROM crawler_business WHERE code = ? AND id <> ?", code, id)) {
                 throw new ApiException("业务编码已存在：" + code);
             }
@@ -672,10 +730,14 @@ public final class TaskManager {
         return out;
     }
 
-    /** 立即执行一次（暂停中的任务会一并恢复调度；不影响间隔配置） */
+    /** 立即执行一次（执行中拒绝；暂停中的任务会一并恢复调度；不影响间隔配置） */
     public static void taskRun(long id, String username, boolean isAdmin) {
-        requireTask(id, username, isAdmin);
-        Db.execute("UPDATE crawler_task SET status = 'pending', enabled = 1, next_run_at = ? WHERE id = ?", now(), id);
+        Map<String, Object> t = requireTask(id, username, isAdmin);
+        if ("running".equals(str(t.get("status")))) {
+            throw new ApiException("任务正在执行中，不能立即执行（等本轮结束）");
+        }
+        Db.execute("UPDATE crawler_task SET status = 'pending', enabled = 1, next_run_at = ? WHERE id = ?"
+                + " AND status <> 'running'", now(), id);
     }
 
     public static void taskPause(long id, String username, boolean isAdmin) {
@@ -688,10 +750,13 @@ public final class TaskManager {
         Db.execute("UPDATE crawler_task SET enabled = 1 WHERE id = ?", id);
     }
 
-    /** 删除任务及其日志（有下级任务时拒绝） */
+    /** 删除任务及其日志（执行中/有下级任务时拒绝） */
     public static void taskDelete(long id, String username, boolean isAdmin) {
         Map<String, Object> t = requireTask(id, username, isAdmin);
-        if (asInt(t.get("childCount")) > 0) throw new ApiException("存在下级任务，请先删除下级任务");
+        if ("running".equals(str(t.get("status")))) {
+            throw new ApiException("任务正在执行中，不能删除（等本轮结束或超时判定后）");
+        }
+        if (asInt(t.get("child_count")) > 0) throw new ApiException("存在下级任务，请先删除下级任务");
         Db.execute("DELETE FROM crawler_task_log WHERE task_id = ?", id);
         Db.execute("DELETE FROM crawler_task WHERE id = ?", id);
     }

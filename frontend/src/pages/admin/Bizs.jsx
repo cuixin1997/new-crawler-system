@@ -18,8 +18,9 @@ export default function Bizs() {
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // 注意不能写成 useEffect(reload, [])：reload 返回 Promise，会被 React 当清理函数在卸载时调用而崩溃
   const reload = () => api('Biz.List').then(setRows).catch((e) => setErr(e.message));
-  useEffect(reload, []);
+  useEffect(() => { reload(); }, []);
 
   const openAdd = () => {
     setForm({ id: 0, code: '', name: '', descr: '', defaultParams: '', enabled: 1 });
@@ -74,7 +75,7 @@ export default function Bizs() {
     { field: 'code', headerName: '编码', width: 160 },
     { field: 'name', headerName: '名称', width: 180 },
     { field: 'descr', headerName: '说明', flex: 1 },
-    { field: 'taskCount', headerName: '在用任务', width: 90 },
+    { field: 'taskCount', headerName: '关联任务', width: 90 },
     { field: 'enabled', headerName: '状态', width: 90, renderCell: (p) => (
       <Chip label={p.value ? '启用' : '停用'} size="small" color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },

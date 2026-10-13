@@ -27,7 +27,8 @@ export default function Users() {
     api('Admin.UserList').then(setRows).catch((e) => setErr(e.message));
     api('Admin.GroupList').then(setGroups).catch(() => {});
   };
-  useEffect(reload, []);
+  // 显式包一层，防 reload 被改成返回 Promise 时被 React 当清理函数调用
+  useEffect(() => { reload(); }, []);
 
   const openAdd = () => {
     // 权限组默认选第一个组，保证「显示的值 = 提交的值」

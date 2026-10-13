@@ -40,6 +40,9 @@ public class App {
             System.out.println("       1. 运行 stop.bat 结束旧进程后重试");
             System.out.println("       2. 关闭旧的命令行窗口后重试");
             System.out.println("       3. 换端口启动：java -cp out App " + (port + 1) + " " + (wsPort + 1));
+        } catch (RuntimeException e) {
+            // 各模块启动失败（如 WS 端口被占、数据库不可用）已自带中文说明，直接展示不打印裸堆栈
+            System.out.println(e.getMessage() == null ? String.valueOf(e) : e.getMessage());
         }
     }
 }

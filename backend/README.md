@@ -237,7 +237,7 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 | 设备→服务端 | `{"action":"hello","token":"...","name":"设备名","types":["业务编码",...]}` | 注册；types 为支持的业务编码，空 = 接受任意业务 |
 | 设备→服务端 | `{"action":"log","taskId":1,"lines":["行1","行2"]}` | 追加运行日志（单条上限 2000 字） |
 | 设备→服务端 | `{"action":"status","taskId":1,"status":"success","message":"..."}` | 结束回报，status 为 success/fail |
-| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 申报下级任务（level=父+1，最多到 2级） |
+| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 申报下级任务（level=父+1，最多到 2级）；保护上限：单父任务 500 个子任务、全库 10000 个任务 |
 | 服务端→设备 | `{"action":"welcome","deviceId":1,"name":"..."}` | 注册成功 |
 | 服务端→设备 | `{"action":"run","taskId":1,"name":"...","bizCode":"...","level":0,"parentTaskId":0,"timeoutSeconds":600,"params":{...}}` | 派单（超时不回报会被判失败） |
 | 服务端→设备 | `{"action":"spawned","parentTaskId":1,"taskId":9,"message":""}` | spawn 回执（taskId=0 表示被拒，看 message） |
@@ -245,6 +245,8 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 
 调度规则：服务端每 3 秒一轮，把到期任务分给「支持该业务且执行中最少」的在线设备（单设备并发上限 4）；
 没有可用设备时任务排队等待。设备重启后重连即恢复，身份按设备名归一（首次自动注册）。
+**设备名须全局唯一**：同名新连接接入会替换旧连接（半开连接因此自愈），旧连接执行中的任务会被判失败——
+多台执行器请分别配置不同 name。
 
 ### 示例执行器（backend/examples/SampleWorker.java）
 
