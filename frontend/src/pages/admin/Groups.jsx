@@ -7,6 +7,7 @@ import AddIcon from '@mui/icons-material/Add';
 import SecurityIcon from '@mui/icons-material/Security';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
+import { gridLocaleText } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 
 /** 权限组管理：新建组、改说明、删组；每组可勾选可用的接口（设置权限） */
@@ -165,6 +166,8 @@ export default function Groups() {
               rows={rows.map((g) => ({ ...g, id: g.name }))}
               columns={columns}
               pageSizeOptions={[10, 25]}
+              localeText={gridLocaleText}
+              disableRowSelectionOnClick
               sx={{ border: 'none', height: 440 }}
             />
           )}

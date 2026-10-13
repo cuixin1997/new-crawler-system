@@ -6,6 +6,7 @@ import {
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
+import { gridLocaleText } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 
 export default function Users() {
@@ -111,6 +112,8 @@ export default function Users() {
               columns={columns}
               pageSizeOptions={[10, 25, 50]}
               initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
+              localeText={gridLocaleText}
+              disableRowSelectionOnClick
               sx={{ border: 'none', height: 480 }}
             />
           )}
