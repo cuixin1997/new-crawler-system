@@ -5,6 +5,7 @@ import {
   RadioGroup, Stack, Tab, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material';
 import AddTaskIcon from '@mui/icons-material/AddTask';
+import EditIcon from '@mui/icons-material/Edit';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import PauseIcon from '@mui/icons-material/Pause';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
@@ -44,6 +45,69 @@ function StatusChip({ row }) {
 const fmtTime = (v) => (v ? new Date(v * 1000).toLocaleString() : '-');
 const fmtInterval = (s) => (s > 0 ? (s % 3600 === 0 ? `每 ${s / 3600} 小时` : s % 60 === 0 ? `每 ${s / 60} 分钟` : `每 ${s} 秒`) : '一次性');
 
+/** 间隔单位（秒/分钟/小时），录入与回显共用 */
+const UNITS = [{ label: '秒', sec: 1 }, { label: '分钟', sec: 60 }, { label: '小时', sec: 3600 }];
+/** 间隔秒数 → 可整除的最大单位表示（3600→1小时，90→90秒） */
+const splitInterval = (sec) => {
+  if (sec > 0 && sec % 3600 === 0) return { val: sec / 3600, unitIdx: 2 };
+  if (sec > 0 && sec % 60 === 0) return { val: sec / 60, unitIdx: 1 };
+  return { val: sec > 0 ? sec : 5, unitIdx: sec > 0 ? 0 : 1 };
+};
+/** 表单间隔值 → 秒数 */
+const intervalToSeconds = (val, unitIdx) => Math.max(1, Math.round(Number(val) || 0)) * UNITS[unitIdx].sec;
+
+/** 参数 JSON → 「参数名=值」多行文本（每行一个；对象/数组的值仍以 JSON 表示），用户不直接接触 JSON 语法 */
+const paramsToText = (json) => {
+  const s = (json || '').trim();
+  if (!s) return '';
+  let obj;
+  try { obj = JSON.parse(s); } catch { return s; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return s;
+  return Object.entries(obj).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
+};
+/** 「参数名=值」的值 → 自动识别类型：整数/小数/true/false/对象数组（前导零保留为字符串） */
+const coerceParamValue = (s) => {
+  if (/^-?\d+$/.test(s) && !/^-?0\d/.test(s)) return Number(s);
+  if (/^-?(0|[1-9]\d*)\.\d+$/.test(s)) return Number(s);
+  if (s === 'true' || s === 'false') return s === 'true';
+  if (s.startsWith('{') || s.startsWith('[')) { try { return JSON.parse(s); } catch { /* 不是合法 JSON 就当字符串 */ } }
+  return s;
+};
+/** 「参数名=值」多行文本 → JSON 对象串；直接粘 JSON 对象也兼容。解析失败返回 null，空文本返回 ''（用业务默认参数） */
+const textToParams = (text) => {
+  const t = text.trim();
+  if (!t) return '';
+  if (t.startsWith('{')) {
+    try {
+      const v = JSON.parse(t);
+      if (v && typeof v === 'object' && !Array.isArray(v)) return t;
+    } catch { /* 落到按行解析 */ }
+  }
+  const out = {};
+  for (const line of t.split('\n')) {
+    const s = line.trim();
+    if (!s) continue;
+    const i = s.indexOf('=');
+    if (i <= 0) return null;
+    const key = s.slice(0, i).trim();
+    if (!key) return null;
+    out[key] = coerceParamValue(s.slice(i + 1).trim());
+  }
+  return JSON.stringify(out);
+};
+/** 批量名称解析：换行/空格/逗号/顿号/分号分隔，去重保序 */
+const parseNames = (text) => {
+  const seen = new Set();
+  const names = [];
+  for (const n of text.split(/[\s,，、;；]+/)) {
+    const t = n.trim();
+    if (t && !seen.has(t)) { seen.add(t); names.push(t); }
+  }
+  return names;
+};
+const PARAMS_HINT = '每行一个「参数名=值」，如 url=https://example.com/';
+const PARAMS_ERROR = '参数格式：每行一个「参数名=值」，如 url=https://example.com/';
+
 /** DataGrid 空态：区分「还没有任务」与「筛选无结果」 */
 function EmptyTasksOverlay() {
   return (
@@ -79,10 +143,16 @@ export default function Tasks() {
 
   // 提交任务弹窗
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', bizCode: '', level: 0, parentId: 0, params: '', runMode: 'once', intervalMin: 5, timeoutSec: 600 });
+  const [form, setForm] = useState({ name: '', bizCode: '', level: 0, parentId: 0, params: '', batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 });
   const [parents, setParents] = useState([]);
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // 编辑任务弹窗
+  const [editFor, setEditFor] = useState(null); // 正在编辑的任务行
+  const [editForm, setEditForm] = useState(null); // {name, params, runMode, intervalVal, intervalUnit, timeoutSec}
+  const [editErr, setEditErr] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
 
   // 日志弹窗
   const [logFor, setLogFor] = useState(null);
@@ -120,22 +190,31 @@ export default function Tasks() {
   }, [open, form.level]);
 
   const openSubmit = () => {
-    setForm({ name: '', bizCode: bizs.find((b) => b.enabled)?.code || '', level: 0, parentId: 0, params: '', runMode: 'once', intervalMin: 5, timeoutSec: 600 });
+    setForm({ name: '', bizCode: bizs.find((b) => b.enabled)?.code || '', level: 0, parentId: 0, params: '', batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 });
     setFormErr('');
     setOpen(true);
   };
 
   const submit = async () => {
     setFormErr('');
-    let params = form.params.trim();
-    if (params) {
-      try {
-        const v = JSON.parse(params);
-        if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error();
-      } catch {
-        setFormErr('参数必须是 JSON 对象，如 {"url":"https://..."}');
-        return;
-      }
+    const names = form.batch ? parseNames(form.name) : [form.name.trim()];
+    if (!names.length) {
+      setFormErr(form.batch ? '请先粘贴任务名称（每行一个）' : '请填写任务名称');
+      return;
+    }
+    if (form.batch && names.length > 200) {
+      setFormErr('一次最多批量创建 200 个任务');
+      return;
+    }
+    const params = textToParams(form.params);
+    if (params === null) {
+      setFormErr(PARAMS_ERROR);
+      return;
+    }
+    const intervalSeconds = form.runMode === 'interval' ? intervalToSeconds(form.intervalVal, form.intervalUnit) : 0;
+    if (form.runMode === 'interval' && intervalSeconds < 10) {
+      setFormErr('重复间隔不能小于 10 秒');
+      return;
     }
     if (form.level > 0 && !form.parentId) {
       setFormErr(`${levelOf(form.level).label}必须选择上级任务`);
@@ -143,22 +222,90 @@ export default function Tasks() {
     }
     setSaving(true);
     try {
-      await api('Task.Submit', {
-        name: form.name.trim(),
+      const base = {
         bizCode: form.bizCode,
         level: form.level,
         parentId: form.level > 0 ? form.parentId : 0,
         params,
-        intervalSeconds: form.runMode === 'interval' ? Math.max(1, Math.round(form.intervalMin)) * 60 : 0,
+        intervalSeconds,
         timeoutSeconds: Math.max(10, Math.round(form.timeoutSec) || 600),
-      });
-      setOpen(false);
-      toast('任务已提交，等待调度分配设备');
+      };
+      const fails = [];
+      for (const name of names) {
+        try {
+          await api('Task.Submit', { ...base, name });
+        } catch (e) {
+          fails.push(`「${name}」${e.message}`);
+        }
+      }
+      if (fails.length === 0) {
+        setOpen(false);
+        toast(`已创建 ${names.length} 个任务，等待调度分配设备`);
+      } else {
+        const failedNames = fails.map((f) => f.replace(/^「(.+?)」.*/, '$1'));
+        if (!form.batch) {
+          setFormErr(fails.join('\n'));
+        } else if (fails.length === names.length) {
+          setFormErr(`全部创建失败：\n${fails.join('\n')}`);
+        } else {
+          setForm({ ...form, name: failedNames.join('\n') });
+          setFormErr(`${names.length - fails.length} 个创建成功，以下 ${fails.length} 个失败：\n${fails.join('\n')}\n名称框已只保留失败的名字，点「提交」可重试`);
+        }
+      }
       setTick((t) => t + 1);
-    } catch (e) {
-      setFormErr(e.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openEdit = (row) => {
+    const itv = splitInterval(row.intervalSeconds);
+    setEditFor(row);
+    setEditForm({
+      name: row.name,
+      params: paramsToText(row.params),
+      runMode: row.intervalSeconds > 0 ? 'interval' : 'once',
+      intervalVal: itv.val,
+      intervalUnit: itv.unitIdx,
+      timeoutSec: row.timeoutSeconds,
+    });
+    setEditErr('');
+  };
+
+  const saveEdit = async () => {
+    setEditErr('');
+    if (!editForm.name.trim()) {
+      setEditErr('任务名称不能为空');
+      return;
+    }
+    const params = textToParams(editForm.params);
+    if (params === null) {
+      setEditErr(PARAMS_ERROR);
+      return;
+    }
+    const intervalSeconds = editForm.runMode === 'interval' ? intervalToSeconds(editForm.intervalVal, editForm.intervalUnit) : 0;
+    if (editForm.runMode === 'interval' && intervalSeconds < 10) {
+      setEditErr('重复间隔不能小于 10 秒');
+      return;
+    }
+    setEditSaving(true);
+    try {
+      const payload = {
+        id: editFor.id,
+        name: editForm.name.trim(),
+        intervalSeconds,
+        timeoutSeconds: Math.max(10, Math.round(editForm.timeoutSec) || 600),
+      };
+      if (params === '') payload.resetParams = 1; // 参数留空 = 恢复业务默认参数
+      else payload.params = params;
+      await api('Task.Update', payload);
+      setEditFor(null);
+      toast('任务已保存');
+      setTick((t) => t + 1);
+    } catch (e) {
+      setEditErr(e.message);
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -273,7 +420,7 @@ export default function Tasks() {
     ) },
     { field: 'runCount', headerName: '次数', width: 70 },
     { field: 'nextRunAt', headerName: '下次执行', width: 160, renderCell: (p) => <Typography variant="body2" component="span">{p.row.enabled && p.row.status !== 'running' ? fmtTime(p.value) : '-'}</Typography> },
-    { field: 'op', headerName: '操作', width: 170, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: 200, sortable: false, renderCell: (p) => (
       <Stack direction="row" sx={{ justifyContent: 'center' }}>
         <Tooltip title="立即执行一次"><span>
           <IconButton size="small" disabled={p.row.status === 'running'}
@@ -286,6 +433,7 @@ export default function Tasks() {
         ) : (
           <Tooltip title="恢复调度"><IconButton size="small" onClick={act('Task.Resume', p.row.id, { success: '已恢复调度' })}><PlayArrowIcon fontSize="small" /></IconButton></Tooltip>
         )}
+        <Tooltip title="编辑任务（名称/参数/抓取方式）"><IconButton size="small" onClick={() => openEdit(p.row)}><EditIcon fontSize="small" /></IconButton></Tooltip>
         <Tooltip title="运行日志"><IconButton size="small" onClick={() => openLog(p.row)}><ReceiptLongIcon fontSize="small" /></IconButton></Tooltip>
         <Tooltip title={p.row.childCount > 0 ? '有子任务，需先删除子任务' : '删除任务'}><span>
           <IconButton size="small" color="error" disabled={p.row.childCount > 0}
@@ -378,13 +526,27 @@ export default function Tasks() {
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle>提交任务</DialogTitle>
         <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
-          {formErr && <Alert severity="error">{formErr}</Alert>}
+          {formErr && <Alert severity={formErr.includes('创建成功') ? 'warning' : 'error'} sx={{ whiteSpace: 'pre-line' }} onClose={() => setFormErr('')}>{formErr}</Alert>}
           {bizErr && <Alert severity="warning">业务目录加载失败：{bizErr}</Alert>}
           {!bizErr && enabledBizs.length === 0 && (
             <Alert severity="info">暂无可用业务：任务必须挂在一个业务下，请先联系管理员在管理后台「业务管理」中创建</Alert>
           )}
-          <TextField label="任务名称" size="small" value={form.name} slotProps={{ input: { maxLength: 100 } }}
-            onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <RadioGroup row value={form.batch ? 'batch' : 'single'}
+            onChange={(e) => setForm({ ...form, batch: e.target.value === 'batch', name: '' })}>
+            <FormControlLabel value="single" control={<Radio size="small" />} label="单个添加" />
+            <FormControlLabel value="batch" control={<Radio size="small" />} label="批量添加" />
+          </RadioGroup>
+          {form.batch ? (
+            <TextField label="任务名称列表" size="small" multiline minRows={4} value={form.name}
+              placeholder={'关键词A\n关键词B\n关键词C'}
+              helperText={parseNames(form.name).length > 0
+                ? `将创建 ${parseNames(form.name).length} 个任务（自动去重）`
+                : '每行一个任务名，也可用空格 / 逗号分隔；这些任务共用下方配置'}
+              onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          ) : (
+            <TextField label="任务名称" size="small" value={form.name} slotProps={{ input: { maxLength: 100 } }}
+              onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          )}
           <TextField select label="业务（执行器按业务接单）" size="small" value={form.bizCode}
             onChange={(e) => setForm({ ...form, bizCode: e.target.value })}>
             {enabledBizs.map((b) => (
@@ -409,8 +571,9 @@ export default function Tasks() {
               ))}
             </TextField>
           )}
-          <TextField label="参数（JSON 对象，留空用业务默认参数）" size="small" multiline minRows={2}
-            value={form.params} placeholder='{"url":"https://example.com/"}'
+          <TextField label="参数（留空用业务默认参数）" size="small" multiline minRows={2}
+            value={form.params} placeholder={'url=https://example.com/\npages=3'}
+            helperText={`${PARAMS_HINT}；也可以直接粘贴 JSON`}
             onChange={(e) => setForm({ ...form, params: e.target.value })} />
           <RadioGroup row value={form.runMode}
             onChange={(e) => setForm({ ...form, runMode: e.target.value })}>
@@ -419,10 +582,14 @@ export default function Tasks() {
           </RadioGroup>
           {form.runMode === 'interval' && (
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-              <TextField label="间隔" type="number" size="small" sx={{ width: 120 }}
-                value={form.intervalMin} slotProps={{ htmlInput: { min: 1 } }}
-                onChange={(e) => setForm({ ...form, intervalMin: e.target.value })} />
-              <Typography variant="body2" color="text.secondary">分钟（提交后按 10 秒整数倍换算，最小 1 分钟）</Typography>
+              <TextField label="间隔" type="number" size="small" sx={{ width: 110 }}
+                value={form.intervalVal} slotProps={{ htmlInput: { min: 1 } }}
+                onChange={(e) => setForm({ ...form, intervalVal: e.target.value })} />
+              <TextField select size="small" sx={{ width: 90 }} label="单位" value={form.intervalUnit}
+                onChange={(e) => setForm({ ...form, intervalUnit: Number(e.target.value) })}>
+                {UNITS.map((u, i) => <MenuItem key={u.label} value={i}>{u.label}</MenuItem>)}
+              </TextField>
+              <Typography variant="body2" color="text.secondary">重复执行，最小间隔 10 秒</Typography>
             </Stack>
           )}
           <TextField label="单次超时（秒）" type="number" size="small" sx={{ width: 200 }}
@@ -438,6 +605,55 @@ export default function Tasks() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {editFor && editForm && (
+        <Dialog open onClose={() => setEditFor(null)} maxWidth="sm" fullWidth>
+          <DialogTitle>编辑任务：#{editFor.id}</DialogTitle>
+          <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+            {editErr && <Alert severity="error" sx={{ whiteSpace: 'pre-line' }} onClose={() => setEditErr('')}>{editErr}</Alert>}
+            <TextField label="任务名称" size="small" value={editForm.name} slotProps={{ input: { maxLength: 100 } }}
+              onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
+            <Typography variant="body2" color="text.secondary">
+              业务 {editFor.bizCode} · {levelOf(editFor.level).label}{editFor.level > 0 ? ` · 上级 #${editFor.parentId}` : ''}（业务与级别不可改）
+            </Typography>
+            <TextField label="参数（留空恢复为业务默认参数）" size="small" multiline minRows={2}
+              value={editForm.params} placeholder={'url=https://example.com/\npages=3'}
+              helperText={`${PARAMS_HINT}；也可以直接粘贴 JSON`}
+              onChange={(e) => setEditForm({ ...editForm, params: e.target.value })} />
+            <RadioGroup row value={editForm.runMode}
+              onChange={(e) => setEditForm({ ...editForm, runMode: e.target.value })}>
+              <FormControlLabel value="once" control={<Radio size="small" />} label="一次性" />
+              <FormControlLabel value="interval" control={<Radio size="small" />} label="间隔重复" />
+            </RadioGroup>
+            {editForm.runMode === 'interval' && (
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                <TextField label="间隔" type="number" size="small" sx={{ width: 110 }}
+                  value={editForm.intervalVal} slotProps={{ htmlInput: { min: 1 } }}
+                  onChange={(e) => setEditForm({ ...editForm, intervalVal: e.target.value })} />
+                <TextField select size="small" sx={{ width: 90 }} label="单位" value={editForm.intervalUnit}
+                  onChange={(e) => setEditForm({ ...editForm, intervalUnit: Number(e.target.value) })}>
+                  {UNITS.map((u, i) => <MenuItem key={u.label} value={i}>{u.label}</MenuItem>)}
+                </TextField>
+                <Typography variant="body2" color="text.secondary">重复执行，最小间隔 10 秒</Typography>
+              </Stack>
+            )}
+            <Typography variant="caption" color="text.secondary">
+              保存后立即生效；正在执行中的任务本轮照旧跑完，下一轮起按新配置执行
+            </Typography>
+            <TextField label="单次超时（秒）" type="number" size="small" sx={{ width: 200 }}
+              value={editForm.timeoutSec} slotProps={{ htmlInput: { min: 10, max: 86400 } }}
+              onChange={(e) => setEditForm({ ...editForm, timeoutSec: e.target.value })}
+              helperText="超时未回报的任务会被判失败" />
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setEditFor(null)}>取消</Button>
+            <Button variant="contained" onClick={saveEdit}
+              disabled={!editForm.name.trim() || editSaving}>
+              {editSaving ? '保存中...' : '保存'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
 
       <Dialog open={!!logFor} onClose={() => setLogFor(null)} maxWidth="md" fullWidth>
         <DialogTitle>运行日志：#{logFor?.id} {logFor?.name}</DialogTitle>

@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 爬虫任务接口：提交（跟任务/1级/2级）、列表、日志、立即执行、暂停/恢复、删除。
+ * 爬虫任务接口：提交（跟任务/1级/2级）、列表、日志、立即执行、暂停/恢复、编辑、删除。
  * 全部需登录（框架内置规则）；普通用户只能操作自己提交的任务，admin 可见全部。
  */
 @Title("爬虫任务")
@@ -47,6 +47,14 @@ public class Task extends Api {
         rules.put("run", List.of(new ApiParam("id").type("int").require(true).desc("任务 id")));
         rules.put("pause", List.of(new ApiParam("id").type("int").require(true).desc("任务 id")));
         rules.put("resume", List.of(new ApiParam("id").type("int").require(true).desc("任务 id")));
+        rules.put("update", List.of(
+                new ApiParam("id").type("int").require(true).desc("任务 id"),
+                new ApiParam("name").max(128).desc("新任务名称（不传不改）"),
+                new ApiParam("params").max(4000).desc("任务参数 JSON 对象串（不传不改，整体覆盖）"),
+                new ApiParam("resetParams").type("int").def("0").min(0).max(1).desc("1=清空参数并恢复为业务默认参数（与 params 二选一）"),
+                new ApiParam("intervalSeconds").type("int").desc("执行间隔秒数：0=一次性；≥10 按间隔重复（不传不改；改动后未在执行中的任务从现在起按新间隔重排下次执行时间）"),
+                new ApiParam("timeoutSeconds").type("int").desc("单次执行超时秒数 10~86400（不传不改）")
+        ));
         rules.put("delete", List.of(new ApiParam("id").type("int").require(true).desc("任务 id（有下级任务时拒绝）")));
         return rules;
     }
@@ -98,6 +106,17 @@ public class Task extends Api {
     @ReturnNote("ok 已恢复")
     public Object resume() {
         TaskManager.taskResume(getLong("id"), getUsername(), isAdmin());
+        return ok();
+    }
+
+    @Title("编辑任务")
+    @Desc("修改任务的名称/参数/执行间隔/超时（不传的项不改；params 整体覆盖，resetParams=1 恢复业务默认参数）。改间隔后，未在执行中的任务从现在起按新间隔重排下次执行时间；正在执行的本轮结束后按新间隔排下一轮")
+    @ReturnNote("ok 已保存")
+    public Object update() {
+        Long interval = getString("intervalSeconds") == null ? null : getLong("intervalSeconds");
+        Long timeout = getString("timeoutSeconds") == null ? null : getLong("timeoutSeconds");
+        TaskManager.taskUpdate(getLong("id"), getUsername(), isAdmin(), getString("name"), getString("params"),
+                getInt("resetParams") == 1, interval, timeout);
         return ok();
     }
 

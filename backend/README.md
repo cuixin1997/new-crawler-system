@@ -54,7 +54,7 @@ backend/
 │   ├── Auth.java        登录鉴权（Login/Logout/Me/ChangePassword）
 │   ├── Database.java    数据库管理（Ping/Tables/SQL控制台/Reload，仅 admin 组）
 │   ├── Admin.java       权限管理（用户/权限组/接口勾选授权/会话，仅 admin 组）
-│   ├── Task.java        爬虫任务（提交/列表/日志/立即执行/暂停恢复/删除，需登录）
+│   ├── Task.java        爬虫任务（提交/列表/日志/立即执行/暂停恢复/编辑/删除，需登录）
 │   ├── Biz.java         业务目录（列表需登录；保存/删除仅 admin 组）
 │   └── Device.java      设备管理（列表需登录；启停/删除仅 admin 组）
 ├── examples/
@@ -268,6 +268,9 @@ java -cp out SampleWorker worker1 worker123
 # 建业务（admin）：demo_list / demo_detail，见「业务管理」页
 # 提交跟任务（10 秒一轮）
 ?s=Task.Submit&name=列表采集&bizCode=demo_list&level=0&intervalSeconds=10&params={"url":"https://example.com/"}
+
+# 编辑任务（不传的项不改；改间隔后未在执行中的任务从现在起按新间隔重排下次执行时间）
+?s=Task.Update&id=1&name=列表采集-改名&intervalSeconds=3600&timeoutSeconds=300
 ```
 
 > 接口层提示：`Task.*` / `Biz.List` / `Device.List` 需登录（框架内置规则）；

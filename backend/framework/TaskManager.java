@@ -750,6 +750,61 @@ public final class TaskManager {
         Db.execute("UPDATE crawler_task SET enabled = 1 WHERE id = ?", id);
     }
 
+    /**
+     * 编辑任务：名称/参数/执行间隔/超时（传了才改；resetParams=true 时清空参数恢复为业务默认）。
+     * 间隔有变化且任务不在执行中时，从现在起按新间隔重排 next_run_at（正在执行的不动，
+     * 本轮结束回报时自然按新间隔排下一轮）。
+     */
+    public static void taskUpdate(long id, String username, boolean isAdmin, String name, String params,
+                                  boolean resetParams, Long intervalSeconds, Long timeoutSeconds) {
+        Map<String, Object> t = requireTask(id, username, isAdmin);
+        if (name == null && params == null && !resetParams && intervalSeconds == null && timeoutSeconds == null) {
+            throw new ApiException("没有要修改的内容（名称/参数/执行间隔/超时至少传一项）");
+        }
+        String newName = null;
+        if (name != null) {
+            newName = cut(name, 128).trim();
+            if (newName.isEmpty()) throw new ApiException("任务名称不能为空");
+        }
+        if (intervalSeconds != null && (intervalSeconds < 0 || (intervalSeconds > 0 && intervalSeconds < 10))) {
+            throw new ApiException("执行间隔需为 0（一次性）或不小于 10 秒");
+        }
+        if (timeoutSeconds != null) {
+            if (timeoutSeconds <= 0) timeoutSeconds = (long) DEFAULT_TIMEOUT;
+            if (timeoutSeconds < 10 || timeoutSeconds > 86400) throw new ApiException("超时需在 10 ~ 86400 秒之间");
+        }
+        String newParams = null;
+        if (resetParams) {
+            List<Map<String, Object>> bizs = Db.query(
+                    "SELECT default_params FROM crawler_business WHERE code = ?", str(t.get("biz_code")));
+            newParams = bizs.isEmpty() ? "" : str(bizs.get(0).get("default_params"));
+        } else if (params != null) {
+            newParams = params.trim();
+            if (!newParams.isEmpty()) {
+                try {
+                    Json.readMap(newParams);
+                } catch (Exception e) {
+                    throw new ApiException("params 不是合法的 JSON 对象");
+                }
+            }
+            if (newParams.length() > 4000) throw new ApiException("params 过长（上限 4000 字符）");
+        }
+        boolean running = "running".equals(str(t.get("status")));
+        boolean intervalChanged = intervalSeconds != null && asLong(t.get("interval_seconds")) != intervalSeconds;
+        List<String> sets = new ArrayList<>();
+        List<Object> ps = new ArrayList<>();
+        if (newName != null) { sets.add("name = ?"); ps.add(newName); }
+        if (newParams != null) { sets.add("params = ?"); ps.add(newParams); }
+        if (intervalSeconds != null) { sets.add("interval_seconds = ?"); ps.add(intervalSeconds); }
+        if (timeoutSeconds != null) { sets.add("timeout_seconds = ?"); ps.add(timeoutSeconds); }
+        if (intervalChanged && !running && intervalSeconds > 0) {
+            sets.add("next_run_at = ?");
+            ps.add(now() + intervalSeconds);
+        }
+        ps.add(id);
+        Db.execute("UPDATE crawler_task SET " + String.join(", ", sets) + " WHERE id = ?", ps.toArray());
+    }
+
     /** 删除任务及其日志（执行中/有下级任务时拒绝） */
     public static void taskDelete(long id, String username, boolean isAdmin) {
         Map<String, Object> t = requireTask(id, username, isAdmin);
