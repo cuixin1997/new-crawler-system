@@ -14,6 +14,7 @@ export default function Users() {
   const toast = useToast();
   const confirm = useConfirm();
   const [rows, setRows] = useState(null);
+  const [devices, setDevices] = useState([]); // 设备列表：按 username 关联出「设备账号」
   const [groups, setGroups] = useState([]);
   const [err, setErr] = useState('');
   const [ok, setOk] = useState('');
@@ -29,6 +30,7 @@ export default function Users() {
   const reload = () => {
     api('Admin.UserList').then(setRows).catch((e) => setErr(e.message));
     api('Admin.GroupList').then(setGroups).catch(() => {});
+    api('Device.List').then(setDevices).catch(() => {});
   };
   // 显式包一层，防 reload 被改成返回 Promise 时被 React 当清理函数调用
   useEffect(() => { reload(); }, []);
@@ -104,6 +106,12 @@ export default function Users() {
 
   const canAdd = form.username.trim().length >= 2 && form.password.length >= 6 && !!form.group;
 
+  // username -> 该账号接入的设备列表（crawler_device.username）；有关联账号即「设备账号」
+  const devByUser = {};
+  devices.forEach((d) => {
+    (devByUser[d.username] = devByUser[d.username] || []).push(d);
+  });
+
   const columns = [
     { field: 'username', headerName: '用户名', flex: 1, minWidth: 160, renderCell: (p) => (
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'center', alignItems: 'center' }}>
@@ -119,6 +127,20 @@ export default function Users() {
         ))}
       </TextField>
     ) },
+    { field: 'devices', headerName: '关联设备', width: 220, renderCell: (p) => {
+      const list = p.value || [];
+      if (!list.length) {
+        return <Typography variant="body2" component="span" color="text.disabled">—</Typography>;
+      }
+      return (
+        <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'center', flexWrap: 'wrap', rowGap: 0.5, py: 0.5 }}>
+          {list.map((d) => (
+            <Chip key={d.name} size="small" label={`${d.name} · ${d.online ? '在线' : '离线'}`}
+              color={d.online ? 'success' : 'default'} variant={d.online ? 'filled' : 'outlined'} />
+          ))}
+        </Stack>
+      );
+    } },
     { field: 'createdAt', headerName: '创建时间', width: 200, valueFormatter: (v) =>
       v ? new Date(v * 1000).toLocaleString() : '-' },
     { field: 'op', headerName: '操作', width: 220, sortable: false, renderCell: (p) => (
@@ -134,7 +156,7 @@ export default function Users() {
     <Stack spacing={2}>
       <PageHeader
         title="用户管理"
-        subtitle="新建账号、调整所属权限组（权限立即生效）、重置密码（该用户全部登录下线）"
+        subtitle="新建账号、调整所属权限组（权限立即生效）、重置密码（该用户全部登录下线）；有关联设备的账号即执行器专用账号，建议一机一号（单点在线互踢）"
         action={
           <Button variant="contained" startIcon={<PersonAddIcon />} onClick={openAdd}>
             新建用户
@@ -149,7 +171,7 @@ export default function Users() {
             <CircularProgress />
           ) : (
             <DataGrid
-              rows={rows.map((u) => ({ ...u, id: u.username, op: '' }))}
+              rows={rows.map((u) => ({ ...u, id: u.username, op: '', devices: devByUser[u.username] || [] }))}
               columns={centerCols(columns)}
               pageSizeOptions={[10, 25, 50]}
               initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
@@ -188,6 +210,12 @@ export default function Users() {
         <DialogTitle>重置密码：{pwdFor}</DialogTitle>
         <DialogContent sx={{ pt: '16px !important' }}>
           {pwdErr && <Alert severity="error" sx={{ mb: 2 }}>{pwdErr}</Alert>}
+          {(devByUser[pwdFor] || []).length > 0 && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              该账号关联设备：{devByUser[pwdFor].map((d) => d.name).join('、')}
+              。重置后它们会立即全部掉线，需更新执行器配置里的密码并重新登录才能接单。
+            </Alert>
+          )}
           <TextField label="新密码（至少 6 位）" size="small" type="password" fullWidth
             value={newPwd} onChange={(e) => setNewPwd(e.target.value)}
             helperText="重置后该用户全部登录会话立即下线" />

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, Button, Card, CardContent, Chip, CircularProgress, Stack, Tooltip, Typography,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, MenuItem, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
+import AddLinkIcon from '@mui/icons-material/AddLink';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import { gridLocaleText, centerCols } from '../../gridLocale.js';
@@ -18,12 +20,32 @@ function ago(ts) {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
+// 接口与指引里的主机地址（dev 模式跑在 5173，接口在 8080）
+const API_HOST = import.meta.env.DEV ? 'localhost:8080' : location.host;
+
+/** 生成 12 位随机密码（去掉易混淆的 i/l/o/0/1） */
+function genPwd() {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const buf = new Uint32Array(12);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => chars[n % chars.length]).join('');
+}
+
 /** 设备管理：爬虫执行器自动注册（WS 长连接），这里做启停与清理 */
 export default function Devices() {
   const toast = useToast();
   const confirm = useConfirm();
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState('');
+  // —— 接入新设备弹窗 ——
+  const [obOpen, setObOpen] = useState(false);
+  const [obStep, setObStep] = useState('form'); // form 填表 | guide 接入指引
+  const [obForm, setObForm] = useState({ username: '', group: '', name: '', types: '' });
+  const [groups, setGroups] = useState([]);
+  const [wsPort, setWsPort] = useState(8081);
+  const [obErr, setObErr] = useState('');
+  const [obLoading, setObLoading] = useState(false);
+  const [obResult, setObResult] = useState(null); // {username,password,token,name,types}
 
   useEffect(() => {
     let stop = false;
@@ -60,6 +82,59 @@ export default function Devices() {
       toast(`设备记录「${row.name}」已删除`);
     } catch (e) {
       setErr(e.message);
+    }
+  };
+
+  // —— 接入新设备：一步建专用账号，一步给出现成可拷的接入指引 ——
+  const openOnboard = () => {
+    setObForm({ username: '', group: '', name: '', types: '' });
+    setObErr('');
+    setObResult(null);
+    setObStep('form');
+    setObOpen(true);
+    api('Admin.GroupList').then((gs) => {
+      setGroups(gs);
+      // 默认避开 admin 超管组：设备账号给普通组更安全（只剩 admin 组时才用它）
+      const first = gs.find((g) => g.name !== 'admin') || gs[0];
+      setObForm((f) => (f.group || !first ? f : { ...f, group: first.name }));
+    }).catch(() => {});
+    const BASE = import.meta.env.DEV ? 'http://localhost:8080' : '';
+    fetch(`${BASE}/wsproto`).then((r) => r.json()).then((j) => {
+      if (j.ret === 200 && j.data?.engine?.wsPort) setWsPort(j.data.engine.wsPort);
+    }).catch(() => {});
+  };
+
+  const canOnboard = /^[A-Za-z0-9_\-\u4e00-\u9fa5]{2,32}$/.test(obForm.username.trim()) && !!obForm.group;
+
+  const onboard = async () => {
+    setObLoading(true);
+    setObErr('');
+    try {
+      const username = obForm.username.trim();
+      const password = genPwd();
+      await api('Admin.UserAdd', { username, password, group: obForm.group });
+      // 顺手登录拿真实 token，hello 报文填好即用（执行器重新登录会自动顶掉这个会话，无副作用）
+      let token = '';
+      try {
+        const d = await api('Auth.Login', { username, password }, { token: '' });
+        token = d.token || '';
+      } catch { /* 拿不到就在指引里给 curl 自取 */ }
+      const types = obForm.types.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean);
+      setObResult({ username, password, token, name: obForm.name.trim() || username, types });
+      setObStep('guide');
+    } catch (e) {
+      setObErr(e.message);
+    } finally {
+      setObLoading(false);
+    }
+  };
+
+  const copyText = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`${label}已复制`);
+    } catch {
+      toast('复制失败，请手动选择复制');
     }
   };
 
@@ -107,6 +182,11 @@ export default function Devices() {
       <PageHeader
         title="设备管理"
         subtitle="执行器连上 ws://主机:8081 并通过 hello 认证后自动注册、心跳保活；停用立即断开，删除仅限离线设备"
+        action={
+          <Button variant="contained" startIcon={<AddLinkIcon />} onClick={openOnboard}>
+            接入新设备
+          </Button>
+        }
       />
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       {rows && (
@@ -131,6 +211,81 @@ export default function Devices() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={obOpen} onClose={() => setObOpen(false)} maxWidth="sm" fullWidth>
+        {obStep === 'form' ? (
+          <>
+            <DialogTitle>接入新设备</DialogTitle>
+            <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+              {obErr && <Alert severity="error">{obErr}</Alert>}
+              <TextField label="设备账号（给执行器专用，至少 2 位）" size="small"
+                value={obForm.username} onChange={(e) => setObForm({ ...obForm, username: e.target.value })}
+                helperText="平台单点在线：执行器账号不要与人工登录共用，否则互相踢下线" />
+              <TextField select label="权限组" size="small" value={obForm.group}
+                onChange={(e) => setObForm({ ...obForm, group: e.target.value })}>
+                {groups.map((g) => (
+                  <MenuItem key={g.name} value={g.name}>{g.name}{g.desc ? `（${g.desc}）` : ''}</MenuItem>
+                ))}
+              </TextField>
+              <TextField label="设备名（执行器 hello 里的 name，可留空默认同账号）" size="small"
+                value={obForm.name} onChange={(e) => setObForm({ ...obForm, name: e.target.value })}
+                helperText="全局唯一：同名设备接入会顶替旧连接" />
+              <TextField label="支持业务（逗号分隔，留空 = 接受任意业务）" size="small"
+                value={obForm.types} onChange={(e) => setObForm({ ...obForm, types: e.target.value })}
+                placeholder="demo_list, demo_detail" />
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setObOpen(false)}>取消</Button>
+              <Button variant="contained" onClick={onboard} disabled={!canOnboard || obLoading}>
+                {obLoading ? '创建中...' : '创建并生成接入指引'}
+              </Button>
+            </DialogActions>
+          </>
+        ) : (
+          <>
+            <DialogTitle>接入指引：{obResult?.username}</DialogTitle>
+            <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+              <Alert severity="success">账号已创建。把下面的信息配置到执行器，连上后设备会自动出现在列表里。</Alert>
+              <Box>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
+                  <Typography variant="subtitle2">第 1 步 · 登录拿 token（已自动获取，下面报文可直接用）</Typography>
+                </Stack>
+                <Box sx={{ bgcolor: '#f8f9fb', border: '1px solid #e3e8ee', borderRadius: 1, p: 1.2, fontFamily: 'Consolas,monospace', fontSize: 12.5, wordBreak: 'break-all' }}>
+                  {`curl "http://${API_HOST}/?s=Auth.Login&username=${obResult?.username}&password=${obResult?.password}"`}
+                </Box>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.5, flexWrap: 'wrap' }}>
+                  <Typography variant="body2">密码：<code>{obResult?.password}</code></Typography>
+                  <Button size="small" variant="outlined" onClick={() => copyText(obResult?.password || '', '密码')}>复制密码</Button>
+                  <Typography variant="caption" color="text.disabled">仅此处明文显示，可在用户管理重置</Typography>
+                </Stack>
+              </Box>
+              <Box>
+                <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
+                  <Typography variant="subtitle2">第 2 步 · 连接 ws://{API_HOST.split(':')[0]}:{wsPort} 发 hello（token 已填好）</Typography>
+                  <Button size="small" variant="outlined"
+                    onClick={() => copyText(JSON.stringify({
+                      action: 'hello', token: obResult?.token || '<第1步返回的data.token>',
+                      name: obResult?.name, types: obResult?.types,
+                    }), 'hello 报文')}>复制报文</Button>
+                </Stack>
+                <Box sx={{ bgcolor: '#1e242c', color: '#a9dc76', borderRadius: 1, p: 1.2, fontFamily: 'Consolas,monospace', fontSize: 12.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                  {JSON.stringify({
+                    action: 'hello', token: obResult?.token || '<第1步返回的data.token>',
+                    name: obResult?.name, types: obResult?.types,
+                  }, null, 2)}
+                </Box>
+              </Box>
+              <Typography variant="caption" color="text.disabled">
+                token 有效期 7 天、服务重启后失效：执行器收到 bye（token 无效）时重新 Auth.Login 再连即可。
+                完整协议见 /docs「执行器 WS 协议」。
+              </Typography>
+            </DialogContent>
+            <DialogActions>
+              <Button variant="contained" onClick={() => setObOpen(false)}>完成</Button>
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
     </Stack>
   );
 }
