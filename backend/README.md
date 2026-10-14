@@ -248,6 +248,9 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 **设备名须全局唯一**：同名新连接接入会替换旧连接（半开连接因此自愈），旧连接执行中的任务会被判失败——
 多台执行器请分别配置不同 name。
 
+> 给执行器开发者的完整对接文档（逐消息字段表、保活与断线重连、调度规则、Python 最小示例、限制速查）：
+> [docs/执行器对接文档.md](docs/执行器对接文档.md)
+
 ### 示例执行器（backend/examples/SampleWorker.java）
 
 纯 JDK 实现，演示完整接入与三级任务链（`demo_list` 抓完列表自动 spawn 3 个 `demo_detail` 1级任务）：
