@@ -29,6 +29,9 @@ body{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif;background:#f5
 .menu{flex:1;overflow-y:auto;padding:0 8px 20px}
 .group{margin-top:12px}
 .group-title{font-size:12px;color:#8b98a5;padding:4px 8px}
+.gt{display:flex;align-items:center;width:100%;text-align:left;padding:6px 8px;border:0;border-radius:6px;background:none;color:#cfd8dc;font-size:12.5px;font-weight:600;cursor:pointer;margin:2px 0}
+.gt:hover{background:#2f363e;color:#fff}
+.gt .gc{margin-left:auto;font-size:11px;color:#8b98a5;font-weight:400}
 .mi{display:block;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:6px;background:none;color:#cfd8dc;font-size:13px;cursor:pointer;margin:2px 0}
 .mi:hover{background:#2f363e}
 .mi.on{background:#1663c7;color:#fff}
@@ -75,7 +78,9 @@ pre.code{background:#f8f9fb;border:1px solid #e3e8ee;border-radius:8px;padding:1
 <main id="main" class="main"><p class="empty">加载中...</p></main>
 </div>
 <script>
-var APIS=[],CUR='',WSP=null;
+var APIS=[],CUR='',WSP=null,FOLD={};
+try{FOLD=JSON.parse(localStorage.getItem('pi_docs_fold')||'{}')||{}}catch(e){FOLD={}}
+function saveFold(){try{localStorage.setItem('pi_docs_fold',JSON.stringify(FOLD))}catch(e){}}
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function allMethods(){var arr=[];APIS.forEach(function(c){c.methods.forEach(function(m){arr.push(m)})});return arr}
 function byService(sv){var f=null;allMethods().forEach(function(m){if(m.service===sv)f=m});return f}
@@ -103,40 +108,50 @@ function init(){
 
 function draw(){
   var kw=document.getElementById('kw').value.trim().toLowerCase(),h='';
+  // 统一收集成分组：WS 协议组默认展开，API 各组默认折叠；FOLD 记录手动展开/折叠状态
+  var groups=[];
   if(WSP){
-    var items=[{id:'_overview',title:'执行器接入总览',extra:'hello / run / status 流程与规则'}];
-    WSP.messages.forEach(function(m){items.push({id:m.action,title:m.title,extra:m.desc})});
-    var hit=items.filter(function(x){
-      if(!kw)return true;
-      return (x.id+' '+x.title+' '+x.extra).toLowerCase().indexOf(kw)>=0;
-    });
-    if(hit.length){
-      h+='<div class="group"><div class="group-title">执行器 WS 协议</div>';
-      hit.forEach(function(x){
-        var sv='ws:'+x.id;
-        h+='<button class="mi'+(sv===CUR?' on':'')+'" data-sv="'+sv+'">'
-          +'<span class="sv">'+(x.id==='_overview'?'WS Overview':x.id)+'</span><span class="tt">'+esc(x.title)+'</span></button>';
-      });
-      h+='</div>';
-    }
+    var ws=[{sv:'ws:_overview',l:'WS Overview',t:'执行器接入总览',x:'hello / run / status 流程与规则'}];
+    WSP.messages.forEach(function(m){ws.push({sv:'ws:'+m.action,l:m.action,t:m.title,x:m.desc})});
+    groups.push({key:'__ws',title:'执行器 WS 协议',items:ws,def:true});
   }
   APIS.forEach(function(c){
-    var ms=c.methods.filter(function(m){
+    groups.push({key:c.class,title:c.class+(c.title&&c.title!==c.class?' · '+c.title:''),
+      items:c.methods.map(function(m){return {sv:m.service,l:m.service,t:m.title,x:m.desc||''}})});
+  });
+  var any=false;
+  groups.forEach(function(g){
+    var hit=g.items.filter(function(x){
       if(!kw)return true;
-      return (m.service+' '+m.title+' '+m.desc).toLowerCase().indexOf(kw)>=0;
+      return (x.sv+' '+x.t+' '+x.x).toLowerCase().indexOf(kw)>=0;
     });
-    if(!ms.length)return;
-    h+='<div class="group"><div class="group-title">'+esc(c.class)+(c.title&&c.title!==c.class?' · '+esc(c.title):'')+'</div>';
-    ms.forEach(function(m){
-      h+='<button class="mi'+(m.service===CUR?' on':'')+'" data-sv="'+m.service+'">'
-        +'<span class="sv">'+esc(m.service)+'</span><span class="tt">'+esc(m.title)+'</span></button>';
-    });
+    if(!hit.length)return;
+    any=true;
+    var open=kw?true:(FOLD[g.key]!==undefined?FOLD[g.key]:!!g.def);
+    h+='<div class="group"><button class="gt" data-g="'+esc(g.key)+'">'
+      +'<span>'+(open?'▾':'▸')+' '+esc(g.title)+'</span><span class="gc">'+hit.length+'</span></button>';
+    if(open){
+      hit.forEach(function(x){
+        h+='<button class="mi'+(x.sv===CUR?' on':'')+'" data-sv="'+x.sv+'">'
+          +'<span class="sv">'+esc(x.l)+'</span><span class="tt">'+esc(x.t)+'</span></button>';
+      });
+    }
     h+='</div>';
   });
   document.getElementById('menu').innerHTML=h||'<p class="empty" style="padding:12px">无匹配接口</p>';
 }
 
+/** 选中菜单项时自动展开它所在的分组（否则高亮项被折叠看不见） */
+function expandGroupOf(sv){
+  if(sv.indexOf('ws:')===0){FOLD.__ws=true;saveFold();return}
+  APIS.forEach(function(c){
+    c.methods.forEach(function(m){if(m.service===sv){FOLD[c.class]=true}});
+  });
+  saveFold();
+}
+
 function select(sv){
+  expandGroupOf(sv);
   CUR=sv;draw();
   if(sv.indexOf('ws:')===0){renderWs(sv.slice(3));return}
   var m=byService(sv);if(!m)return;
@@ -426,6 +441,13 @@ document.getElementById('tk').addEventListener('input',function(){
   localStorage.setItem('pi_docs_token',this.value.trim());
 });
 document.getElementById('menu').addEventListener('click',function(ev){
+  var g=ev.target&&ev.target.closest?ev.target.closest('.gt'):null;
+  if(g){
+    var k=g.getAttribute('data-g');
+    FOLD[k]=!(FOLD[k]!==undefined?FOLD[k]:(WSP&&k==='__ws'));
+    saveFold();draw();
+    return;
+  }
   var b=ev.target&&ev.target.closest?ev.target.closest('.mi'):null;
   if(b){select(b.getAttribute('data-sv'))}
 });
