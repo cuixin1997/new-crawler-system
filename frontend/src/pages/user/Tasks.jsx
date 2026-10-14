@@ -13,6 +13,7 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import ContentCutIcon from '@mui/icons-material/ContentCut';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, getLoginUser } from '../../api.js';
 import { gridLocaleText, centerCols } from '../../gridLocale.js';
@@ -537,12 +538,23 @@ export default function Tasks() {
             <FormControlLabel value="batch" control={<Radio size="small" />} label="批量添加" />
           </RadioGroup>
           {form.batch ? (
-            <TextField label="任务名称列表" size="small" multiline minRows={4} value={form.name}
-              placeholder={'关键词A\n关键词B\n关键词C'}
-              helperText={parseNames(form.name).length > 0
-                ? `将创建 ${parseNames(form.name).length} 个任务（自动去重）`
-                : '每行一个任务名，也可用空格 / 逗号分隔；这些任务共用下方配置'}
-              onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <Box>
+              <TextField label="任务名称列表" size="small" multiline minRows={4} value={form.name}
+                placeholder={'关键词A\n关键词B\n关键词C'}
+                onChange={(e) => setForm({ ...form, name: e.target.value })} />
+              <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mt: 0.5 }}>
+                <Typography variant="caption" color="text.secondary">
+                  {parseNames(form.name).length > 0
+                    ? `将创建 ${parseNames(form.name).length} 个任务（自动去重）`
+                    : '粘贴名称列表（换行 / 空格 / 逗号 / 分号均可分隔），这些任务共用下方配置'}
+                </Typography>
+                <Button size="small" startIcon={<ContentCutIcon />} sx={{ flexShrink: 0 }}
+                  disabled={!form.name.trim()}
+                  onClick={() => setForm({ ...form, name: parseNames(form.name).join('\n') })}>
+                  一键分割
+                </Button>
+              </Stack>
+            </Box>
           ) : (
             <TextField label="任务名称" size="small" value={form.name} slotProps={{ input: { maxLength: 100 } }}
               onChange={(e) => setForm({ ...form, name: e.target.value })} />
