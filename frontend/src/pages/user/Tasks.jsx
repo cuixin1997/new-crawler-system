@@ -250,17 +250,13 @@ export default function Tasks() {
     { field: 'level', headerName: '级别', width: 92, renderCell: (p) => (
       <Tooltip title={levelOf(p.value).hint}><Chip label={levelOf(p.value).label} size="small" variant="outlined" color={levelOf(p.value).color} /></Tooltip>
     ) },
-    { field: 'status', headerName: '状态', width: 150, renderCell: (p) => (
-      <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'center', alignItems: 'center' }}>
-        <StatusChip row={p.row} />
-        {p.row.childCount > 0 && (
-          <Tooltip title={`查看 ${p.row.childCount} 个子任务`}>
-            <Chip label={`${p.row.childCount}子`} size="small" variant="outlined"
-              onClick={() => drillChildren(p.row)} sx={{ cursor: 'pointer' }} />
-          </Tooltip>
-        )}
-      </Stack>
-    ) },
+    { field: 'status', headerName: '状态', width: 110, renderCell: (p) => <StatusChip row={p.row} /> },
+    { field: 'childCount', headerName: '子任务', width: 90, renderCell: (p) => (p.value > 0 ? (
+      <Tooltip title={`查看 ${p.value} 个子任务`}>
+        <Chip label={`${p.value} 子`} size="small" variant="outlined"
+          onClick={() => drillChildren(p.row)} sx={{ cursor: 'pointer' }} />
+      </Tooltip>
+    ) : <Typography variant="body2" component="span">-</Typography>) },
     { field: 'parentId', headerName: '上级', width: 80, renderCell: (p) => (p.value > 0 ? (
       <Tooltip title="定位上级任务">
         <Typography variant="body2" component="span" onClick={() => locateParent(p.row)}
