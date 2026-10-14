@@ -200,7 +200,7 @@ public final class TaskManager {
             }
             case "log" -> {
                 DeviceConn d = devices.get(connId);
-                if (d != null) addDeviceLog(d, asLong(m.get("taskId")), m.get("lines"));
+                if (d != null) appendLog(d.name, asLong(m.get("taskId")), m.get("lines"));
             }
             case "spawn" -> spawn(connId, m);
             default -> ws.close(connId, "未知 action：" + str(m.get("action")));
@@ -213,9 +213,8 @@ public final class TaskManager {
             bye(connId, "token 无效或已过期，请先调用 Auth.Login");
             return;
         }
-        String name = str(m.get("name"));
+        String name = safeName(str(m.get("name")));
         if (name.isEmpty()) name = "device-" + connId;
-        name = cut(name.replaceAll("[\\p{Cntrl}]", ""), NAME_MAX_LEN);
         Set<String> types = new HashSet<>();
         if (m.get("types") instanceof List<?> l) {
             for (Object o : l) {
@@ -276,17 +275,23 @@ public final class TaskManager {
         ws.close(connId, reason);
     }
 
+    /** 设备名归一：剔除控制字符、截断到上限（hello 与拉取注册共用） */
+    private static String safeName(String name) {
+        if (name == null) return "";
+        return cut(name.replaceAll("[\\p{Cntrl}]", ""), NAME_MAX_LEN);
+    }
+
     /**
-     * 结算一次任务执行（三个入口共用：执行器回报 / 超时清扫 / 设备离线清理）。
-     * reporter = 回报的设备连接（超时清扫与离线清理传 null）：非空时校验任务确实派给了该设备（防串报）。
-     * 设备并发额度（DeviceConn.running）只在结算成功时归还一次：迟到的重复回报在 status 检查处被
+     * 结算一次任务执行（四个入口共用：WS 回报 / HTTP 拉取回报 / 超时清扫 / 设备离线清理）。
+     * reporterName = 回报设备名（超时清扫与离线清理传 null）：非空时校验任务确实派给了该设备（防串报）。
+     * WS 设备并发额度（DeviceConn.running）只在结算成功时归还一次：迟到的重复回报在 status 检查处被
      * 直接忽略、不重复扣减（超时清扫/离线清理路径已代为归还），保证每次派单的 +1 恰好对应一次 -1。
      */
-    private static void finishTask(DeviceConn reporter, long taskId, String status, String message) {
+    private static void settleTask(String reporterName, long taskId, String status, String message) {
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
         if (rows.isEmpty()) return;
         Map<String, Object> row = rows.get(0);
-        if (reporter != null && !reporter.name.equals(str(row.get("device_name")))) return; // 非本设备任务，忽略
+        if (reporterName != null && !reporterName.equals(str(row.get("device_name")))) return; // 非本设备任务，忽略
         if (!"running".equals(str(row.get("status")))) return; // 已被超时/离线/重复回报结算过，迟到回报忽略
         long interval = asLong(row.get("interval_seconds"));
         String deviceName = str(row.get("device_name"));
@@ -297,8 +302,8 @@ public final class TaskManager {
                         + " next_run_at = ? WHERE id = ? AND status = 'running'",
                 status, status, cut(message, MSG_MAX_LEN), now, interval > 0 ? now + interval : 0, taskId);
         if (asLong(r.get("affectedRows")) == 0) return;
-        // 归还该次派单占用的并发额度（updateAndGet 钳制下限 0，防极端竞态减成负数）
-        DeviceConn owner = reporter != null ? reporter : findDeviceByName(deviceName);
+        // 归还该次派单占用的 WS 并发额度（拉取设备无连接句柄，findDeviceByName 自然为 null 跳过）
+        DeviceConn owner = findDeviceByName(deviceName);
         if (owner != null) owner.running.updateAndGet(v -> Math.max(0, v - 1));
         if (!deviceName.isEmpty()) {
             Db.execute("UPDATE crawler_device SET task_ok = task_ok + ?, task_fail = task_fail + ? WHERE name = ?",
@@ -308,11 +313,16 @@ public final class TaskManager {
         pruneLogs(taskId);
     }
 
-    /** 执行器批量写日志（只允许给自己名下的任务写，防串写与孤儿行） */
-    private static void addDeviceLog(DeviceConn d, long taskId, Object lines) {
+    /** WS 回报入口（HTTP 拉取回报走 api 层直接调 settleTask） */
+    private static void finishTask(DeviceConn reporter, long taskId, String status, String message) {
+        settleTask(reporter == null ? null : reporter.name, taskId, status, message);
+    }
+
+    /** 执行器批量写日志（WS 与 HTTP 拉取共用；只允许写自己名下的任务，防串写与孤儿行） */
+    private static void appendLog(String deviceName, long taskId, Object lines) {
         if (!(lines instanceof List<?> l) || l.isEmpty()) return;
         Object owner = Db.cell("SELECT device_name FROM crawler_task WHERE id = ?", taskId);
-        if (owner == null || !d.name.equals(str(owner))) return;
+        if (owner == null || !deviceName.equals(str(owner))) return;
         long now = now();
         StringBuilder sql = new StringBuilder("INSERT INTO crawler_task_log (task_id, line, created_at) VALUES ");
         List<Object> ps = new ArrayList<>();
@@ -330,11 +340,18 @@ public final class TaskManager {
         if (n > 0) Db.execute(sql.toString(), ps.toArray());
     }
 
-    /** 执行器申报下级任务：跑完「列表」后把发现的「详情」登记成 1级任务（再下层同理） */
+    /** WS spawn 消息入口：构建回执发回连接 */
     private static void spawn(long connId, Map<String, Object> m) {
-        DeviceConn d = devices.get(connId);
-        if (d == null) return;
-        long parentId = asLong(m.get("parentTaskId"));
+        ws.send(connId, Json.write(spawnChild(asLong(m.get("parentTaskId")), str(m.get("name")),
+                str(m.get("bizCode")), m.get("params"), asLong(m.get("intervalSeconds")))));
+    }
+
+    /**
+     * 派生子任务核心（WS spawn 消息与 HTTP Task.Spawn 共用）：跑完「列表」后把发现的「详情」登记成下级任务
+     * （级别=父+1，封顶 2 级）。paramsVal 兼容 JSON 对象或 JSON 字符串。
+     * 返回回执 {action:"spawned", parentTaskId, taskId（0=被拒）, message}。
+     */
+    public static Map<String, Object> spawnChild(long parentId, String name, String bizCode, Object paramsVal, long intervalSeconds) {
         Map<String, Object> reply = new LinkedHashMap<>();
         reply.put("action", "spawned");
         reply.put("parentTaskId", parentId);
@@ -342,66 +359,62 @@ public final class TaskManager {
         if (parents.isEmpty()) {
             reply.put("taskId", 0L);
             reply.put("message", "父任务不存在");
+            return reply;
+        }
+        Map<String, Object> parent = parents.get(0);
+        int pLevel = asInt(parent.get("level"));
+        if (pLevel >= MAX_LEVEL) {
+            reply.put("taskId", 0L);
+            reply.put("message", "2级任务之下不允许再派生");
+            return reply;
+        }
+        int level = pLevel + 1;
+        String taskName = name == null || name.isEmpty() ? str(parent.get("name")) + "-L" + level : name;
+        String biz = bizCode == null || bizCode.isEmpty() ? "" : cut(bizCode, 64);
+        if (biz.isEmpty()) biz = str(parent.get("biz_code"));
+        // params 兼容两种形态：JSON 对象（执行器方便）或 JSON 字符串，统一归一化成字符串存储
+        String params;
+        if (paramsVal instanceof Map<?, ?> pm) {
+            params = cut(Json.write(pm), SPAWN_PARAMS_MAX);
         } else {
-            Map<String, Object> parent = parents.get(0);
-            int pLevel = asInt(parent.get("level"));
-            if (pLevel >= MAX_LEVEL) {
+            params = cut(paramsVal == null ? "" : str(paramsVal), SPAWN_PARAMS_MAX);
+        }
+        if (!params.isEmpty()) {
+            try {
+                Json.readMap(params);
+            } catch (Exception e) {
                 reply.put("taskId", 0L);
-                reply.put("message", "2级任务之下不允许再派生");
-            } else {
-                int level = pLevel + 1;
-                String name = str(m.get("name"));
-                if (name.isEmpty()) name = str(parent.get("name")) + "-L" + level;
-                String biz = cut(str(m.get("bizCode")), 64);
-                if (biz.isEmpty()) biz = str(parent.get("biz_code"));
-                // params 兼容两种形态：JSON 对象（执行器方便）或 JSON 字符串，统一归一化成字符串存储
-                String params;
-                if (m.get("params") instanceof Map<?, ?> pm) {
-                    params = cut(Json.write(pm), SPAWN_PARAMS_MAX);
-                } else {
-                    params = cut(str(m.get("params")), SPAWN_PARAMS_MAX);
-                }
-                if (!params.isEmpty()) {
-                    try {
-                        Json.readMap(params);
-                    } catch (Exception e) {
-                        reply.put("taskId", 0L);
-                        reply.put("message", "params 不是合法 JSON 对象");
-                        ws.send(connId, Json.write(reply));
-                        return;
-                    }
-                }
-                long interval = Math.max(0, asLong(m.get("intervalSeconds")));
-                if (interval > 0 && interval < MIN_INTERVAL_SEC) interval = MIN_INTERVAL_SEC;
-                // 灌库保护：单父任务子任务数与全库任务总数上限（失控执行器会被拒绝，回执 message 说明）
-                Object childCnt = Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id = ?", parentId);
-                if (asLong(childCnt) >= SPAWN_MAX_PER_PARENT) {
-                    reply.put("taskId", 0L);
-                    reply.put("message", "该父任务下的子任务数已达上限 " + SPAWN_MAX_PER_PARENT);
-                    ws.send(connId, Json.write(reply));
-                    return;
-                }
-                Object totalCnt = Db.cell("SELECT COUNT(*) FROM crawler_task");
-                if (asLong(totalCnt) >= TASK_MAX_TOTAL) {
-                    reply.put("taskId", 0L);
-                    reply.put("message", "系统任务总数已达上限 " + TASK_MAX_TOTAL + "，请清理历史任务");
-                    ws.send(connId, Json.write(reply));
-                    return;
-                }
-                long now = now();
-                Map<String, Object> r = Db.execute(
-                        "INSERT INTO crawler_task (name, biz_code, level, parent_id, params, submitter,"
-                                + " interval_seconds, timeout_seconds, enabled, status, created_at, next_run_at)"
-                                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?)",
-                        cut(name, SPAWN_NAME_MAX), biz, level, parentId, params, str(parent.get("submitter")),
-                        interval, Math.max(MIN_TIMEOUT_SEC, asLong(parent.get("timeout_seconds"))), now, now);
-                long newId = asLong(r.get("insertId"));
-                reply.put("taskId", newId);
-                reply.put("message", "");
-                addLog(parentId, "已派生" + levelName(level) + " #" + newId + "（" + cut(name, 60) + "）");
+                reply.put("message", "params 不是合法 JSON 对象");
+                return reply;
             }
         }
-        ws.send(connId, Json.write(reply));
+        long interval = Math.max(0, intervalSeconds);
+        if (interval > 0 && interval < MIN_INTERVAL_SEC) interval = MIN_INTERVAL_SEC;
+        // 灌库保护：单父任务子任务数与全库任务总数上限（失控执行器会被拒绝，回执 message 说明）
+        Object childCnt = Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id = ?", parentId);
+        if (asLong(childCnt) >= SPAWN_MAX_PER_PARENT) {
+            reply.put("taskId", 0L);
+            reply.put("message", "该父任务下的子任务数已达上限 " + SPAWN_MAX_PER_PARENT);
+            return reply;
+        }
+        Object totalCnt = Db.cell("SELECT COUNT(*) FROM crawler_task");
+        if (asLong(totalCnt) >= TASK_MAX_TOTAL) {
+            reply.put("taskId", 0L);
+            reply.put("message", "系统任务总数已达上限 " + TASK_MAX_TOTAL + "，请清理历史任务");
+            return reply;
+        }
+        long now = now();
+        Map<String, Object> r = Db.execute(
+                "INSERT INTO crawler_task (name, biz_code, level, parent_id, params, submitter,"
+                        + " interval_seconds, timeout_seconds, enabled, status, created_at, next_run_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?)",
+                cut(taskName, SPAWN_NAME_MAX), biz, level, parentId, params, str(parent.get("submitter")),
+                interval, Math.max(MIN_TIMEOUT_SEC, asLong(parent.get("timeout_seconds"))), now, now);
+        long newId = asLong(r.get("insertId"));
+        reply.put("taskId", newId);
+        reply.put("message", "");
+        addLog(parentId, "已派生" + levelName(level) + " #" + newId + "（" + cut(taskName, 60) + "）");
+        return reply;
     }
 
     // ---------------- 调度循环 ----------------
@@ -411,8 +424,20 @@ public final class TaskManager {
             sweepHello();
             dispatch();
             sweepTimeout();
+            sweepPullOnline();
         } catch (Exception e) {
             System.out.println("[任务] 调度轮出错：" + e.getMessage());
+        }
+    }
+
+    /** 拉取模式设备在线清扫：无活跃 WS 连接且超过 60 秒没来拉取/回报的置离线（WS 设备由断连即置离线，不受影响） */
+    private static void sweepPullOnline() {
+        for (Map<String, Object> row : Db.query("SELECT name, last_online_at FROM crawler_device WHERE online = 1")) {
+            String name = str(row.get("name"));
+            if (findDeviceByName(name) != null) continue; // WS 在线设备，在线状态由连接管理
+            if (asLong(row.get("last_online_at")) + 60 < now()) {
+                Db.execute("UPDATE crawler_device SET online = 0 WHERE name = ? AND online = 1", name);
+            }
         }
     }
 
@@ -443,12 +468,8 @@ public final class TaskManager {
             }
             if (best == null) continue; // 没有可用设备，留到下一轮
             long id = asLong(row.get("id"));
-            int runCount = asInt(row.get("run_count")) + 1;
-            Map<String, Object> upd = Db.execute(
-                    "UPDATE crawler_task SET status = 'running', device_name = ?, run_count = ?,"
-                            + " last_run_at = ?, last_status = '', last_message = '' WHERE id = ? AND status <> 'running'",
-                    best.name, runCount, now, id);
-            if (asLong(upd.get("affectedRows")) == 0) continue; // 并发下已被处理，跳过
+            int prevRun = asInt(row.get("run_count"));
+            if (!claimTask(id, best.name, prevRun)) continue; // 并发下已被处理，跳过
             best.running.incrementAndGet();
             Map<String, Object> run = new LinkedHashMap<>();
             run.put("action", "run");
@@ -476,8 +497,17 @@ public final class TaskManager {
                         + " last_message = '下发失败：设备连接中断' WHERE id = ? AND status = 'running'", id);
                 continue;
             }
-            addLog(id, "已下发设备 " + best.name + "（第 " + runCount + " 次执行）");
+            addLog(id, "已下发设备 " + best.name + "（第 " + (prevRun + 1) + " 次执行）");
         }
+    }
+
+    /** 原子认领任务给设备（status<>'running' 守卫，防 WS 推送与 HTTP 拉取双抢）。成功返回 true */
+    private static boolean claimTask(long id, String deviceName, int prevRunCount) {
+        Map<String, Object> upd = Db.execute(
+                "UPDATE crawler_task SET status = 'running', device_name = ?, run_count = ?,"
+                        + " last_run_at = ?, last_status = '', last_message = '' WHERE id = ? AND status <> 'running'",
+                deviceName, prevRunCount + 1, now(), id);
+        return asLong(upd.get("affectedRows")) == 1;
     }
 
     /** 执行超时清扫：running 且超过 timeout_seconds 无回应的判失败（间隔任务自动重排） */
@@ -533,13 +563,18 @@ public final class TaskManager {
         return out;
     }
 
-    /** 启用/停用设备（停用立即断开其连接） */
+    /** 启用/停用设备（停用立即断开其连接；拉取设备无连接，直接置离线以便删除） */
     public static void deviceSetEnabled(long id, boolean enabled) {
         Db.execute("UPDATE crawler_device SET enabled = ? WHERE id = ?", enabled ? 1 : 0, id);
         if (!enabled) {
+            boolean hasConn = false;
             for (DeviceConn d : devices.values()) {
-                if (d.deviceId == id) ws.close(d.connId, "设备已被停用");
+                if (d.deviceId == id) {
+                    hasConn = true;
+                    ws.close(d.connId, "设备已被停用");
+                }
             }
+            if (!hasConn) Db.execute("UPDATE crawler_device SET online = 0 WHERE id = ?", id);
         }
     }
 
@@ -577,6 +612,131 @@ public final class TaskManager {
         m.put("minIntervalSec", MIN_INTERVAL_SEC);
         m.put("minTimeoutSec", MIN_TIMEOUT_SEC);
         return m;
+    }
+
+    // ---------------- 拉取模式（HTTP 轮询执行器，与 WS 推送共用调度语义） ----------------
+
+    /** 拉取设备登记/心跳：首拉自动建档（同 hello 规则），停用设备拒绝；每次拉取/回报刷新在线状态 */
+    private static void pullTouch(String deviceName, String username) {
+        if (deviceName.isEmpty()) throw new ApiException("设备名不能为空");
+        for (Map<String, Object> row : Db.query("SELECT id, enabled FROM crawler_device WHERE name = ?", deviceName)) {
+            if (asInt(row.get("enabled")) == 0) throw new ApiException("设备已被停用，请联系管理员在设备管理中启用");
+        }
+        long t = now();
+        Db.execute("INSERT INTO crawler_device (name, username, types, ip, online, enabled, registered_at, last_online_at)"
+                + " VALUES (?, ?, '', '', 1, 1, ?, ?) ON DUPLICATE KEY UPDATE username = VALUES(username),"
+                + " online = 1, last_online_at = VALUES(last_online_at)", deviceName, username, t, t);
+    }
+
+    /** 拉取模式的设备名：显式参数优先，缺省用登录账号名（一机一号） */
+    private static String pullDevice(String deviceParam, String username) {
+        String device = safeName(deviceParam);
+        return device.isEmpty() ? safeName(username) : device;
+    }
+
+    /**
+     * HTTP 拉取：按编号认领任务。到期（pending 一次性 / 间隔到点）则原子认领并返回完整任务；
+     * 未到期/被抢先返回 claimed=false 供礼貌轮询。首次拉取自动注册设备档，停用设备拒绝。
+     */
+    public static Map<String, Object> pullTask(String username, long taskId, String deviceParam) {
+        String device = pullDevice(deviceParam, username);
+        pullTouch(device, username);
+        List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
+        if (rows.isEmpty()) throw new ApiException("任务不存在：" + taskId);
+        Map<String, Object> row = rows.get(0);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("taskId", taskId);
+        if (asInt(row.get("enabled")) == 0) {
+            out.put("claimed", false);
+            out.put("reason", "任务已停用");
+            out.put("status", str(row.get("status")));
+            return out;
+        }
+        long t = now();
+        boolean due = !"running".equals(str(row.get("status"))) && asLong(row.get("next_run_at")) <= t
+                && (asLong(row.get("interval_seconds")) > 0 || "pending".equals(str(row.get("status"))));
+        if (!due) {
+            out.put("claimed", false);
+            out.put("status", str(row.get("status")));
+            out.put("nextRunAt", asLong(row.get("next_run_at")));
+            out.put("intervalSeconds", asLong(row.get("interval_seconds")));
+            return out;
+        }
+        if (!claimTask(taskId, device, asInt(row.get("run_count")))) {
+            out.put("claimed", false);
+            out.put("reason", "已被其他设备认领");
+            out.put("status", "running");
+            return out;
+        }
+        addLog(taskId, "拉取执行：设备 " + device + "（第 " + (asInt(row.get("run_count")) + 1) + " 次）");
+        Map<String, Object> params = new LinkedHashMap<>();
+        String raw = str(row.get("params"));
+        if (!raw.isEmpty()) {
+            try {
+                Object v = Json.read(raw);
+                if (v instanceof Map<?, ?> mm) params = (Map<String, Object>) mm;
+            } catch (Exception ignored) {
+            }
+        }
+        Map<String, Object> task = new LinkedHashMap<>();
+        task.put("taskId", taskId);
+        task.put("name", str(row.get("name")));
+        task.put("bizCode", str(row.get("biz_code")));
+        task.put("level", asInt(row.get("level")));
+        task.put("parentTaskId", asLong(row.get("parent_id")));
+        task.put("timeoutSeconds", asInt(row.get("timeout_seconds")));
+        task.put("params", params);
+        out.put("claimed", true);
+        out.put("task", task);
+        return out;
+    }
+
+    /** HTTP 拉取：列出父任务下可执行的子任务（enabled、非 running、pending 一次性或间隔任务），客户端逐个 Pull */
+    public static List<Map<String, Object>> childTasks(long parentTaskId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : Db.query(
+                "SELECT id, name, biz_code, level, params, status, next_run_at, timeout_seconds, interval_seconds"
+                        + " FROM crawler_task WHERE parent_id = ? AND enabled = 1 AND status <> 'running'"
+                        + " AND (interval_seconds > 0 OR status = 'pending') ORDER BY id", parentTaskId)) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("taskId", asLong(r.get("id")));
+            m.put("name", str(r.get("name")));
+            m.put("bizCode", str(r.get("biz_code")));
+            m.put("level", asInt(r.get("level")));
+            m.put("status", str(r.get("status")));
+            m.put("nextRunAt", asLong(r.get("next_run_at")));
+            m.put("timeoutSeconds", asInt(r.get("timeout_seconds")));
+            m.put("intervalSeconds", asLong(r.get("interval_seconds")));
+            Map<String, Object> params = new LinkedHashMap<>();
+            String raw = str(r.get("params"));
+            if (!raw.isEmpty()) {
+                try {
+                    Object v = Json.read(raw);
+                    if (v instanceof Map<?, ?> mm) params = (Map<String, Object>) mm;
+                } catch (Exception ignored) {
+                }
+            }
+            m.put("params", params);
+            out.add(m);
+        }
+        return out;
+    }
+
+    /** HTTP 回报结算（与 WS status 同规则：校验设备名防串报、条件更新、间隔任务重排、迟到回报忽略） */
+    public static void reportTask(String deviceParam, String username, long taskId, String status, String message) {
+        settleTask(pullDevice(deviceParam, username), taskId, status, message);
+    }
+
+    /** HTTP 追加运行日志（linesJson 为 JSON 数组串；与 WS log 同规则：单条≤2000 字、单次≤100 条、只认自己名下任务） */
+    public static void appendLogLines(String deviceParam, String username, long taskId, String linesJson) {
+        Object lines;
+        try {
+            lines = Json.read(linesJson);
+        } catch (Exception e) {
+            throw new ApiException("lines 不是合法 JSON 数组");
+        }
+        if (!(lines instanceof List<?> l) || l.isEmpty()) throw new ApiException("lines 须为非空 JSON 数组");
+        appendLog(pullDevice(deviceParam, username), taskId, lines);
     }
 
     /** 业务目录（含在用任务数） */

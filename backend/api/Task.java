@@ -8,7 +8,6 @@ import framework.Desc;
 import framework.ReturnNote;
 import framework.TaskManager;
 import framework.Title;
-
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -56,6 +55,32 @@ public class Task extends Api {
                 new ApiParam("timeoutSeconds").type("int").desc("单次执行超时秒数 10~86400（不传不改）")
         ));
         rules.put("delete", List.of(new ApiParam("id").type("int").require(true).desc("任务 id（有下级任务时拒绝）")));
+        rules.put("pull", List.of(
+                new ApiParam("taskId").type("int").require(true).desc("要拉取的任务编号（跟任务或子任务）"),
+                new ApiParam("device").max(64).desc("设备名（缺省=登录账号名；首次拉取自动注册设备档，停用设备拒绝）")
+        ));
+        rules.put("children", List.of(
+                new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id")
+        ));
+        rules.put("spawn", List.of(
+                new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id（当前执行的 run 的 taskId）"),
+                new ApiParam("name").max(128).desc("子任务名，缺省为 父任务名-L<级别>"),
+                new ApiParam("bizCode").max(64).desc("业务编码，缺省继承父任务"),
+                new ApiParam("params").max(4000).desc("任务参数 JSON 对象串，如 {\"url\":\"https://...\"}"),
+                new ApiParam("intervalSeconds").type("int").def("0").desc("0=一次性；≥10 周期重复（跟任务常用）")
+        ));
+        rules.put("report", List.of(
+                new ApiParam("taskId").type("int").require(true).desc("任务 id"),
+                new ApiParam("status").require(true).desc("success / fail"),
+                new ApiParam("message").max(1000).desc("结果说明（失败写明原因）"),
+                new ApiParam("device").max(64).desc("设备名（须与 Pull 时一致，防串报）")
+        ));
+        // 注意：规则表按方法名全小写查找（ApiServer 用 toLowerCase 取 key），驼峰方法名的 key 必须全小写
+        rules.put("addlog", List.of(
+                new ApiParam("taskId").type("int").require(true).desc("任务 id"),
+                new ApiParam("lines").require(true).max(8000).desc("日志行 JSON 数组串，如 [\"行1\",\"行2\"]；单条≤2000 字、单次≤100 条"),
+                new ApiParam("device").max(64).desc("设备名（缺省=登录账号名）")
+        ));
         return rules;
     }
 
@@ -125,6 +150,53 @@ public class Task extends Api {
     @ReturnNote("ok 已删除")
     public Object delete() {
         TaskManager.taskDelete(getLong("id"), getUsername(), isAdmin());
+        return ok();
+    }
+
+    // ---------------- 拉取模式（执行器主动按编号拉任务，不维持 WS 长连接） ----------------
+
+    @Title("拉取任务")
+    @Desc("拉模式：按编号认领到期任务（原子认领，WS 推送与拉取互不双抢）。到期返回 claimed=true 与完整任务；"
+            + "未到期/被抢先/停用返回 claimed=false 与当前状态，供客户端礼貌轮询。首次拉取自动注册设备档")
+    @ReturnNote("claimed 是否认领成功; task 认领到的任务(taskId/name/bizCode/level/parentTaskId/timeoutSeconds/params); "
+            + "未认领时返回 status/nextRunAt/intervalSeconds/reason")
+    public Object pull() {
+        return TaskManager.pullTask(getUsername(), getLong("taskId"), getString("device"));
+    }
+
+    @Title("子任务列表")
+    @Desc("拉模式：列出父任务下可执行的子任务（enabled、非 running、pending 一次性或间隔任务），客户端逐个 Pull")
+    @ReturnNote("数组：taskId/name/bizCode/level/status/nextRunAt/timeoutSeconds/intervalSeconds/params")
+    public Object children() {
+        return TaskManager.childTasks(getLong("parentTaskId"));
+    }
+
+    @Title("派生子任务")
+    @Desc("拉模式：执行器跑完上级任务后申报下级任务（与 WS spawn 同规则：级别=父+1 封顶 2 级、继承父超时与提交人、单父 500 / 全库 10000 上限）")
+    @ReturnNote("action=spawned; parentTaskId; taskId 新任务 id（0=被拒）; message 被拒原因（成功为空串）")
+    public Object spawn() {
+        return TaskManager.spawnChild(getLong("parentTaskId"), getString("name"), getString("bizCode"),
+                getString("params"), getLong("intervalSeconds"));
+    }
+
+    @Title("回报执行结果")
+    @Desc("拉模式：任务执行结束回报（success/fail）。与 WS status 同规则：校验任务派给哪个设备（防串报）、"
+            + "间隔任务自动重排下一轮、已被超时结算的迟到回报忽略")
+    @ReturnNote("ok 已记录")
+    public Object report() {
+        String st = getString("status");
+        if (!"success".equals(st) && !"fail".equals(st)) {
+            throw new ApiException("status 只接受 success / fail");
+        }
+        TaskManager.reportTask(getString("device"), getUsername(), getLong("taskId"), st, getString("message"));
+        return ok();
+    }
+
+    @Title("追加运行日志")
+    @Desc("拉模式：批量追加任务运行日志（与 WS log 同规则：单条≤2000 字、单次≤100 条、只认自己拉取的任务）")
+    @ReturnNote("ok 已写入")
+    public Object addLog() {
+        TaskManager.appendLogLines(getString("device"), getUsername(), getLong("taskId"), getString("lines"));
         return ok();
     }
 

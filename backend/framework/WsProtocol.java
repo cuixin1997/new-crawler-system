@@ -51,7 +51,9 @@ public final class WsProtocol {
                 "收到 welcome 即注册成功；收到 bye 是被拒绝，按 reason 修正后重连",
                 "等服务端派 run：执行爬虫逻辑，过程中随时发 log 流式上报，结束必发 status（success/fail）",
                 "需要下级任务时发 spawn，收到 spawned 回执（taskId=0 表示被拒，看 message）",
-                "（可选）管理页「接入新设备」可生成配置二维码，安卓执行器扫码即得 api/ws/账号配置，token 过期后凭密码自行重新登录"));
+                "（可选）管理页「接入新设备」可生成配置二维码，安卓执行器扫码即得 api/ws/账号配置，token 过期后凭密码自行重新登录",
+                "（可选）拉模式：不维持长连接的执行器按任务编号轮询 HTTP 接口——Task.Pull 拉单 → Task.Spawn/AddLog/Report，"
+                        + "与推送模式共用同一套调度与防双抢；子任务用 Task.Children 列出后逐个拉取"));
         d.put("lanIp", lanIp());
         d.put("keepAlive", keepAlive);
         d.put("engine", engine);
