@@ -75,7 +75,7 @@ pre.code{background:#f8f9fb;border:1px solid #e3e8ee;border-radius:8px;padding:1
 <main id="main" class="main"><p class="empty">加载中...</p></main>
 </div>
 <script>
-var APIS=[],CUR='';
+var APIS=[],CUR='',WSP=null;
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function allMethods(){var arr=[];APIS.forEach(function(c){c.methods.forEach(function(m){arr.push(m)})});return arr}
 function byService(sv){var f=null;allMethods().forEach(function(m){if(m.service===sv)f=m});return f}
@@ -83,12 +83,19 @@ function byService(sv){var f=null;allMethods().forEach(function(m){if(m.service=
 function init(){
   var saved=localStorage.getItem('pi_docs_token');
   if(saved)document.getElementById('tk').value=saved;
-  fetch('/apis').then(function(r){return r.json()}).then(function(j){
-    APIS=j.data||[];
+  Promise.all([
+    fetch('/apis').then(function(r){return r.json()}),
+    fetch('/wsproto').then(function(r){return r.json()}).catch(function(){return null})
+  ]).then(function(rs){
+    APIS=rs[0].data||[];
+    WSP=rs[1]&&rs[1].data?rs[1].data:null;
     draw();
-    var ms=allMethods();
-    if(ms.length){select(ms[0].service)}
-    else{document.getElementById('main').innerHTML='<p class="empty">api 目录下还没有接口类</p>'}
+    if(WSP){select('ws:_overview')}
+    else{
+      var ms=allMethods();
+      if(ms.length){select(ms[0].service)}
+      else{document.getElementById('main').innerHTML='<p class="empty">api 目录下还没有接口类</p>'}
+    }
   }).catch(function(){
     document.getElementById('main').innerHTML='<p class="empty">接口清单加载失败，请确认服务正常</p>';
   });
@@ -96,6 +103,23 @@ function init(){
 
 function draw(){
   var kw=document.getElementById('kw').value.trim().toLowerCase(),h='';
+  if(WSP){
+    var items=[{id:'_overview',title:'执行器接入总览',extra:'hello / run / status 流程与规则'}];
+    WSP.messages.forEach(function(m){items.push({id:m.action,title:m.title,extra:m.desc})});
+    var hit=items.filter(function(x){
+      if(!kw)return true;
+      return (x.id+' '+x.title+' '+x.extra).toLowerCase().indexOf(kw)>=0;
+    });
+    if(hit.length){
+      h+='<div class="group"><div class="group-title">执行器 WS 协议</div>';
+      hit.forEach(function(x){
+        var sv='ws:'+x.id;
+        h+='<button class="mi'+(sv===CUR?' on':'')+'" data-sv="'+sv+'">'
+          +'<span class="sv">'+(x.id==='_overview'?'WS Overview':x.id)+'</span><span class="tt">'+esc(x.title)+'</span></button>';
+      });
+      h+='</div>';
+    }
+  }
   APIS.forEach(function(c){
     var ms=c.methods.filter(function(m){
       if(!kw)return true;
@@ -114,6 +138,7 @@ function draw(){
 
 function select(sv){
   CUR=sv;draw();
+  if(sv.indexOf('ws:')===0){renderWs(sv.slice(3));return}
   var m=byService(sv);if(!m)return;
   var h='';
   h+='<h2 class="sv">'+esc(m.service)+badge(m)+'</h2>';
@@ -174,6 +199,74 @@ function select(sv){
 
   document.getElementById('main').innerHTML=h;
   renderCode();
+}
+
+// ---------------- 执行器 WS 协议（数据来自 /wsproto，数值实时取自服务端常量） ----------------
+
+function dirBadge(dir){
+  return dir==='up'
+    ?'<span style="color:#e67e22;font-size:12px;font-weight:700">&#8593; 设备&#8594;服务端</span>'
+    :'<span style="color:#27ae60;font-size:12px;font-weight:700">&#8595; 服务端&#8594;设备</span>';
+}
+function copyWs(btn){copyText(document.getElementById('wsExample').textContent,btn,'复制')}
+
+function renderWs(id){
+  if(!WSP){document.getElementById('main').innerHTML='<p class="empty">WS 协议数据加载失败</p>';return}
+  if(id==='_overview'){document.getElementById('main').innerHTML=wsOverview();return}
+  var m=null;
+  WSP.messages.forEach(function(x){if(x.action===id)m=x});
+  if(!m){document.getElementById('main').innerHTML='<p class="empty">未知 WS 消息</p>';return}
+  var h='<h2 class="sv">'+esc(m.action)+' '+dirBadge(m.dir)+'</h2>';
+  h+='<p class="sub">'+esc(m.title)+(m.desc?' — '+esc(m.desc):'')+'</p>';
+  h+='<div class="card"><h3>报文示例 <button class="copy" onclick="copyWs(this)">复制</button></h3>'
+    +'<pre class="code" id="wsExample">'+esc(m.example)+'</pre></div>';
+  h+='<div class="card"><h3>字段说明</h3><table><tr><th style="width:150px">字段</th><th style="width:80px">类型</th><th style="width:64px">必填</th><th>说明</th></tr>';
+  m.fields.forEach(function(f){
+    h+='<tr><td><code>'+esc(f.name)+'</code></td><td>'+esc(f.type)+'</td><td>'
+      +(f.require?'<span class="req">必填</span>':'<span class="opt">可选</span>')+'</td><td>'+esc(f.desc)+'</td></tr>';
+  });
+  h+='</table></div>';
+  if(m.notes&&m.notes.length){
+    h+='<div class="card"><h3>规则与注意</h3><ul style="padding-left:20px;font-size:13px;line-height:1.9">';
+    m.notes.forEach(function(n2){h+='<li>'+esc(n2)+'</li>'});
+    h+='</ul></div>';
+  }
+  document.getElementById('main').innerHTML=h;
+}
+
+function ulOpen(){return '<ul style="padding-left:20px;font-size:13px;line-height:1.9">'}
+function wsOverview(){
+  var e=WSP.engine,k=WSP.keepAlive;
+  var h='<h2 class="sv">执行器 WS 协议</h2>';
+  h+='<p class="sub">执行器（任意语言实现的爬虫程序）通过 WebSocket 长连接接入：连接 <code>ws://'
+    +esc(location.hostname)+':'+esc(e.wsPort)+'</code>，全部消息为 UTF-8 JSON 文本帧（二进制帧拒绝）。'
+    +'左侧菜单查看每条报文；参考实现 backend/examples/SampleWorker.java。</p>';
+  h+='<div class="card"><h3>接入流程</h3><ol style="padding-left:20px;font-size:13px;line-height:2">';
+  WSP.flow.forEach(function(s){h+='<li>'+esc(s)+'</li>'});
+  h+='</ol></div>';
+  h+='<div class="card"><h3>消息总览</h3><table><tr><th style="width:150px">方向</th><th style="width:110px">action</th><th>说明</th></tr>';
+  WSP.messages.forEach(function(m){
+    h+='<tr><td>'+dirBadge(m.dir)+'</td><td><a class="wslink" data-sv="ws:'+esc(m.action)
+      +'" style="color:#1663c7;cursor:pointer"><code>'+esc(m.action)+'</code></a></td><td>'+esc(m.title+' — '+m.desc)+'</td></tr>';
+  });
+  h+='</table></div>';
+  h+='<div class="card"><h3>保活与断线</h3>'+ulOpen()
+    +'<li>无需应用层心跳：服务端每 '+esc(k.sweepSec)+' 秒巡检，空闲超 '+esc(k.pingAfterIdleSec)
+    +' 秒发协议级 Ping，超 '+esc(k.dropAfterSilentSec)+' 秒无任何入站帧判定死链断开</li>'
+    +'<li>主流 WS 库自动回 Pong；自研客户端必须实现 Ping&#8594;Pong（RFC 6455），否则会被当死链踢掉</li>'
+    +'<li>断线后间隔 1~3 秒重连并重新 hello：token 仍有效则直接成功；收到 bye（token 过期/被登出/服务端重启过——会话只存内存）则重新 Auth.Login</li>'
+    +'<li>断线期间名下执行中的任务立即判失败；管理页停用设备会立即踢掉现有连接且禁止重连</li>'
+    +'</ul></div>';
+  h+='<div class="card"><h3>调度规则</h3>'+ulOpen()
+    +'<li>服务端每 '+esc(e.tickSeconds)+' 秒一轮，每轮最多派 '+esc(e.dispatchBatch)+' 个到期任务</li>'
+    +'<li>派单条件：任务已启用且到期；设备在线未停用且 types 包含该业务（types 空 = 通吃）；设备执行中任务数 &lt; '+esc(e.maxPerDevice)+'</li>'
+    +'<li>多台可用时派给执行中任务最少的设备；没有可用设备则任务排队等下一轮</li>'
+    +'<li>任务超时（timeoutSeconds）服务端自动判 fail；执行器中途断线，名下 running 任务立即判 fail</li>'
+    +'</ul></div>';
+  h+='<div class="card"><h3>限制速查（数值实时取自服务端实现常量）</h3><table><tr><th style="width:220px">项</th><th>值</th></tr>';
+  WSP.limits.forEach(function(x){h+='<tr><td>'+esc(x.k)+'</td><td>'+esc(x.v)+'</td></tr>'});
+  h+='</table></div>';
+  return h;
 }
 
 function sampleUrl(m){
@@ -334,6 +427,10 @@ document.getElementById('tk').addEventListener('input',function(){
 });
 document.getElementById('menu').addEventListener('click',function(ev){
   var b=ev.target&&ev.target.closest?ev.target.closest('.mi'):null;
+  if(b){select(b.getAttribute('data-sv'))}
+});
+document.getElementById('main').addEventListener('click',function(ev){
+  var b=ev.target&&ev.target.closest?ev.target.closest('.wslink'):null;
   if(b){select(b.getAttribute('data-sv'))}
 });
 init();

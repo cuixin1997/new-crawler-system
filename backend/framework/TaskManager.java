@@ -46,6 +46,20 @@ public final class TaskManager {
     /** spawn 保护上限：单个父任务的子任务数 / 全库任务总数（防失控执行器无限灌库） */
     private static final int SPAWN_MAX_PER_PARENT = 500;
     private static final int TASK_MAX_TOTAL = 10_000;
+    /** WS 协议字段上限（实现与 /wsproto 文档共用同一常量，改一处两边同步） */
+    private static final int NAME_MAX_LEN = 64;
+    private static final int TYPE_MAX_LEN = 64;
+    private static final int TYPES_MAX = 50;
+    private static final int DISPATCH_BATCH = 20;
+    private static final int LOG_LINE_MAX = 2000;
+    private static final int LOG_BATCH_MAX = 100;
+    private static final int MSG_MAX_LEN = 1000;
+    private static final int SPAWN_NAME_MAX = 128;
+    private static final int SPAWN_PARAMS_MAX = 4000;
+    private static final long MIN_INTERVAL_SEC = 10;
+    private static final long MIN_TIMEOUT_SEC = 10;
+
+    private static volatile int activeWsPort;
 
     private static WsServer ws;
     private static ScheduledExecutorService ticker;
@@ -73,6 +87,7 @@ public final class TaskManager {
 
     /** App 启动时调用（须在 AuthManager.load 之后）：建表 → 置离线 → 起 WS → 起调度 */
     public static synchronized void start(int wsPort) {
+        activeWsPort = wsPort;
         ensureTables();
         Db.execute("UPDATE crawler_device SET online = 0"); // 重启后连接不复存在，等执行器重连
         // 上一进程派出的执行中任务已无处回报：统一判失败（间隔任务按间隔重排），不能等超时清扫报"执行超时"误导排查
@@ -200,13 +215,13 @@ public final class TaskManager {
         }
         String name = str(m.get("name"));
         if (name.isEmpty()) name = "device-" + connId;
-        name = cut(name.replaceAll("[\\p{Cntrl}]", ""), 64);
+        name = cut(name.replaceAll("[\\p{Cntrl}]", ""), NAME_MAX_LEN);
         Set<String> types = new HashSet<>();
         if (m.get("types") instanceof List<?> l) {
             for (Object o : l) {
-                String t = cut(str(o), 64);
+                String t = cut(str(o), TYPE_MAX_LEN);
                 if (!t.isEmpty()) types.add(t);
-                if (types.size() >= 50) break;
+                if (types.size() >= TYPES_MAX) break;
             }
         }
         // 已停用的设备直接拒绝（不置在线）
@@ -280,7 +295,7 @@ public final class TaskManager {
         Map<String, Object> r = Db.execute(
                 "UPDATE crawler_task SET status = ?, last_status = ?, last_message = ?, last_finish_at = ?,"
                         + " next_run_at = ? WHERE id = ? AND status = 'running'",
-                status, status, cut(message, 1000), now, interval > 0 ? now + interval : 0, taskId);
+                status, status, cut(message, MSG_MAX_LEN), now, interval > 0 ? now + interval : 0, taskId);
         if (asLong(r.get("affectedRows")) == 0) return;
         // 归还该次派单占用的并发额度（updateAndGet 钳制下限 0，防极端竞态减成负数）
         DeviceConn owner = reporter != null ? reporter : findDeviceByName(deviceName);
@@ -303,14 +318,14 @@ public final class TaskManager {
         List<Object> ps = new ArrayList<>();
         int n = 0;
         for (Object o : l) {
-            String line = cut(str(o), 2000);
+            String line = cut(str(o), LOG_LINE_MAX);
             if (line.isEmpty()) continue;
             if (n > 0) sql.append(',');
             sql.append("(?, ?, ?)");
             ps.add(taskId);
             ps.add(line);
             ps.add(now);
-            if (++n >= 100) break;
+            if (++n >= LOG_BATCH_MAX) break;
         }
         if (n > 0) Db.execute(sql.toString(), ps.toArray());
     }
@@ -342,9 +357,9 @@ public final class TaskManager {
                 // params 兼容两种形态：JSON 对象（执行器方便）或 JSON 字符串，统一归一化成字符串存储
                 String params;
                 if (m.get("params") instanceof Map<?, ?> pm) {
-                    params = cut(Json.write(pm), 4000);
+                    params = cut(Json.write(pm), SPAWN_PARAMS_MAX);
                 } else {
-                    params = cut(str(m.get("params")), 4000);
+                    params = cut(str(m.get("params")), SPAWN_PARAMS_MAX);
                 }
                 if (!params.isEmpty()) {
                     try {
@@ -357,7 +372,7 @@ public final class TaskManager {
                     }
                 }
                 long interval = Math.max(0, asLong(m.get("intervalSeconds")));
-                if (interval > 0 && interval < 10) interval = 10;
+                if (interval > 0 && interval < MIN_INTERVAL_SEC) interval = MIN_INTERVAL_SEC;
                 // 灌库保护：单父任务子任务数与全库任务总数上限（失控执行器会被拒绝，回执 message 说明）
                 Object childCnt = Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id = ?", parentId);
                 if (asLong(childCnt) >= SPAWN_MAX_PER_PARENT) {
@@ -378,8 +393,8 @@ public final class TaskManager {
                         "INSERT INTO crawler_task (name, biz_code, level, parent_id, params, submitter,"
                                 + " interval_seconds, timeout_seconds, enabled, status, created_at, next_run_at)"
                                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?)",
-                        cut(name, 128), biz, level, parentId, params, str(parent.get("submitter")),
-                        interval, Math.max(10, asLong(parent.get("timeout_seconds"))), now, now);
+                        cut(name, SPAWN_NAME_MAX), biz, level, parentId, params, str(parent.get("submitter")),
+                        interval, Math.max(MIN_TIMEOUT_SEC, asLong(parent.get("timeout_seconds"))), now, now);
                 long newId = asLong(r.get("insertId"));
                 reply.put("taskId", newId);
                 reply.put("message", "");
@@ -417,7 +432,7 @@ public final class TaskManager {
         // 一次性任务只有 pending 会被执行；间隔任务无论上次成败到点就再跑
         List<Map<String, Object>> due = Db.query(
                 "SELECT * FROM crawler_task WHERE enabled = 1 AND status <> 'running' AND next_run_at <= ?"
-                        + " AND (interval_seconds > 0 OR status = 'pending') ORDER BY next_run_at, id LIMIT 20", now);
+                        + " AND (interval_seconds > 0 OR status = 'pending') ORDER BY next_run_at, id LIMIT " + DISPATCH_BATCH, now);
         for (Map<String, Object> row : due) {
             String biz = str(row.get("biz_code"));
             DeviceConn best = null;
@@ -536,6 +551,32 @@ public final class TaskManager {
             return;
         }
         throw new ApiException("设备不存在：" + id);
+    }
+
+    /** WS 协议文档数据（/wsproto）：调度与限制数值取自本类实现常量，保证文档与行为不漂移 */
+    public static Map<String, Object> engineFacts() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("wsPort", activeWsPort);
+        m.put("tickSeconds", TICK_SECONDS);
+        m.put("dispatchBatch", DISPATCH_BATCH);
+        m.put("maxPerDevice", MAX_PER_DEVICE);
+        m.put("helloTimeoutSec", HELLO_TIMEOUT_MS / 1000);
+        m.put("maxLevel", MAX_LEVEL);
+        m.put("defaultTimeoutSec", DEFAULT_TIMEOUT);
+        m.put("nameMaxLen", NAME_MAX_LEN);
+        m.put("typeMaxLen", TYPE_MAX_LEN);
+        m.put("typesMax", TYPES_MAX);
+        m.put("logKeepPerTask", LOG_KEEP);
+        m.put("logBatchMax", LOG_BATCH_MAX);
+        m.put("logLineMaxLen", LOG_LINE_MAX);
+        m.put("statusMsgMaxLen", MSG_MAX_LEN);
+        m.put("spawnNameMaxLen", SPAWN_NAME_MAX);
+        m.put("spawnParamsMaxLen", SPAWN_PARAMS_MAX);
+        m.put("spawnMaxPerParent", SPAWN_MAX_PER_PARENT);
+        m.put("taskMaxTotal", TASK_MAX_TOTAL);
+        m.put("minIntervalSec", MIN_INTERVAL_SEC);
+        m.put("minTimeoutSec", MIN_TIMEOUT_SEC);
+        return m;
     }
 
     /** 业务目录（含在用任务数） */

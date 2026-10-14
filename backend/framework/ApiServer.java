@@ -27,7 +27,7 @@ import java.util.concurrent.Executors;
  * <ul>
  *   <li>路由：http://host:port/?s=类名.方法名 ，也支持 /api/类名/方法名，不传默认 Site.Index</li>
  *   <li>参数：接口类 getRules() 声明规则，框架自动做类型转换与校验</li>
- *   <li>文档：/docs 自动生成全部接口文档（含在线调试）；/apis 输出接口清单 JSON</li>
+ *   <li>文档：/docs 自动生成全部接口文档（含在线调试）与执行器 WS 协议；/apis 输出接口清单 JSON，/wsproto 输出 WS 协议数据</li>
  *   <li>返回：统一 {"ret":200, "data":..., "msg":""}</li>
  * </ul>
  */
@@ -119,6 +119,11 @@ public class ApiServer {
             }
             if ("/apis".equals(path)) {
                 send(ex, 200, "application/json; charset=utf-8", Json.write(manifest()));
+                return;
+            }
+            // 执行器 WS 协议文档数据（/docs 页「执行器 WS 协议」分组渲染）
+            if ("/wsproto".equals(path)) {
+                send(ex, 200, "application/json; charset=utf-8", ApiResult.ok(WsProtocol.doc()).toJson());
                 return;
             }
 

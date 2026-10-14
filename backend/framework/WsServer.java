@@ -12,6 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -63,6 +64,8 @@ public final class WsServer {
     private static final long IDLE_PING_MS = 30_000;
     /** 空闲超过该时长判定死链，强制断开 */
     private static final long IDLE_DROP_MS = 75_000;
+    /** 保活巡检周期（秒） */
+    private static final int IDLE_SWEEP_SEC = 15;
 
     private final ConcurrentHashMap<Long, Conn> conns = new ConcurrentHashMap<>();
     private final AtomicLong seq = new AtomicLong();
@@ -85,7 +88,7 @@ public final class WsServer {
             t.setDaemon(true);
             return t;
         });
-        keepalive.scheduleWithFixedDelay(this::sweepIdle, 15, 15, TimeUnit.SECONDS);
+        keepalive.scheduleWithFixedDelay(this::sweepIdle, IDLE_SWEEP_SEC, IDLE_SWEEP_SEC, TimeUnit.SECONDS);
         System.out.println("[WS] WebSocket 服务已启动：ws://0.0.0.0:" + port + "（爬虫执行器接入端口）");
     }
 
@@ -102,6 +105,16 @@ public final class WsServer {
     }
 
     // ---------------- 对外操作 ----------------
+
+    /** WS 协议文档数据（/wsproto）：保活数值取自本类实现常量 */
+    public static Map<String, Object> keepAliveFacts() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("sweepSec", IDLE_SWEEP_SEC);
+        m.put("pingAfterIdleSec", IDLE_PING_MS / 1000);
+        m.put("dropAfterSilentSec", IDLE_DROP_MS / 1000);
+        m.put("maxMessageKB", MAX_MESSAGE / 1024);
+        return m;
+    }
 
     /** 发送文本帧；连接不存在或已断返回 false */
     public boolean send(long connId, String text) {
