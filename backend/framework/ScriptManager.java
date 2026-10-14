@@ -266,7 +266,8 @@ public final class ScriptManager {
         long latest = asLong(s.get("latest_version"));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("bizCode", bizCode);
-        if (clientVersion >= latest) {
+        if (clientVersion == latest) {
+            // 版本相等才跳过（用 >= 的话，包被删建后版本号重置，设备端残留的更高本地版本会永远收不到新包）
             // 无新版也带 meta：管理页 meta-only 修改（能力声明/入口等）要能推到设备
             out.put("updated", false);
             out.put("version", latest);

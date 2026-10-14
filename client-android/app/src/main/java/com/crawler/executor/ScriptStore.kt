@@ -76,14 +76,16 @@ class ScriptStore(context: Context) {
         }
     }
 
+    /** 只保留最近 KEEP_VERSIONS 个版本 + 运行中指向的版本（回滚后可能是旧版本，必须保留） */
     private fun prune(bizCode: String, keepVersion: Int) {
         root.resolve(bizCode)
             .listFiles { f -> f.isDirectory && f.name.toIntOrNull() != null }
             ?.sortedByDescending { it.name.toInt() }
-            ?.drop(KEEP_VERSIONS)
-            ?.forEach { it.deleteRecursively() }
-        // keepVersion 的目录是运行依赖，永不清理
-        versionDir(bizCode, keepVersion).mkdirs()
+            ?.forEachIndexed { index, dir ->
+                if (index >= KEEP_VERSIONS && dir.name.toInt() != keepVersion) {
+                    dir.deleteRecursively()
+                }
+            }
     }
 
     private fun metaFile(bizCode: String) = root.resolve(bizCode).resolve("meta.json")
