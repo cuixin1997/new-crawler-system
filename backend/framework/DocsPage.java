@@ -95,7 +95,7 @@ function init(){
     APIS=rs[0].data||[];
     WSP=rs[1]&&rs[1].data?rs[1].data:null;
     draw();
-    if(WSP){select('ws:_overview')}
+    if(WSP){CUR='ws:_overview';draw();renderWs('_overview')}
     else{
       var ms=allMethods();
       if(ms.length){select(ms[0].service)}
@@ -113,7 +113,7 @@ function draw(){
   if(WSP){
     var ws=[{sv:'ws:_overview',l:'WS Overview',t:'执行器接入总览',x:'hello / run / status 流程与规则'}];
     WSP.messages.forEach(function(m){ws.push({sv:'ws:'+m.action,l:m.action,t:m.title,x:m.desc})});
-    groups.push({key:'__ws',title:'执行器 WS 协议',items:ws,def:true});
+    groups.push({key:'__ws',title:'执行器 WS 协议',items:ws});
   }
   APIS.forEach(function(c){
     groups.push({key:c.class,title:c.class+(c.title&&c.title!==c.class?' · '+c.title:''),
@@ -127,7 +127,7 @@ function draw(){
     });
     if(!hit.length)return;
     any=true;
-    var open=kw?true:(FOLD[g.key]!==undefined?FOLD[g.key]:!!g.def);
+    var open=kw?true:(FOLD[g.key]===true);
     h+='<div class="group"><button class="gt" data-g="'+esc(g.key)+'">'
       +'<span>'+(open?'▾':'▸')+' '+esc(g.title)+'</span><span class="gc">'+hit.length+'</span></button>';
     if(open){
@@ -444,7 +444,7 @@ document.getElementById('menu').addEventListener('click',function(ev){
   var g=ev.target&&ev.target.closest?ev.target.closest('.gt'):null;
   if(g){
     var k=g.getAttribute('data-g');
-    FOLD[k]=!(FOLD[k]!==undefined?FOLD[k]:(WSP&&k==='__ws'));
+    FOLD[k]=!(FOLD[k]===true);
     saveFold();draw();
     return;
   }
