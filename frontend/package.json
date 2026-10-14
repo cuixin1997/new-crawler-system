@@ -15,6 +15,7 @@
     "@mui/material": "^9.5.0",
     "@mui/x-charts": "^9.15.0",
     "@mui/x-data-grid": "^9.15.0",
+    "qrcode.react": "^4.2.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router-dom": "^7.18.4"

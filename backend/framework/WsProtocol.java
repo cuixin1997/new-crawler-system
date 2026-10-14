@@ -1,6 +1,11 @@
 package framework;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +20,24 @@ public final class WsProtocol {
     private WsProtocol() {
     }
 
+    /** 本机局域网 IPv4（配置二维码用——手机扫码必须访问局域网 IP，localhost 对手机无效） */
+    private static String lanIp() {
+        try {
+            Enumeration<NetworkInterface> nifs = NetworkInterface.getNetworkInterfaces();
+            while (nifs.hasMoreElements()) {
+                NetworkInterface nif = nifs.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) return addr.getHostAddress();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
     /** 完整协议文档（Json.write 后即 /wsproto 响应） */
     public static Map<String, Object> doc() {
         Map<String, Object> engine = TaskManager.engineFacts();
@@ -27,7 +50,9 @@ public final class WsProtocol {
                         + " 秒内发 hello 完成注册（设备首次自动建档，无需后台预建）",
                 "收到 welcome 即注册成功；收到 bye 是被拒绝，按 reason 修正后重连",
                 "等服务端派 run：执行爬虫逻辑，过程中随时发 log 流式上报，结束必发 status（success/fail）",
-                "需要下级任务时发 spawn，收到 spawned 回执（taskId=0 表示被拒，看 message）"));
+                "需要下级任务时发 spawn，收到 spawned 回执（taskId=0 表示被拒，看 message）",
+                "（可选）管理页「接入新设备」可生成配置二维码，安卓执行器扫码即得 api/ws/账号配置，token 过期后凭密码自行重新登录"));
+        d.put("lanIp", lanIp());
         d.put("keepAlive", keepAlive);
         d.put("engine", engine);
         d.put("limits", limits(engine, keepAlive));

@@ -4,6 +4,7 @@ import {
   DialogContent, DialogTitle, MenuItem, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
 import AddLinkIcon from '@mui/icons-material/AddLink';
+import { QRCodeSVG } from 'qrcode.react';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import { gridLocaleText, centerCols } from '../../gridLocale.js';
@@ -19,9 +20,6 @@ function ago(ts) {
   if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
   return `${Math.floor(s / 86400)} 天前`;
 }
-
-// 接口与指引里的主机地址（dev 模式跑在 5173，接口在 8080）
-const API_HOST = import.meta.env.DEV ? 'localhost:8080' : location.host;
 
 /** 生成 12 位随机密码（去掉易混淆的 i/l/o/0/1） */
 function genPwd() {
@@ -46,6 +44,7 @@ export default function Devices() {
   const [obErr, setObErr] = useState('');
   const [obLoading, setObLoading] = useState(false);
   const [obResult, setObResult] = useState(null); // {username,password,token,name,types}
+  const [obHost, setObHost] = useState(''); // 二维码里的设备访问地址（须为局域网可达地址）
 
   useEffect(() => {
     let stop = false;
@@ -92,6 +91,8 @@ export default function Devices() {
     setObResult(null);
     setObStep('form');
     setObOpen(true);
+    // 二维码地址先给当前访问地址兜底，再让 /wsproto 纠正成服务端局域网 IP（手机扫码 localhost 无效）
+    setObHost(`http://${location.hostname}:8080`);
     api('Admin.GroupList').then((gs) => {
       setGroups(gs);
       // 默认避开 admin 超管组：设备账号给普通组更安全（只剩 admin 组时才用它）
@@ -101,6 +102,8 @@ export default function Devices() {
     const BASE = import.meta.env.DEV ? 'http://localhost:8080' : '';
     fetch(`${BASE}/wsproto`).then((r) => r.json()).then((j) => {
       if (j.ret === 200 && j.data?.engine?.wsPort) setWsPort(j.data.engine.wsPort);
+      const ip = j.data?.lanIp;
+      if (j.ret === 200 && ip) setObHost(`http://${ip}:${import.meta.env.DEV ? 8080 : location.port || 80}`);
     }).catch(() => {});
   };
 
@@ -137,6 +140,17 @@ export default function Devices() {
       toast('复制失败，请手动选择复制');
     }
   };
+
+  // 二维码内容：完整接入配置 JSON（执行器扫码保存后自行 Auth.Login，不依赖一次性 token）
+  let obApiHost = obHost;
+  try { obApiHost = new URL(obHost).hostname; } catch { /* 地址没写全时兜底取主机段 */ }
+  const obPayload = obResult
+    ? JSON.stringify({
+        v: 1, api: obHost, ws: `ws://${obApiHost}:${wsPort}`,
+        username: obResult.username, password: obResult.password,
+        name: obResult.name, types: obResult.types,
+      })
+    : '';
 
   const columns = [
     { field: 'id', headerName: 'ID', width: 70 },
@@ -251,7 +265,7 @@ export default function Devices() {
                   <Typography variant="subtitle2">第 1 步 · 登录拿 token（已自动获取，下面报文可直接用）</Typography>
                 </Stack>
                 <Box sx={{ bgcolor: '#f8f9fb', border: '1px solid #e3e8ee', borderRadius: 1, p: 1.2, fontFamily: 'Consolas,monospace', fontSize: 12.5, wordBreak: 'break-all' }}>
-                  {`curl "http://${API_HOST}/?s=Auth.Login&username=${obResult?.username}&password=${obResult?.password}"`}
+                  {`curl "${obHost}/?s=Auth.Login&username=${obResult?.username}&password=${obResult?.password}"`}
                 </Box>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.5, flexWrap: 'wrap' }}>
                   <Typography variant="body2">密码：<code>{obResult?.password}</code></Typography>
@@ -261,7 +275,7 @@ export default function Devices() {
               </Box>
               <Box>
                 <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
-                  <Typography variant="subtitle2">第 2 步 · 连接 ws://{API_HOST.split(':')[0]}:{wsPort} 发 hello（token 已填好）</Typography>
+                  <Typography variant="subtitle2">第 2 步 · 连接 ws://{obApiHost}:{wsPort} 发 hello（token 已填好）</Typography>
                   <Button size="small" variant="outlined"
                     onClick={() => copyText(JSON.stringify({
                       action: 'hello', token: obResult?.token || '<第1步返回的data.token>',
@@ -279,6 +293,29 @@ export default function Devices() {
                 token 有效期 7 天、服务重启后失效：执行器收到 bye（token 无效）时重新 Auth.Login 再连即可。
                 完整协议见 /docs「执行器 WS 协议」。
               </Typography>
+              <Box>
+                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>方式二 · 扫码接入（安卓方便）</Typography>
+                <TextField label="设备访问地址（二维码内容，手机须能访问）" size="small" fullWidth value={obHost}
+                  onChange={(e) => setObHost(e.target.value)} sx={{ mb: 1 }}
+                  helperText={`默认已填服务端局域网地址，ws 端口 ${wsPort}；换了网络环境请改成对应 IP`} />
+                <Stack direction="row" spacing={2} alignItems="flex-start">
+                  <Box sx={{ p: 1, bgcolor: '#fff', border: '1px solid #e3e8ee', borderRadius: 1, lineHeight: 0 }}>
+                    <QRCodeSVG value={obPayload} size={148} level="M" />
+                  </Box>
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Box sx={{ bgcolor: '#f8f9fb', border: '1px solid #e3e8ee', borderRadius: 1, p: 1,
+                      fontFamily: 'Consolas,monospace', fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+                      maxHeight: 120, overflow: 'auto', mb: 0.5 }}>
+                      {obPayload}
+                    </Box>
+                    <Button size="small" variant="outlined" onClick={() => copyText(obPayload, '配置 JSON')}>复制配置</Button>
+                  </Box>
+                </Stack>
+                <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.5 }}>
+                  二维码即完整接入配置（含账号密码，请妥善保管）。安卓执行器扫码保存后自行 Auth.Login 换
+                  token——token 过期或服务重启后凭配置里的密码重新登录即可，无需重新扫码。
+                </Typography>
+              </Box>
             </DialogContent>
             <DialogActions>
               <Button variant="contained" onClick={() => setObOpen(false)}>完成</Button>
