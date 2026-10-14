@@ -84,7 +84,7 @@ export default function Devices() {
         {p.value}
       </Typography>
     ) },
-    { field: 'lastOnlineAt', headerName: '最近在线', width: 200, renderCell: (p) => (
+    { field: 'lastOnlineAt', headerName: '最近在线', width: 250, renderCell: (p) => (
       <Tooltip title={p.value ? new Date(p.value * 1000).toLocaleString() : ''}>
         <Typography variant="body2" component="span">{p.value ? `${new Date(p.value * 1000).toLocaleString()}（${ago(p.value)}）` : '-'}</Typography>
       </Tooltip>

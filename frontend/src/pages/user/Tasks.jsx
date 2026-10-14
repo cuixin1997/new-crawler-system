@@ -267,7 +267,7 @@ export default function Tasks() {
     ) : <Typography variant="body2" component="span">-</Typography>) },
     ...(isAdmin ? [{ field: 'submitter', headerName: '提交人', width: 100 }] : []),
     { field: 'interval', headerName: '执行方式', width: 100, renderCell: (p) => <Typography variant="body2" component="span">{fmtInterval(p.row.intervalSeconds)}</Typography> },
-    { field: 'deviceName', headerName: '执行设备', width: 110, renderCell: (p) => <Typography variant="body2" component="span">{p.value || '-'}</Typography> },
+    { field: 'deviceName', headerName: '执行设备', width: 130, renderCell: (p) => <Typography variant="body2" component="span">{p.value || '-'}</Typography> },
     { field: 'lastMessage', headerName: '上次结果', flex: 1, renderCell: (p) => (
       <Tooltip title={p.row.lastMessage || ''}><Typography variant="body2" noWrap component="span">{p.row.lastMessage || '-'}</Typography></Tooltip>
     ) },
