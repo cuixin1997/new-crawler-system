@@ -4,11 +4,13 @@
 
 ## 目录
 
-- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理、Database.java 数据库管理、Task/Biz/Device.java 爬虫任务三模块）
-- `frontend/` — React+Vite+MUI 前端数据平台（`npm run build` 后由后端 `/ui/` 托管；数据表在 DataList.jsx 的 SOURCES 里加；任务管理页在 pages/user/Tasks.jsx，admin 门户的设备/业务管理在 pages/admin/）
-- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、TaskManager 任务引擎+WsServer 手写 WebSocket（8081，执行器接入）、MySql+Db 零依赖 MySQL 客户端与门面、DocsPage 文档页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解；管理后台在前端 /ui/，AdminPage 已删）
+- `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理、Database.java 数据库管理、Task/Biz/Device.java 爬虫任务三模块、Script.java 脚本仓库）
+- `frontend/` — React+Vite+MUI 前端数据平台（`npm run build` 后由后端 `/ui/` 托管；数据表在 DataList.jsx 的 SOURCES 里加；任务管理页在 pages/user/Tasks.jsx，admin 门户的设备/业务/脚本管理在 pages/admin/）
+- `backend/framework/` — 框架核心，一般不动（ApiServer 路由/校验/自动发现/鉴权拦截、Api 基类、ApiParam、ApiResult、Json 读写、AuthManager 权限引擎、TaskManager 任务引擎+WsServer 手写 WebSocket（8081，执行器接入）、ScriptManager 脚本仓库（脚本包三表+版本下发）、MySql+Db 零依赖 MySQL 客户端与门面、DocsPage 文档页、McpEndpoint MCP 端点、@Title/@Desc/@ReturnNote 注解；管理后台在前端 /ui/，AdminPage 已删）
 - `backend/App.java` — 启动入口，`PORT = 8080` + `WS_PORT = 8081`（均可命令行传参覆盖：`java -cp out App 8080 8081`）
 - `backend/examples/SampleWorker.java` — 示例执行器（WS 接入协议范例 + 联调工具，run.bat 不编译，单独 `javac -cp out -d out examples\SampleWorker.java`）
+- `backend/examples/scripts/` — 云端脚本仓库的示例脚本包（demo_list/demo_detail，多文件 OOP，打包发布方式见目录内 README）
+- `client-android/` — 自研安卓执行器 APP（Gradle 工程，`gradlew.bat assembleDebug` 出 app-debug.apk + xposed-debug.apk）：Chaquopy 内嵌 Python、拉模式领任务、脚本包热更新；能力服务=无障碍（UiBridge，`ctx.ui`）与 OkHttp HOOK（:xposed 伴生模块，`ctx.hook`），按脚本包 capabilities 声明启用。详见 client-android/README.md。**该目录用 Gradle（安卓生态必需），不适用后端零依赖约束**；构建机需 CPython 作 Chaquopy buildPython（大版本须与 chaquopy.version 一致）
 - `backend/run.bat` / `stop.bat` — 编译+启动 / 结束占用端口的进程
 - `backend/README.md` — 最完整的使用说明（含爬虫任务 WS 协议表与执行器接入指南），**扩展功能前先读**
 

@@ -1,0 +1,60 @@
+"""脚本包动态加载器：sys.path 管理、模块缓存清理、入口 TaskClass 实例化与执行。
+
+约定：脚本包入口文件（默认 main.py）暴露 TaskClass，包内可自由多模块（绝对导入）。
+对 Kotlin 只暴露 run_task()，返回 JSON 串（Kotlin 用 org.json 解析，避免 PyObject 转换）。
+"""
+
+import importlib
+import json
+import os
+import sys
+import traceback
+
+
+def run_task(script_dir, purge_root, entry, ctx):
+    """执行一次任务。返回 JSON 串 {ok: bool, result: str|error: str}。
+
+    purge_root = 脚本落盘根目录（scripts/）：热更新换版本目录、以及跨业务的同名模块
+    （如都叫 task.py）全靠它把 sys.modules 里的旧缓存清干净。
+    """
+    try:
+        result = _run(script_dir, purge_root, entry, ctx)
+        return json.dumps({"ok": True, "result": result}, ensure_ascii=False, default=str)
+    except Exception:
+        return json.dumps({"ok": False, "error": traceback.format_exc(limit=10)}, ensure_ascii=False)
+
+
+def _run(script_dir, purge_root, entry, ctx):
+    script_dir = os.path.abspath(script_dir)
+    if not os.path.isdir(script_dir):
+        raise RuntimeError("脚本目录不存在：" + script_dir)
+    purge_root = os.path.abspath(purge_root)
+    # sys.path 里脚本根下的旧目录（其他业务/历史版本）必须清掉：
+    # 它们若排在前面，import main/task 会命中别的业务的同名文件（跨业务串台）
+    sys.path[:] = [
+        p for p in sys.path
+        if not (isinstance(p, str) and os.path.abspath(p).startswith(purge_root + os.sep))
+    ]
+    sys.path.insert(0, script_dir)
+    _purge(purge_root)
+    name = entry[:-3] if entry.endswith(".py") else entry
+    mod = importlib.import_module(name)
+    cls = getattr(mod, "TaskClass", None)
+    if cls is None:
+        raise RuntimeError("入口 %s 未暴露 TaskClass（示例：TaskClass = MyTask）" % entry)
+    task = cls(ctx)
+    task.setup()
+    try:
+        return task.run()
+    finally:
+        task.teardown()
+
+
+def _purge(purge_root):
+    """删掉 sys.modules 里所有来自脚本根目录的缓存模块（runtime 目录的 base_task 不受影响）。"""
+    for name in [
+        n for n, m in list(sys.modules.items())
+        if getattr(m, "__file__", None)
+        and os.path.abspath(m.__file__).startswith(purge_root + os.sep)
+    ]:
+        del sys.modules[name]

@@ -27,14 +27,22 @@ export function clearLogin() {
  * 调用接口：resolve({ret, data, msg})。
  * ret!=200 默认 reject(Error(msg))，错误对象带 ret 属性可供调用方区分 401/403；
  * 401 时清除登录态。传 opts.silent=true 时不弹 401 跳转（登录页自身使用）。
+ * 传 opts.post=true 时参数走 POST 表单体（脚本包内容等大参数，避免塞进 URL）。
  * token 走请求头（不进 URL，避免留在访问日志/浏览器历史里）。
  */
 export function api(service, params = {}, opts = {}) {
-  const qs = new URLSearchParams({ s: service, ...params });
+  const qs = new URLSearchParams({ s: service });
   const headers = {};
   const token = opts.token ?? getToken();
   if (token) headers.token = token;
-  return fetch(`${BASE}/?${qs.toString()}`, { headers })
+  let init = { headers };
+  if (opts.post) {
+    headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    init = { ...init, method: 'POST', body: new URLSearchParams(params) };
+  } else {
+    for (const [k, v] of Object.entries(params)) qs.set(k, v);
+  }
+  return fetch(`${BASE}/?${qs.toString()}`, init)
     .catch(() => {
       // 网络层失败（后端没启动/断网）：包装成可读的业务错误，页面提示不露出英文 TypeError
       throw Object.assign(new Error('无法连接服务器，请确认后端已启动（backend/run.bat）'), { ret: 0 });

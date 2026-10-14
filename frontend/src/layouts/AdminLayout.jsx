@@ -8,6 +8,7 @@ import GroupWorkIcon from '@mui/icons-material/GroupWork';
 import AssignmentIcon from '@mui/icons-material/Assignment';
 import DevicesIcon from '@mui/icons-material/Devices';
 import CategoryIcon from '@mui/icons-material/Category';
+import FolderZipIcon from '@mui/icons-material/FolderZip';
 import LogoutIcon from '@mui/icons-material/Logout';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import SwitchAccountIcon from '@mui/icons-material/SwitchAccount';
@@ -22,6 +23,7 @@ const NAV = [
   { to: '/admin/tasks', label: '任务管理', icon: <AssignmentIcon /> },
   { to: '/admin/devices', label: '设备管理', icon: <DevicesIcon /> },
   { to: '/admin/bizs', label: '业务管理', icon: <CategoryIcon /> },
+  { to: '/admin/scripts', label: '脚本管理', icon: <FolderZipIcon /> },
   { to: '/admin/users', label: '用户管理', icon: <PeopleIcon /> },
   { to: '/admin/groups', label: '权限组', icon: <GroupWorkIcon /> },
 ];

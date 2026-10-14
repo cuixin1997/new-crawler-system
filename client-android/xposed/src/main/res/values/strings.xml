@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">爬虫执行器-HOOK</string>
+    <string name="xposed_desc">镜像目标 App 的 OkHttp 请求/响应到爬虫执行器（127.0.0.1:9517），供脚本 ctx.hook 消费</string>
+</resources>

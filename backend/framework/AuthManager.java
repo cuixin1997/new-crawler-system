@@ -322,8 +322,8 @@ public final class AuthManager {
         if (low.startsWith("database.")) {
             return eff("groups", List.of(ADMIN_GROUP), "内置（数据库管理接口仅 admin 组）");
         }
-        // 爬虫任务模块：登录用户可用（Task/Biz 的写操作与 Device 管理接口在业务层另校验 admin 组）
-        if (low.startsWith("task.") || low.startsWith("biz.") || low.startsWith("device.")) {
+        // 爬虫任务/脚本仓库模块：登录用户可用（Task/Biz/Script 的写操作与 Device 管理接口在业务层另校验 admin 组）
+        if (low.startsWith("task.") || low.startsWith("biz.") || low.startsWith("device.") || low.startsWith("script.")) {
             return eff("login", List.of(), "内置（爬虫任务模块，登录用户可用）");
         }
         // 权限组勾选：被至少一个组勾选的接口仅勾选它的组（登录后）可用，未被任何组勾选的默认公开

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">爬虫执行器</string>
+    <string name="accessibility_desc">爬虫执行器无障碍桥：供脚本执行界面自动化（找节点/点击/输入/滚动）</string>
+</resources>

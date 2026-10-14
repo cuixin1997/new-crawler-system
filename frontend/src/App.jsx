@@ -10,6 +10,7 @@ import AdminUsers from './pages/admin/Users.jsx';
 import AdminGroups from './pages/admin/Groups.jsx';
 import AdminDevices from './pages/admin/Devices.jsx';
 import AdminBizs from './pages/admin/Bizs.jsx';
+import AdminScripts from './pages/admin/Scripts.jsx';
 import UserDashboard from './pages/user/Dashboard.jsx';
 import UserDataList from './pages/user/DataList.jsx';
 import UserTasks from './pages/user/Tasks.jsx';
@@ -67,6 +68,7 @@ export default function App() {
         <Route path="tasks" element={<UserTasks />} />
         <Route path="devices" element={<AdminDevices />} />
         <Route path="bizs" element={<AdminBizs />} />
+        <Route path="scripts" element={<AdminScripts />} />
       </Route>
 
       <Route

@@ -277,8 +277,18 @@ java -cp out SampleWorker worker1 worker123
 ```
 
 > 接口层提示：`Task.*` / `Biz.List` / `Device.List` 需登录（框架内置规则）；
-> `Biz.Save/Biz.Del/Device.SetEnabled/Device.Del` 仅 admin 组。
+> `Biz.Save/Biz.Del/Device.SetEnabled/Device.Del` 仅 admin 组；
+> `Script.*` 同为登录可用，其中 Save/Enable/Rollback/Del 仅 admin 组。
 > 通过 `/mcp` 接入的 AI 同样能提交/管理任务（Task_submit 等 tool 自动出现）。
+
+### 脚本仓库（云端下发脚本包，脚本热更新）
+
+抓取脚本放云端、设备自动下载：/ui/ → 脚本管理上传整包 zip（多文件 Python 工程，
+入口 `main.py` 暴露 `TaskClass`），按业务码绑定（一业务一包），保存即新版本（保留 10 版可回滚）。
+执行器领到任务按 `Script.Pull` 比对版本拉最新包执行，脚本更新无需碰设备。
+脚本包可声明 `capabilities`（accessibility=无障碍 / hook=OkHttp HOOK），执行器按声明启用能力服务。
+详见 [docs/执行器对接文档.md §11](docs/执行器对接文档.md)，示例包在 `examples/scripts/`，
+安卓执行器 APP（内嵌 Python + 拉模式 + 脚本热更新 + 能力桥）在 `client-android/`。
 
 ## 数据库（MySQL，零依赖直连）
 
