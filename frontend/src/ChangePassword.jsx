@@ -38,9 +38,9 @@ export default function ChangePasswordButton() {
         <DialogTitle>修改密码</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {err && <Alert severity="error">{err}</Alert>}
-          <TextField label="旧密码" size="small" type="password" value={form.old}
+          <TextField label="旧密码" type="password" value={form.old}
             onChange={(e) => setForm({ ...form, old: e.target.value })} />
-          <TextField label="新密码（至少 6 位）" size="small" type="password" value={form.neo}
+          <TextField label="新密码（至少 6 位）" type="password" value={form.neo}
             onChange={(e) => setForm({ ...form, neo: e.target.value })} />
         </DialogContent>
         <DialogActions>

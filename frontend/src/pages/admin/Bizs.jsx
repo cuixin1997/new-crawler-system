@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, MenuItem, Stack, TextField,
+  DialogContent, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip,
 } from '@mui/material';
 import AddBusinessIcon from '@mui/icons-material/AddBusiness';
+import EditIcon from '@mui/icons-material/Edit';
+import DeleteIcon from '@mui/icons-material/Delete';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
@@ -86,13 +88,23 @@ export default function Bizs() {
     { field: 'descr', headerName: '说明', flex: 1 },
     { field: 'taskCount', headerName: '关联任务', width: 90 },
     { field: 'enabled', headerName: '状态', width: 90, renderCell: (p) => (
-      <Chip label={p.value ? '启用' : '停用'} size="small" color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
+      <Chip label={p.value ? '启用' : '停用'} color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },
     { field: 'createdAt', headerName: '创建时间', width: 160, valueFormatter: (v) => (v ? new Date(v * 1000).toLocaleString() : '-') },
-    { field: 'op', headerName: '操作', width: 160, sortable: false, renderCell: (p) => (
-      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>
-        <Button size="small" variant="outlined" onClick={() => openEdit(p.row)}>编辑</Button>
-        <Button size="small" color="error" variant="outlined" disabled={p.row.taskCount > 0} onClick={del(p.row)}>删除</Button>
+    { field: 'op', headerName: '操作', width: 110, sortable: false, renderCell: (p) => (
+      <Stack direction="row" spacing={0.5}>
+        <Tooltip title="编辑业务">
+          <IconButton size="small" onClick={() => openEdit(p.row)}>
+            <EditIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title={p.row.taskCount > 0 ? '已被任务引用，不可删除（可改为停用）' : '删除业务'}>
+          <span>
+            <IconButton size="small" color="error" disabled={p.row.taskCount > 0} onClick={del(p.row)}>
+              <DeleteIcon fontSize="small" />
+            </IconButton>
+          </span>
+        </Tooltip>
       </Stack>
     ) },
   ];
@@ -127,17 +139,17 @@ export default function Bizs() {
         <DialogTitle>{form.id ? '编辑业务' : '新建业务'}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {formErr && <Alert severity="error">{formErr}</Alert>}
-          <TextField label="业务编码（2-64 位字母/数字/下划线/横线，唯一）" size="small"
+          <TextField label="业务编码（2-64 位字母/数字/下划线/横线，唯一）"
             value={form.code} disabled={!!form.id}
             onChange={(e) => setForm({ ...form, code: e.target.value })} />
-          <TextField label="业务名称" size="small" value={form.name}
+          <TextField label="业务名称" value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <TextField label="说明" size="small" value={form.descr}
+          <TextField label="说明" value={form.descr}
             onChange={(e) => setForm({ ...form, descr: e.target.value })} />
-          <TextField label="默认参数（JSON 对象，可空）" size="small" multiline minRows={2}
+          <TextField label="默认参数（JSON 对象，可空）" multiline minRows={2}
             value={form.defaultParams} placeholder='{"url":"https://example.com/"}'
             onChange={(e) => setForm({ ...form, defaultParams: e.target.value })} />
-          <TextField select label="状态" size="small" value={form.enabled}
+          <TextField select label="状态" value={form.enabled}
             onChange={(e) => setForm({ ...form, enabled: Number(e.target.value) })}>
             <MenuItem value={1}>启用</MenuItem>
             <MenuItem value={0}>停用（停用后不可再提交该业务任务）</MenuItem>

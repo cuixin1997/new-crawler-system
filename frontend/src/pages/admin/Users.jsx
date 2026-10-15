@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, MenuItem, Stack, TextField, Typography,
+  DialogContent, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
+import PasswordIcon from '@mui/icons-material/Password';
+import DeleteIcon from '@mui/icons-material/Delete';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
@@ -113,13 +115,13 @@ export default function Users() {
 
   const columns = [
     { field: 'username', headerName: '用户名', flex: 1, minWidth: 160, renderCell: (p) => (
-      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center', alignItems: 'center' }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
         <Typography variant="body2" component="span">{p.value}</Typography>
-        {p.value === 'admin' && <Chip label="内置" size="small" variant="outlined" />}
+        {p.value === 'admin' && <Chip label="内置" variant="outlined" />}
       </Stack>
     ) },
     { field: 'group', headerName: '权限组（切换即改，立即生效）', width: 280, renderCell: (p) => (
-      <TextField select size="small" value={p.value} sx={{ minWidth: 160 }}
+      <TextField select value={p.value} sx={{ minWidth: 160 }}
         onChange={(e) => setGroup(p.row.username, e.target.value)}>
         {groups.map((g) => (
           <MenuItem key={g.name} value={g.name}>{g.name}</MenuItem>
@@ -132,9 +134,9 @@ export default function Users() {
         return <Typography variant="body2" component="span" color="text.disabled">—</Typography>;
       }
       return (
-        <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'center', flexWrap: 'wrap', rowGap: 0.5, py: 0.5 }}>
+        <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', rowGap: 0.5, py: 0.5 }}>
           {list.map((d) => (
-            <Chip key={d.name} size="small" label={`${d.name} · ${d.online ? '在线' : '离线'}`}
+            <Chip key={d.name} label={`${d.name} · ${d.online ? '在线' : '离线'}`}
               color={d.online ? 'success' : 'default'} variant={d.online ? 'filled' : 'outlined'} />
           ))}
         </Stack>
@@ -142,11 +144,19 @@ export default function Users() {
     } },
     { field: 'createdAt', headerName: '创建时间', width: 200, valueFormatter: (v) =>
       v ? new Date(v * 1000).toLocaleString() : '-' },
-    { field: 'op', headerName: '操作', width: 220, sortable: false, renderCell: (p) => (
-      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>
-        <Button size="small" variant="outlined" onClick={() => openResetPwd(p.row.username)}>重置密码</Button>
-        <Button size="small" color="error" variant="outlined" disabled={p.row.username === 'admin'}
-          onClick={() => delUser(p.row.username)}>删除</Button>
+    { field: 'op', headerName: '操作', width: 110, sortable: false, renderCell: (p) => (
+      <Stack direction="row" spacing={0.5}>
+        <Tooltip title="重置密码（该用户全部登录立即下线）">
+          <IconButton size="small" onClick={() => openResetPwd(p.row.username)}>
+            <PasswordIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="删除用户（不可恢复）"><span>
+          <IconButton size="small" color="error" disabled={p.row.username === 'admin'}
+            onClick={() => delUser(p.row.username)}>
+            <DeleteIcon fontSize="small" />
+          </IconButton>
+        </span></Tooltip>
       </Stack>
     ) },
   ];
@@ -184,11 +194,11 @@ export default function Users() {
         <DialogTitle>新建用户</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {addErr && <Alert severity="error">{addErr}</Alert>}
-          <TextField label="用户名（至少 2 位）" size="small" value={form.username}
+          <TextField label="用户名（至少 2 位）" value={form.username}
             onChange={(e) => setForm({ ...form, username: e.target.value })} />
-          <TextField label="密码（至少 6 位）" size="small" type="password" value={form.password}
+          <TextField label="密码（至少 6 位）" type="password" value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })} />
-          <TextField select label="权限组" size="small" value={form.group}
+          <TextField select label="权限组" value={form.group}
             onChange={(e) => setForm({ ...form, group: e.target.value })}>
             {groups.map((g) => (
               <MenuItem key={g.name} value={g.name}>{g.name}（{g.desc || '无说明'}）</MenuItem>
@@ -213,7 +223,7 @@ export default function Users() {
               。重置后它们会立即全部掉线，需更新执行器配置里的密码并重新登录才能接单。
             </Alert>
           )}
-          <TextField label="新密码（至少 6 位）" size="small" type="password" fullWidth
+          <TextField label="新密码（至少 6 位）" type="password" fullWidth
             value={newPwd} onChange={(e) => setNewPwd(e.target.value)}
             helperText="重置后该用户全部登录会话立即下线" />
         </DialogContent>

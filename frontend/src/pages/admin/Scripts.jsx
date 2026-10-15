@@ -245,7 +245,7 @@ export default function Scripts() {
     { field: 'capabilities', headerName: '能力声明', width: 160, renderCell: (p) => (
       <Stack direction="row" spacing={0.5}>
         {(p.value || []).length
-          ? p.value.map((c) => <Chip key={c} label={CAP_LABEL[c] || c} size="small" variant="outlined" />)
+          ? p.value.map((c) => <Chip key={c} label={CAP_LABEL[c] || c} variant="outlined" />)
           : <Typography variant="body2" color="text.disabled">纯 HTTP</Typography>}
       </Stack>
     ) },
@@ -253,12 +253,12 @@ export default function Scripts() {
     { field: 'fileCount', headerName: '文件数', width: 80 },
     { field: 'size', headerName: '大小', width: 90, renderCell: (p) => fmtSize(p.value) },
     { field: 'enabled', headerName: '状态', width: 80, renderCell: (p) => (
-      <Chip label={p.value ? '启用' : '停用'} size="small" color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
+      <Chip label={p.value ? '启用' : '停用'} color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },
     { field: 'publishedAt', headerName: '发布时间', width: 160, valueFormatter: (v) => fmtTime(v) },
     // 操作改图标按钮（同任务管理页），4 个文字按钮在 125% 缩放屏上会把整表撑出横向滚动
     { field: 'op', headerName: '操作', width: 150, sortable: false, renderCell: (p) => (
-      <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'center' }}>
+      <Stack direction="row" spacing={0.5}>
         <Tooltip title="发新版（上传整包 zip）">
           <IconButton size="small" color="primary" onClick={() => openPublish(p.row)}>
             <UploadFileIcon fontSize="small" />
@@ -334,23 +334,23 @@ export default function Scripts() {
           {formErr && <Alert severity="error">{formErr}</Alert>}
           {form && (
             <>
-              <TextField label="包标识（2-64 位字母/数字/下划线/横线，唯一）" size="small"
+              <TextField label="包标识（2-64 位字母/数字/下划线/横线，唯一）"
                 value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-              <TextField select label="业务（一业务一包）" size="small" value={form.bizCode}
+              <TextField select label="业务（一业务一包）" value={form.bizCode}
                 onChange={(e) => setForm({ ...form, bizCode: e.target.value })}>
                 {bizs.map((b) => <MenuItem key={b.code} value={b.code}>{b.code}（{b.name}）</MenuItem>)}
               </TextField>
-              <TextField select label="脚本语言" size="small" value={form.language}
+              <TextField select label="脚本语言" value={form.language}
                 onChange={(e) => setForm({ ...form, language: e.target.value })}>
                 <MenuItem value="python">python</MenuItem>
               </TextField>
-              <TextField label="入口文件" size="small" value={form.entry}
+              <TextField label="入口文件" value={form.entry}
                 onChange={(e) => setForm({ ...form, entry: e.target.value })} />
               {capGroup(form.capabilities, (capabilities) => setForm({ ...form, capabilities }))}
-              <TextField label="说明" size="small" value={form.descr}
+              <TextField label="说明" value={form.descr}
                 onChange={(e) => setForm({ ...form, descr: e.target.value })} />
               {form.id > 0 && (
-                <TextField select label="状态" size="small" value={form.enabled}
+                <TextField select label="状态" value={form.enabled}
                   onChange={(e) => setForm({ ...form, enabled: Number(e.target.value) })}>
                   <MenuItem value={1}>启用</MenuItem>
                   <MenuItem value={0}>停用（设备拉取将报错，任务判失败）</MenuItem>
@@ -381,7 +381,7 @@ export default function Scripts() {
               </Alert>
               {zipInput(pub.zip, (zip) => setPub({ ...pub, zip }))}
               {capGroup(pub.capabilities, (capabilities) => setPub({ ...pub, capabilities }))}
-              <TextField label="发布备注" size="small" value={pub.remark}
+              <TextField label="发布备注" value={pub.remark}
                 onChange={(e) => setPub({ ...pub, remark: e.target.value })} />
             </>
           )}
@@ -401,7 +401,7 @@ export default function Scripts() {
           {exp?.info && (
             <>
               <Stack direction="row" spacing={2} alignItems="center">
-                <TextField select label="版本" size="small" sx={{ width: 140 }} value={exp.selVersion}
+                <TextField select label="版本" sx={{ width: 140 }} value={exp.selVersion}
                   onChange={(e) => setExp({ ...exp, selVersion: Number(e.target.value), selFile: null, content: '', editing: false })}>
                   {exp.info.versions.map((v) => (
                     <MenuItem key={v} value={v}>{v === exp.info.version ? `v${v}（当前）` : `v${v}`}</MenuItem>

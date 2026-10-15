@@ -52,7 +52,7 @@ export default function AdminLayout() {
           <Typography variant="h6" noWrap sx={{ flexGrow: 1 }}>
             爬虫系统 · 管理后台
           </Typography>
-          <Chip label="admin" size="small" color="warning" sx={{ mr: 1.5 }} />
+          <Chip label="admin" color="warning" sx={{ mr: 1.5 }} />
           <Typography variant="body2" sx={{ mr: 2, opacity: 0.85 }}>
             {user.username || ''}
           </Typography>

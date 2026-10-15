@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Divider, FormControlLabel, Stack, TextField, Typography,
+  DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, Stack, TextField, Tooltip,
+  Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import SecurityIcon from '@mui/icons-material/Security';
+import EditIcon from '@mui/icons-material/Edit';
+import DeleteIcon from '@mui/icons-material/Delete';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
@@ -192,9 +195,9 @@ export default function Groups() {
 
   const columns = [
     { field: 'name', headerName: '组名', width: 180, renderCell: (p) => (
-      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center', alignItems: 'center' }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
         <Typography variant="body2" component="span">{p.value}</Typography>
-        {p.value === 'admin' && <Chip label="内置超管" size="small" color="warning" variant="outlined" />}
+        {p.value === 'admin' && <Chip label="内置超管" color="warning" variant="outlined" />}
       </Stack>
     ) },
     { field: 'desc', headerName: '说明', flex: 1 },
@@ -202,14 +205,25 @@ export default function Groups() {
       (row.name === 'admin' ? '全部（超管默认）' : `${(row.apis || []).length} 个接口`) },
     { field: 'count', headerName: '用户数', width: 90, valueGetter: (v, row) =>
       (users ? users.filter((u) => u.group === row.name).length : '…') },
-    { field: 'op', headerName: '操作', width: 300, sortable: false, renderCell: (p) => (
-      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>
-        <Button size="small" variant="outlined" startIcon={<SecurityIcon />} disabled={p.row.name === 'admin'}
-          onClick={() => openPerm(p.row)}>设置权限</Button>
-        <Button size="small" variant="outlined"
-          onClick={() => openDesc(p.row)}>改说明</Button>
-        <Button size="small" color="error" variant="outlined" disabled={p.row.name === 'admin'}
-          onClick={() => del(p.row.name)}>删除</Button>
+    { field: 'op', headerName: '操作', width: 150, sortable: false, renderCell: (p) => (
+      <Stack direction="row" spacing={0.5}>
+        <Tooltip title="设置接口权限"><span>
+          <IconButton size="small" color="primary" disabled={p.row.name === 'admin'}
+            onClick={() => openPerm(p.row)}>
+            <SecurityIcon fontSize="small" />
+          </IconButton>
+        </span></Tooltip>
+        <Tooltip title="修改组说明">
+          <IconButton size="small" onClick={() => openDesc(p.row)}>
+            <EditIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="删除权限组（组下仍有用户时不可删）"><span>
+          <IconButton size="small" color="error" disabled={p.row.name === 'admin'}
+            onClick={() => del(p.row.name)}>
+            <DeleteIcon fontSize="small" />
+          </IconButton>
+        </span></Tooltip>
       </Stack>
     ) },
   ];
@@ -243,9 +257,9 @@ export default function Groups() {
         <DialogTitle>新建权限组</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {addErr && <Alert severity="error">{addErr}</Alert>}
-          <TextField label="组名（如：爬虫组）" size="small" value={form.name}
+          <TextField label="组名（如：爬虫组）" value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <TextField label="说明（可选）" size="small" value={form.desc}
+          <TextField label="说明（可选）" value={form.desc}
             onChange={(e) => setForm({ ...form, desc: e.target.value })} />
         </DialogContent>
         <DialogActions>
@@ -260,7 +274,7 @@ export default function Groups() {
         <DialogTitle>修改说明：{descFor}</DialogTitle>
         <DialogContent>
           {descErr && <Alert severity="error" sx={{ mb: 2 }}>{descErr}</Alert>}
-          <TextField label="组说明" size="small" fullWidth value={desc} onChange={(e) => setDesc(e.target.value)} />
+          <TextField label="组说明" fullWidth value={desc} onChange={(e) => setDesc(e.target.value)} />
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDescFor(null)}>取消</Button>

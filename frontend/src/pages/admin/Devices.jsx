@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, MenuItem, Stack, TextField, Tooltip, Typography,
+  DialogContent, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
 import AddLinkIcon from '@mui/icons-material/AddLink';
+import PauseIcon from '@mui/icons-material/Pause';
+import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import DeleteIcon from '@mui/icons-material/Delete';
 import { QRCodeSVG } from 'qrcode.react';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
@@ -159,10 +162,10 @@ export default function Devices() {
       <Typography variant="body2" component="span">{p.value.length ? p.value.join(' / ') : '任意业务'}</Typography>
     ) },
     { field: 'online', headerName: '在线', width: 90, renderCell: (p) => (
-      <Chip label={p.value ? '在线' : '离线'} size="small" color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
+      <Chip label={p.value ? '在线' : '离线'} color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },
     { field: 'enabled', headerName: '状态', width: 90, renderCell: (p) => (
-      <Chip label={p.value ? '启用' : '停用'} size="small" color={p.value ? 'primary' : 'default'} variant="outlined" />
+      <Chip label={p.value ? '启用' : '停用'} color={p.value ? 'primary' : 'default'} variant="outlined" />
     ) },
     { field: 'ip', headerName: 'IP', width: 120 },
     { field: 'runningNow', headerName: '执行中', width: 80 },
@@ -177,15 +180,19 @@ export default function Devices() {
         <Typography variant="body2" component="span">{p.value ? `${new Date(p.value * 1000).toLocaleString()}（${ago(p.value)}）` : '-'}</Typography>
       </Tooltip>
     ) },
-    { field: 'op', headerName: '操作', width: 170, sortable: false, renderCell: (p) => (
-      <Stack direction="row" spacing={1} sx={{ justifyContent: 'center' }}>
-        <Button size="small" variant="outlined"
-          color={p.row.enabled ? 'warning' : 'primary'} onClick={setEnabled(p.row, !p.row.enabled)}>
-          {p.row.enabled ? '停用' : '启用'}
-        </Button>
-        <Button size="small" color="error" variant="outlined" disabled={p.row.online} onClick={del(p.row)}>
-          删除
-        </Button>
+    { field: 'op', headerName: '操作', width: 110, sortable: false, renderCell: (p) => (
+      <Stack direction="row" spacing={0.5}>
+        <Tooltip title={p.row.enabled ? '停用设备（连接将立即断开）' : '启用设备'}>
+          <IconButton size="small" color={p.row.enabled ? 'warning' : 'primary'}
+            onClick={setEnabled(p.row, !p.row.enabled)}>
+            {p.row.enabled ? <PauseIcon fontSize="small" /> : <PlayArrowIcon fontSize="small" />}
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="删除设备记录（仅限离线设备）"><span>
+          <IconButton size="small" color="error" disabled={p.row.online} onClick={del(p.row)}>
+            <DeleteIcon fontSize="small" />
+          </IconButton>
+        </span></Tooltip>
       </Stack>
     ) },
   ];
@@ -229,19 +236,19 @@ export default function Devices() {
             <DialogTitle>接入新设备</DialogTitle>
             <DialogContent sx={{ display: 'grid', gap: 2 }}>
               {obErr && <Alert severity="error">{obErr}</Alert>}
-              <TextField label="设备账号（给执行器专用，至少 2 位）" size="small"
+              <TextField label="设备账号（给执行器专用，至少 2 位）"
                 value={obForm.username} onChange={(e) => setObForm({ ...obForm, username: e.target.value })}
                 helperText="平台单点在线：执行器账号不要与人工登录共用，否则互相踢下线" />
-              <TextField select label="权限组" size="small" value={obForm.group}
+              <TextField select label="权限组" value={obForm.group}
                 onChange={(e) => setObForm({ ...obForm, group: e.target.value })}>
                 {groups.map((g) => (
                   <MenuItem key={g.name} value={g.name}>{g.name}{g.desc ? `（${g.desc}）` : ''}</MenuItem>
                 ))}
               </TextField>
-              <TextField label="设备名（执行器 hello 里的 name，可留空默认同账号）" size="small"
+              <TextField label="设备名（执行器 hello 里的 name，可留空默认同账号）"
                 value={obForm.name} onChange={(e) => setObForm({ ...obForm, name: e.target.value })}
                 helperText="全局唯一：同名设备接入会顶替旧连接" />
-              <TextField label="支持业务（逗号分隔，留空 = 接受任意业务）" size="small"
+              <TextField label="支持业务（逗号分隔，留空 = 接受任意业务）"
                 value={obForm.types} onChange={(e) => setObForm({ ...obForm, types: e.target.value })}
                 placeholder="demo_list, demo_detail" />
             </DialogContent>
@@ -292,7 +299,7 @@ export default function Devices() {
               </Typography>
               <Box>
                 <Typography variant="subtitle2" sx={{ mb: 0.5 }}>方式二 · 扫码接入（安卓方便）</Typography>
-                <TextField label="设备访问地址（二维码内容，手机须能访问）" size="small" fullWidth value={obHost}
+                <TextField label="设备访问地址（二维码内容，手机须能访问）" fullWidth value={obHost}
                   onChange={(e) => setObHost(e.target.value)} sx={{ mb: 1 }}
                   helperText={`默认已填服务端局域网地址，ws 端口 ${wsPort}；换了网络环境请改成对应 IP`} />
                 <Stack direction="row" spacing={2} alignItems="flex-start">

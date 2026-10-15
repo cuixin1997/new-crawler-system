@@ -37,9 +37,9 @@ const STATUS_MAP = {
 const statusText = (row) => (row && !row.enabled ? '已暂停' : (STATUS_MAP[row?.status] || [row?.status])[0]);
 
 function StatusChip({ row }) {
-  if (!row.enabled) return <Chip label="已暂停" size="small" variant="outlined" />;
+  if (!row.enabled) return <Chip label="已暂停" variant="outlined" />;
   const [label, color] = STATUS_MAP[row.status] || [row.status, 'default'];
-  return <Chip label={label} color={color} size="small" />;
+  return <Chip label={label} color={color} />;
 }
 
 const fmtTime = (v) => (v ? new Date(v * 1000).toLocaleString() : '-');
@@ -396,12 +396,12 @@ export default function Tasks() {
     { field: 'name', headerName: '任务名称', width: 190 },
     { field: 'bizCode', headerName: '业务', width: 110 },
     { field: 'level', headerName: '级别', width: 92, renderCell: (p) => (
-      <Tooltip title={levelOf(p.value).hint}><Chip label={levelOf(p.value).label} size="small" variant="outlined" color={levelOf(p.value).color} /></Tooltip>
+      <Tooltip title={levelOf(p.value).hint}><Chip label={levelOf(p.value).label} variant="outlined" color={levelOf(p.value).color} /></Tooltip>
     ) },
     { field: 'status', headerName: '状态', width: 110, renderCell: (p) => <StatusChip row={p.row} /> },
     { field: 'childCount', headerName: '子任务', width: 90, renderCell: (p) => (p.value > 0 ? (
       <Tooltip title={`查看 ${p.value} 个子任务`}>
-        <Chip label={`${p.value} 子`} size="small" variant="outlined"
+        <Chip label={`${p.value} 子`} variant="outlined"
           onClick={() => drillChildren(p.row)} sx={{ cursor: 'pointer' }} />
       </Tooltip>
     ) : <Typography variant="body2" component="span">-</Typography>) },
@@ -422,7 +422,7 @@ export default function Tasks() {
     { field: 'runCount', headerName: '次数', width: 70 },
     { field: 'nextRunAt', headerName: '下次执行', width: 160, renderCell: (p) => <Typography variant="body2" component="span">{p.row.enabled && p.row.status !== 'running' ? fmtTime(p.value) : '-'}</Typography> },
     { field: 'op', headerName: '操作', width: 200, sortable: false, renderCell: (p) => (
-      <Stack direction="row" sx={{ justifyContent: 'center' }}>
+      <Stack direction="row">
         <Tooltip title="立即执行一次"><span>
           <IconButton size="small" disabled={p.row.status === 'running'}
             onClick={act('Task.Run', p.row.id, { success: '已加入执行队列' })}>
@@ -463,7 +463,7 @@ export default function Tasks() {
           <>
             {devices.length === 0 && <Typography variant="body2" color="text.secondary">暂无设备注册</Typography>}
             {devices.map((d) => (
-              <Chip key={d.id} size="small" color={d.online ? 'success' : 'default'} variant={d.online ? 'filled' : 'outlined'}
+              <Chip key={d.id} color={d.online ? 'success' : 'default'} variant={d.online ? 'filled' : 'outlined'}
                 label={d.online ? `${d.name} · 在线${d.runningNow > 0 ? `·执行中 ${d.runningNow}` : ''}` : `${d.name} · 离线`} />
             ))}
             {!online.length && devices.length > 0 && (
@@ -484,7 +484,7 @@ export default function Tasks() {
           {LEVELS.map((l) => <Tab key={l.value} label={l.label} value={l.value} />)}
         </Tabs>
         <TextField
-          size="small" placeholder="搜索：名称 / 业务 / ID" sx={{ width: 230 }} value={q}
+          placeholder="搜索：名称 / 业务 / ID" sx={{ width: 230 }} value={q}
           onChange={(e) => setQ(e.target.value)}
           slotProps={{
             input: {
@@ -500,7 +500,7 @@ export default function Tasks() {
       </Stack>
       {childOf && (
         <Stack direction="row" sx={{ alignItems: 'center' }}>
-          <Chip size="small" color="primary" variant="outlined"
+          <Chip color="primary" variant="outlined"
             label={`正在查看 #${childOf.id} ${childOf.name} 的子任务`} sx={{ borderRadius: 1 }}
             onDelete={() => setChildOf(null)} />
         </Stack>
@@ -537,7 +537,7 @@ export default function Tasks() {
           </RadioGroup>
           {form.batch ? (
             <Box>
-              <TextField label="任务名称列表" size="small" multiline minRows={4} value={form.name}
+              <TextField label="任务名称列表" multiline minRows={4} value={form.name}
                 placeholder={'关键词A\n关键词B\n关键词C'}
                 onChange={(e) => setForm({ ...form, name: e.target.value })} />
               <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mt: 0.5 }}>
@@ -554,10 +554,10 @@ export default function Tasks() {
               </Stack>
             </Box>
           ) : (
-            <TextField label="任务名称" size="small" value={form.name} slotProps={{ input: { maxLength: 100 } }}
+            <TextField label="任务名称" value={form.name} slotProps={{ input: { maxLength: 100 } }}
               onChange={(e) => setForm({ ...form, name: e.target.value })} />
           )}
-          <TextField select label="业务（执行器按业务接单）" size="small" value={form.bizCode}
+          <TextField select label="业务（执行器按业务接单）" value={form.bizCode}
             onChange={(e) => setForm({ ...form, bizCode: e.target.value })}>
             {enabledBizs.map((b) => (
               <MenuItem key={b.code} value={b.code}>{b.name}（{b.code}）</MenuItem>
@@ -573,7 +573,7 @@ export default function Tasks() {
             {levelOf(form.level).hint}
           </Typography>
           {form.level > 0 && (
-            <TextField select label="上级任务（必选，级别须相邻）" size="small" value={form.parentId}
+            <TextField select label="上级任务（必选，级别须相邻）" value={form.parentId}
               onChange={(e) => setForm({ ...form, parentId: Number(e.target.value) })}>
               <MenuItem value={0} disabled>请选择{levelOf(form.level - 1).label}</MenuItem>
               {parents.map((p) => (
@@ -581,7 +581,7 @@ export default function Tasks() {
               ))}
             </TextField>
           )}
-          <TextField label="参数（留空用业务默认参数）" size="small" multiline minRows={2}
+          <TextField label="参数（留空用业务默认参数）" multiline minRows={2}
             value={form.params} placeholder={'url=https://example.com/\npages=3'}
             helperText={`${PARAMS_HINT}；也可以直接粘贴 JSON`}
             onChange={(e) => setForm({ ...form, params: e.target.value })} />
@@ -592,17 +592,17 @@ export default function Tasks() {
           </RadioGroup>
           {form.runMode === 'interval' && (
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-              <TextField label="间隔" type="number" size="small" sx={{ width: 110 }}
+              <TextField label="间隔" type="number" sx={{ width: 110 }}
                 value={form.intervalVal} slotProps={{ htmlInput: { min: 1 } }}
                 onChange={(e) => setForm({ ...form, intervalVal: e.target.value })} />
-              <TextField select size="small" sx={{ width: 90 }} label="单位" value={form.intervalUnit}
+              <TextField select sx={{ width: 90 }} label="单位" value={form.intervalUnit}
                 onChange={(e) => setForm({ ...form, intervalUnit: Number(e.target.value) })}>
                 {UNITS.map((u, i) => <MenuItem key={u.label} value={i}>{u.label}</MenuItem>)}
               </TextField>
               <Typography variant="body2" color="text.secondary">重复执行，最小间隔 10 秒</Typography>
             </Stack>
           )}
-          <TextField label="单次超时（秒）" type="number" size="small" sx={{ width: 200 }}
+          <TextField label="单次超时（秒）" type="number" sx={{ width: 200 }}
             value={form.timeoutSec} slotProps={{ htmlInput: { min: 10, max: 86400 } }}
             onChange={(e) => setForm({ ...form, timeoutSec: e.target.value })}
             helperText="超时未回报的任务会被判失败" />
@@ -621,12 +621,12 @@ export default function Tasks() {
           <DialogTitle>编辑任务：#{editFor.id}</DialogTitle>
           <DialogContent sx={{ display: 'grid', gap: 2 }}>
             {editErr && <Alert severity="error" sx={{ whiteSpace: 'pre-line' }} onClose={() => setEditErr('')}>{editErr}</Alert>}
-            <TextField label="任务名称" size="small" value={editForm.name} slotProps={{ input: { maxLength: 100 } }}
+            <TextField label="任务名称" value={editForm.name} slotProps={{ input: { maxLength: 100 } }}
               onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
             <Typography variant="body2" color="text.secondary">
               业务 {editFor.bizCode} · {levelOf(editFor.level).label}{editFor.level > 0 ? ` · 上级 #${editFor.parentId}` : ''}（业务与级别不可改）
             </Typography>
-            <TextField label="参数（留空恢复为业务默认参数）" size="small" multiline minRows={2}
+            <TextField label="参数（留空恢复为业务默认参数）" multiline minRows={2}
               value={editForm.params} placeholder={'url=https://example.com/\npages=3'}
               helperText={`${PARAMS_HINT}；也可以直接粘贴 JSON`}
               onChange={(e) => setEditForm({ ...editForm, params: e.target.value })} />
@@ -637,10 +637,10 @@ export default function Tasks() {
             </RadioGroup>
             {editForm.runMode === 'interval' && (
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                <TextField label="间隔" type="number" size="small" sx={{ width: 110 }}
+                <TextField label="间隔" type="number" sx={{ width: 110 }}
                   value={editForm.intervalVal} slotProps={{ htmlInput: { min: 1 } }}
                   onChange={(e) => setEditForm({ ...editForm, intervalVal: e.target.value })} />
-                <TextField select size="small" sx={{ width: 90 }} label="单位" value={editForm.intervalUnit}
+                <TextField select sx={{ width: 90 }} label="单位" value={editForm.intervalUnit}
                   onChange={(e) => setEditForm({ ...editForm, intervalUnit: Number(e.target.value) })}>
                   {UNITS.map((u, i) => <MenuItem key={u.label} value={i}>{u.label}</MenuItem>)}
                 </TextField>
@@ -650,7 +650,7 @@ export default function Tasks() {
             <Typography variant="caption" color="text.secondary">
               保存后立即生效；正在执行中的任务本轮照旧跑完，下一轮起按新配置执行
             </Typography>
-            <TextField label="单次超时（秒）" type="number" size="small" sx={{ width: 200 }}
+            <TextField label="单次超时（秒）" type="number" sx={{ width: 200 }}
               value={editForm.timeoutSec} slotProps={{ htmlInput: { min: 10, max: 86400 } }}
               onChange={(e) => setEditForm({ ...editForm, timeoutSec: e.target.value })}
               helperText="超时未回报的任务会被判失败" />

@@ -104,9 +104,9 @@ export default function Dashboard() {
                 }))}
               />
               <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
-                <Chip size="small" color="success" label={`🌐 公开 ${dist.public}`} />
-                <Chip size="small" color="warning" label={`🔒 需登录 ${dist.login}`} />
-                <Chip size="small" color="error" label={`👥 限权限组 ${dist.groups}`} />
+                <Chip color="success" label={`🌐 公开 ${dist.public}`} />
+                <Chip color="warning" label={`🔒 需登录 ${dist.login}`} />
+                <Chip color="error" label={`👥 限权限组 ${dist.groups}`} />
               </Stack>
             </>
           )}

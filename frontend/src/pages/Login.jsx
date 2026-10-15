@@ -62,11 +62,11 @@ export default function Login() {
           {hint && <Alert severity="warning" sx={{ mb: 2 }}>{hint}</Alert>}
           <form onSubmit={submit}>
             <TextField
-              label="用户名" fullWidth size="small" autoFocus sx={{ mb: 2 }}
+              label="用户名" fullWidth autoFocus sx={{ mb: 2 }}
               value={username} onChange={(e) => setUsername(e.target.value)}
             />
             <TextField
-              label="密码" type="password" fullWidth size="small"
+              label="密码" type="password" fullWidth
               value={password} onChange={(e) => setPassword(e.target.value)}
             />
             {err && <Alert severity="error" sx={{ mt: 2 }}>{err}</Alert>}

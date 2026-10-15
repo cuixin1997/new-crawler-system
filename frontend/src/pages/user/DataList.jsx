@@ -66,7 +66,7 @@ const SOURCES = [
 
 function AccessChip({ value }) {
   const color = value === '公开' ? 'success' : value === '需登录' ? 'warning' : 'error';
-  return <Chip label={value} color={color} size="small" variant="outlined" />;
+  return <Chip label={value} color={color} variant="outlined" />;
 }
 
 /** 当前表格数据导出 CSV（带 UTF-8 BOM，Excel 直接打开不乱码）；导出值与表格展示一致（走列的 valueFormatter） */
@@ -166,7 +166,7 @@ export default function DataList() {
                   {updatedAt ? ` · 更新于 ${new Date(updatedAt).toLocaleTimeString()}` : ''}
                 </Typography>
                 <TextField
-                  size="small" placeholder="快速筛选…" sx={{ width: 200 }} value={q}
+                  placeholder="快速筛选…" sx={{ width: 200 }} value={q}
                   onChange={(e) => setQ(e.target.value)}
                   slotProps={{
                     input: {
