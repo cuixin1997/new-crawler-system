@@ -119,8 +119,8 @@ export default function Groups() {
           .filter((c) => c.methods.length > 0);
         setPermClasses(classes);
       } catch (e) {
-        setErr(e.message);
-        classes = [];
+        setPermErr(`接口清单加载失败：${e.message}`);
+        return;
       }
     }
     const s = new Set();
@@ -153,6 +153,7 @@ export default function Groups() {
   });
 
   const savePerm = async () => {
+    if (!permClasses || !permFor) return;
     setSaving(true);
     setPermErr('');
     try {
@@ -292,9 +293,7 @@ export default function Groups() {
             勾选该组可用的接口（支持整类全选）。接口一旦被任何组勾选，就只有勾选它的组（登录后）能调用；
             未被任何组勾选的接口对所有人公开；admin 组默认全部权限，无需在此设置。
           </Typography>
-          {!permClasses ? (
-            <CircularProgress size={24} />
-          ) : permClasses.map((c) => (
+          {!permClasses ? (permErr ? null : <CircularProgress size={24} />) : permClasses.map((c) => (
             <Box key={c.cls} sx={{ mb: 2 }}>
               <Stack direction="row" spacing={1} sx={{ mb: 0.5, alignItems: 'center' }}>
                 <Checkbox size="small"
@@ -328,7 +327,7 @@ export default function Groups() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setPermFor(null)}>取消</Button>
-          <Button variant="contained" onClick={savePerm} disabled={saving}>
+          <Button variant="contained" onClick={savePerm} disabled={saving || !permClasses}>
             {saving ? '保存中...' : `保存${selected.size > 0 ? `（已选 ${selected.size} 个）` : '（清空权限）'}`}
           </Button>
         </DialogActions>

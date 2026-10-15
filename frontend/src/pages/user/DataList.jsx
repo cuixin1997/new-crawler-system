@@ -7,7 +7,7 @@ import DownloadIcon from '@mui/icons-material/Download';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
-import { DataGrid } from '@mui/x-data-grid';
+import { DataGrid, gridFilteredSortedRowIdsSelector, useGridApiRef } from '@mui/x-data-grid';
 import { api, fetchApis, getLoginUser } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast } from '../../feedback.jsx';
@@ -90,6 +90,7 @@ function exportCsv(source, rows) {
 
 export default function DataList() {
   const toast = useToast();
+  const gridApiRef = useGridApiRef();
   const isAdmin = getLoginUser().group === 'admin';
   const sources = useMemo(() => SOURCES.filter((s) => !s.adminOnly || isAdmin), [isAdmin]);
   const [tab, setTab] = useState(0);
@@ -136,7 +137,12 @@ export default function DataList() {
           <Stack direction="row" spacing={1}>
             <Button variant="outlined" startIcon={<RefreshIcon />} onClick={load}>刷新</Button>
             <Button variant="outlined" startIcon={<DownloadIcon />} disabled={!rows}
-              onClick={() => { exportCsv(source, rows); toast(`已导出 ${rows.length} 行到 CSV`); }}>
+              onClick={() => {
+                const exportRows = gridFilteredSortedRowIdsSelector(gridApiRef)
+                  .map((id) => gridApiRef.current.getRow(id));
+                exportCsv(source, exportRows);
+                toast(`已导出 ${exportRows.length} 行到 CSV`);
+              }}>
               导出 CSV
             </Button>
           </Stack>
@@ -181,6 +187,7 @@ export default function DataList() {
                 />
               </Stack>
               <DataGrid
+                apiRef={gridApiRef}
                 rows={visible}
                 columns={columns}
                 sx={{ flex: 1, minWidth: 900 }}

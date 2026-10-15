@@ -591,7 +591,7 @@ export default function Tasks() {
               </Stack>
             </Box>
           ) : (
-            <TextField label="任务名称" value={form.name} slotProps={{ input: { maxLength: 100 } }}
+            <TextField label="任务名称" value={form.name} slotProps={{ htmlInput: { maxLength: 100 } }}
               onChange={(e) => setForm({ ...form, name: e.target.value })} />
           )}
           <TextField select label="业务（执行器按业务接单）" value={form.bizCode}
@@ -658,7 +658,7 @@ export default function Tasks() {
           <DialogTitle>编辑任务：#{editFor.id}</DialogTitle>
           <DialogContent sx={{ display: 'grid', gap: 2 }}>
             {editErr && <Alert severity="error" sx={{ whiteSpace: 'pre-line' }} onClose={() => setEditErr('')}>{editErr}</Alert>}
-            <TextField label="任务名称" value={editForm.name} slotProps={{ input: { maxLength: 100 } }}
+            <TextField label="任务名称" value={editForm.name} slotProps={{ htmlInput: { maxLength: 100 } }}
               onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
             <Typography variant="body2" color="text.secondary">
               业务 {editFor.bizCode} · {levelOf(editFor.level).label}{editFor.level > 0 ? ` · 上级 #${editFor.parentId}` : ''}（业务与级别不可改）

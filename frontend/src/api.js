@@ -72,5 +72,9 @@ export function api(service, params = {}, opts = {}) {
 export function fetchApis() {
   return fetch(`${BASE}/apis`)
     .then((r) => r.json())
-    .then((j) => (j.ret === 200 ? j.data : []));
+    .then((j) => {
+      if (j.ret !== 200) throw Object.assign(new Error(j.msg || `ret=${j.ret}`), { ret: j.ret });
+      if (!Array.isArray(j.data)) throw new Error('接口清单格式错误');
+      return j.data;
+    });
 }

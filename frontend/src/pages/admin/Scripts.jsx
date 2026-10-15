@@ -162,18 +162,32 @@ export default function Scripts() {
     setExp({ scriptId: row.id, name: row.name, info: null, selVersion: row.latestVersion, selFile: null, content: '', editing: false, saving: false });
     try {
       const info = await api('Script.Info', { id: row.id });
-      setExp((e) => ({ ...e, info }));
+      setExp((e) => e?.scriptId === row.id ? { ...e, info } : e);
     } catch (e) {
       setErr(e.message);
-      setExp(null);
+      setExp((current) => current?.scriptId === row.id ? null : current);
+    }
+  };
+
+  const selectVersion = async (version) => {
+    const scriptId = exp.scriptId;
+    setExp((e) => ({ ...e, selVersion: version, info: null, selFile: null, content: '', editing: false }));
+    try {
+      const info = await api('Script.Info', { id: scriptId, version });
+      setExp((e) => e?.scriptId === scriptId && e.selVersion === version ? { ...e, info } : e);
+    } catch (e) {
+      setErr(e.message);
+      setExp((current) => current?.scriptId === scriptId && current.selVersion === version ? null : current);
     }
   };
 
   const pickFile = async (path) => {
+    const { scriptId, selVersion } = exp;
     setExp((e) => ({ ...e, selFile: path, content: '', editing: false }));
     try {
-      const f = await api('Script.File', { id: exp.scriptId, version: exp.selVersion, path });
-      setExp((e) => ({ ...e, content: f.content }));
+      const f = await api('Script.File', { id: scriptId, version: selVersion, path });
+      setExp((e) => e?.scriptId === scriptId && e.selVersion === selVersion && e.selFile === path
+        ? { ...e, content: f.content } : e);
     } catch (e) {
       setErr(e.message);
     }
@@ -398,21 +412,22 @@ export default function Scripts() {
       <Dialog open={!!exp} onClose={() => setExp(null)} maxWidth="md">
         <DialogTitle>版本与文件：{exp?.name}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
+          {exp && !exp.info && <CircularProgress size={24} />}
           {exp?.info && (
             <>
               <Stack direction="row" spacing={2} alignItems="center">
                 <TextField select label="版本" sx={{ width: 140 }} value={exp.selVersion}
-                  onChange={(e) => setExp({ ...exp, selVersion: Number(e.target.value), selFile: null, content: '', editing: false })}>
+                  onChange={(e) => selectVersion(Number(e.target.value))}>
                   {exp.info.versions.map((v) => (
-                    <MenuItem key={v} value={v}>{v === exp.info.version ? `v${v}（当前）` : `v${v}`}</MenuItem>
+                    <MenuItem key={v} value={v}>{v === exp.info.latestVersion ? `v${v}（当前）` : `v${v}`}</MenuItem>
                   ))}
                 </TextField>
                 <Typography variant="body2" color="text.secondary">
-                  {exp.info.fileCount} 个文件 · {fmtSize(exp.info.size)} · 发布 {fmtTime(exp.info.publishedAt)} · {exp.info.publishedBy}
+                  {exp.info.fileCount} 个文件 · {fmtSize(exp.info.size)} · 发布 {fmtTime(exp.info.publishedAt)} · {exp.info.createdBy}
                   {exp.info.remark ? ` · ${exp.info.remark}` : ''}
                 </Typography>
                 <Box sx={{ flexGrow: 1 }} />
-                {exp.selVersion !== exp.info.version && (
+                {exp.selVersion < exp.info.latestVersion && (
                   <Button size="small" variant="contained" color="warning" onClick={rollback}>回滚到此版</Button>
                 )}
               </Stack>
@@ -440,19 +455,19 @@ export default function Scripts() {
                         {exp.editing ? (
                           <>
                             <Button size="small" onClick={() => pickFile(exp.selFile)}>放弃</Button>
-                            <Button size="small" variant="contained" disabled={expBusy || exp.selVersion !== exp.info.version} onClick={saveFile}>
+                            <Button size="small" variant="contained" disabled={expBusy || exp.selVersion !== exp.info.latestVersion} onClick={saveFile}>
                               {expBusy ? '保存中...' : '保存为新版本'}
                             </Button>
                           </>
                         ) : (
                           <Button size="small" variant="outlined"
-                            disabled={exp.selVersion !== exp.info.version}
+                            disabled={exp.selVersion !== exp.info.latestVersion}
                             onClick={() => setExp({ ...exp, editing: true })}>
                             编辑
                           </Button>
                         )}
                       </Stack>
-                      {exp.selVersion !== exp.info.version && (
+                      {exp.selVersion !== exp.info.latestVersion && (
                         <Alert severity="warning" sx={{ py: 0.5 }}>历史版本只读（可回滚）；编辑请切到当前版本</Alert>
                       )}
                       <TextField multiline size="medium" value={exp.content} onChange={(e) => setExp({ ...exp, content: e.target.value })}
