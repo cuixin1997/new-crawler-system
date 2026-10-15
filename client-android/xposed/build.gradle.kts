@@ -22,8 +22,8 @@ android {
 }
 
 dependencies {
-    // Xposed API 由框架在运行时注入，仅编译期可见
-    compileOnly(files("libs/libxposed-api-100.aar"))
+    // Xposed API 由框架在运行时注入，仅编译期可见（libxposed API 102，Maven Central）
+    compileOnly("io.github.libxposed:api:102.0.0")
     // 只为编译 OkHttp 镜像拦截器（目标 App 自带 OkHttp，运行时用它的类）
     compileOnly("com.squareup.okhttp3:okhttp:4.12.0")
 }

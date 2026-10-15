@@ -4,8 +4,13 @@ capabilities=[hook]（在 /ui/ 编辑脚本包时勾选）。设备要求：
 root + LSPosed 装伴生模块（client-android/xposed/ 产出的 xposed-debug.apk）
 并勾选目标应用；目标 App 发起 OkHttp 请求时，请求/响应会被镜像到执行器。
 
-本演示等一条 URL 含 api.example.com/v1/login 的镜像流量，取出其中的字段。
-没有真机 HOOK 环境时，可用反向端口模拟模块推一条同 URL 的流量（见 README）。
+参数（业务默认参数里配）：
+    host   URL 包含匹配，空=不限（默认 ""）
+    path   URL 包含匹配，空=不限（默认 ""）
+    timeout 等待秒数（默认 30）
+
+提示：微信等大厂 App 的 OkHttp 类名已混淆，类名 hook 对它们无效；
+选未混淆的目标 App（自研/中小厂 App 通常直接用 okhttp3）。
 """
 
 import json
@@ -19,15 +24,21 @@ class DemoDetailTask(BaseTask):
     def run(self):
         hook = self.hook
         hook.clear()  # 丢弃缓冲里的旧流量，只等本任务触发的
-        self.log("开始等待目标 App 的登录请求镜像…")
-        data = json.loads(hook.wait("api.example.com", "/v1/login", 30))
-        req = data["request"]
-        resp = data["response"]
+        host = str(self.params.get("host", ""))
+        path = str(self.params.get("path", ""))
+        timeout = int(self.params.get("timeout", 30))
+        self.log(f"开始等待目标 App 流量镜像（host={host!r} path={path!r}，至多 {timeout}s）…")
+        data = json.loads(hook.wait(host, path, timeout))
+        req, resp = data["request"], data["response"]
         self.log(f"截获 {req['method']} {req['url']} -> HTTP {resp['status']}")
-        body = json.loads(resp["body"] or "{}")
+        try:
+            body = json.loads(resp.get("body") or "{}")
+        except ValueError:
+            body = {}
         return {
             "app": data.get("app"),
             "url": req["url"],
             "status": resp["status"],
-            "token": body.get("token", ""),
+            "reqBodyHead": str(req.get("body", ""))[:200],
+            "respBodyHead": str(resp.get("body", ""))[:400],
         }
