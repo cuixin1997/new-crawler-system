@@ -1,31 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Alert, Box, Card, CardContent, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, CircularProgress } from '@mui/material';
 import AssignmentIcon from '@mui/icons-material/Assignment';
 import PlayCircleIcon from '@mui/icons-material/PlayCircle';
 import ErrorOutlineOutlinedIcon from '@mui/icons-material/ErrorOutlineOutlined';
 import SensorsIcon from '@mui/icons-material/Sensors';
 import { api } from './api.js';
-
-function Stat({ icon, label, value, color = 'primary', onClick }) {
-  return (
-    <Card
-      sx={{
-        flex: '1 1 200px', minWidth: 200,
-        cursor: onClick ? 'pointer' : 'default',
-        '&:hover': onClick ? { boxShadow: 4 } : {},
-      }}
-      onClick={onClick}
-    >
-      <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 2, py: 2 }}>
-        <Box sx={{ color: `${color}.main` }}>{icon}</Box>
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>{value}</Typography>
-          <Typography variant="body2" color="text.secondary">{label}</Typography>
-        </Box>
-      </CardContent>
-    </Card>
-  );
-}
+import StatCard from './StatCard.jsx';
 
 /**
  * 任务/设备统计行（两个概览页共用）：Task.List + Device.List 前端聚合。
@@ -63,10 +43,10 @@ export default function CrawlerStats({ onNav }) {
   const nav = (t) => (onNav ? () => onNav(t) : undefined);
   return (
     <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
-      <Stat icon={<AssignmentIcon />} label="任务总数" value={stat.total} onClick={nav('tasks')} />
-      <Stat icon={<PlayCircleIcon />} label="运行中" value={stat.running} color="warning" onClick={nav('tasks')} />
-      <Stat icon={<ErrorOutlineOutlinedIcon />} label="失败任务" value={stat.fail} color="error" onClick={nav('tasks')} />
-      <Stat icon={<SensorsIcon />} label="在线设备" value={`${stat.online} / ${stat.devices}`} color="success" onClick={nav('devices')} />
+      <StatCard icon={<AssignmentIcon />} label="任务总数" value={stat.total} onClick={nav('tasks')} />
+      <StatCard icon={<PlayCircleIcon />} label="运行中" value={stat.running} color="warning" onClick={nav('tasks')} />
+      <StatCard icon={<ErrorOutlineOutlinedIcon />} label="失败任务" value={stat.fail} color="error" onClick={nav('tasks')} />
+      <StatCard icon={<SensorsIcon />} label="在线设备" value={`${stat.online} / ${stat.devices}`} color="success" onClick={nav('devices')} />
     </Box>
   );
 }

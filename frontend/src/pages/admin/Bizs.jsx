@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, MenuItem, Stack, TextField,
 } from '@mui/material';
 import AddBusinessIcon from '@mui/icons-material/AddBusiness';
@@ -109,9 +109,11 @@ export default function Bizs() {
       />
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       <Card>
-        <CardContent sx={{ height: 560 }}>
+        <CardContent sx={{ height: 560, display: 'flex', flexDirection: 'column' }}>
           {!rows ? (
-            <CircularProgress />
+            <Box sx={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CircularProgress />
+            </Box>
           ) : (
             <DataGrid
               rows={rows.map((b) => ({ ...b, op: '' }))}
@@ -120,7 +122,7 @@ export default function Bizs() {
               initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
               localeText={gridLocaleText}
               disableRowSelectionOnClick
-              sx={{ border: 'none', height: 480 }}
+              sx={{ border: 'none', flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
@@ -128,7 +130,7 @@ export default function Bizs() {
 
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>{form.id ? '编辑业务' : '新建业务'}</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {formErr && <Alert severity="error">{formErr}</Alert>}
           <TextField label="业务编码（2-64 位字母/数字/下划线/横线，唯一）" size="small"
             value={form.code} disabled={!!form.id}

@@ -209,9 +209,11 @@ export default function Devices() {
         </Typography>
       )}
       <Card>
-        <CardContent sx={{ height: 560 }}>
+        <CardContent sx={{ height: 560, display: 'flex', flexDirection: 'column' }}>
           {!rows ? (
-            <CircularProgress />
+            <Box sx={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CircularProgress />
+            </Box>
           ) : (
             <DataGrid
               rows={rows.map((d) => ({ ...d, op: '' }))}
@@ -220,7 +222,7 @@ export default function Devices() {
               initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
               localeText={gridLocaleText}
               disableRowSelectionOnClick
-              sx={{ border: 'none', height: 480 }}
+              sx={{ border: 'none', flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
@@ -230,7 +232,7 @@ export default function Devices() {
         {obStep === 'form' ? (
           <>
             <DialogTitle>接入新设备</DialogTitle>
-            <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+            <DialogContent sx={{ display: 'grid', gap: 2 }}>
               {obErr && <Alert severity="error">{obErr}</Alert>}
               <TextField label="设备账号（给执行器专用，至少 2 位）" size="small"
                 value={obForm.username} onChange={(e) => setObForm({ ...obForm, username: e.target.value })}
@@ -258,13 +260,13 @@ export default function Devices() {
         ) : (
           <>
             <DialogTitle>接入指引：{obResult?.username}</DialogTitle>
-            <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+            <DialogContent sx={{ display: 'grid', gap: 2 }}>
               <Alert severity="success">账号已创建。把下面的信息配置到执行器，连上后设备会自动出现在列表里。</Alert>
               <Box>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
                   <Typography variant="subtitle2">第 1 步 · 登录拿 token（已自动获取，下面报文可直接用）</Typography>
                 </Stack>
-                <Box sx={{ bgcolor: '#f8f9fb', border: '1px solid #e3e8ee', borderRadius: 1, p: 1.2, fontFamily: 'Consolas,monospace', fontSize: 12.5, wordBreak: 'break-all' }}>
+                <Box sx={{ bgcolor: 'grey.50', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.25, fontFamily: 'Consolas,monospace', fontSize: 13, wordBreak: 'break-all' }}>
                   {`curl "${obHost}/?s=Auth.Login&username=${obResult?.username}&password=${obResult?.password}"`}
                 </Box>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.5, flexWrap: 'wrap' }}>
@@ -282,7 +284,7 @@ export default function Devices() {
                       name: obResult?.name, types: obResult?.types,
                     }), 'hello 报文')}>复制报文</Button>
                 </Stack>
-                <Box sx={{ bgcolor: '#1e242c', color: '#a9dc76', borderRadius: 1, p: 1.2, fontFamily: 'Consolas,monospace', fontSize: 12.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                <Box sx={{ bgcolor: 'terminal.bg', color: 'terminal.text', borderRadius: 1, p: 1.25, fontFamily: 'Consolas,monospace', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
                   {JSON.stringify({
                     action: 'hello', token: obResult?.token || '<第1步返回的data.token>',
                     name: obResult?.name, types: obResult?.types,
@@ -299,12 +301,12 @@ export default function Devices() {
                   onChange={(e) => setObHost(e.target.value)} sx={{ mb: 1 }}
                   helperText={`默认已填服务端局域网地址，ws 端口 ${wsPort}；换了网络环境请改成对应 IP`} />
                 <Stack direction="row" spacing={2} alignItems="flex-start">
-                  <Box sx={{ p: 1, bgcolor: '#fff', border: '1px solid #e3e8ee', borderRadius: 1, lineHeight: 0 }}>
+                  <Box sx={{ p: 1, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 1, lineHeight: 0 }}>
                     <QRCodeSVG value={obPayload} size={148} level="M" />
                   </Box>
                   <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Box sx={{ bgcolor: '#f8f9fb', border: '1px solid #e3e8ee', borderRadius: 1, p: 1,
-                      fontFamily: 'Consolas,monospace', fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+                    <Box sx={{ bgcolor: 'grey.50', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1,
+                      fontFamily: 'Consolas,monospace', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
                       maxHeight: 120, overflow: 'auto', mb: 0.5 }}>
                       {obPayload}
                     </Box>

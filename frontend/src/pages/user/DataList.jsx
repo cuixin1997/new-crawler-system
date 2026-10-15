@@ -149,11 +149,11 @@ export default function DataList() {
         ))}
       </Tabs>
       <Card>
-        <CardContent sx={{ height: 620 }}>
+        <CardContent sx={{ height: 620, display: 'flex', flexDirection: 'column' }}>
           {err ? (
             <Alert severity="error" sx={{ mt: 2 }}>加载失败：{err}</Alert>
           ) : !rows ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', pt: 10 }}>
+            <Box sx={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <CircularProgress />
             </Box>
           ) : (
@@ -190,7 +190,7 @@ export default function DataList() {
                 }}
                 localeText={gridLocaleText}
                 disableRowSelectionOnClick
-                sx={{ border: 'none', height: 540, minWidth: 900 }}
+                sx={{ border: 'none', flex: 1, minWidth: 900 }}
               />
             </>
           )}

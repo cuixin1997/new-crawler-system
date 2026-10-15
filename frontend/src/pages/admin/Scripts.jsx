@@ -313,9 +313,11 @@ export default function Scripts() {
       />
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       <Card>
-        <CardContent sx={{ height: 560 }}>
+        <CardContent sx={{ height: 560, display: 'flex', flexDirection: 'column' }}>
           {!rows ? (
-            <CircularProgress />
+            <Box sx={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CircularProgress />
+            </Box>
           ) : (
             <DataGrid
               rows={rows.map((s) => ({ ...s, op: '' }))}
@@ -324,7 +326,7 @@ export default function Scripts() {
               initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
               localeText={gridLocaleText}
               disableRowSelectionOnClick
-              sx={{ border: 'none', height: 480 }}
+              sx={{ border: 'none', flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
@@ -333,7 +335,7 @@ export default function Scripts() {
       {/* 新建 / 编辑 meta */}
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>{form?.id ? '编辑脚本包（仅 meta，不发版）' : '新建脚本包'}</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {formErr && <Alert severity="error">{formErr}</Alert>}
           {form && (
             <>
@@ -374,7 +376,7 @@ export default function Scripts() {
       {/* 发新版 */}
       <Dialog open={!!pub} onClose={() => setPub(null)} maxWidth="xs" fullWidth>
         <DialogTitle>发新版：{pub?.name}（当前 v{pub?.latestVersion}）</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {pubErr && <Alert severity="error">{pubErr}</Alert>}
           {pub && (
             <>
@@ -400,7 +402,7 @@ export default function Scripts() {
       {/* 版本与文件 */}
       <Dialog open={!!exp} onClose={() => setExp(null)} maxWidth="md" fullWidth>
         <DialogTitle>版本与文件：{exp?.name}</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {exp?.info && (
             <>
               <Stack direction="row" spacing={2} alignItems="center">
@@ -460,7 +462,7 @@ export default function Scripts() {
                       )}
                       <TextField multiline value={exp.content} onChange={(e) => setExp({ ...exp, content: e.target.value })}
                         disabled={!exp.editing} minRows={16} maxRows={20}
-                        InputProps={{ sx: { fontFamily: 'monospace', fontSize: 13 } }} />
+                        slotProps={{ input: { sx: { fontFamily: 'monospace', fontSize: 13 } } }} />
                     </>
                   ) : (
                     <Typography variant="body2" color="text.secondary" sx={{ pt: 4, textAlign: 'center' }}>

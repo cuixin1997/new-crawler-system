@@ -36,7 +36,7 @@ export default function ChangePasswordButton() {
       </Button>
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>修改密码</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {err && <Alert severity="error">{err}</Alert>}
           <TextField label="旧密码" size="small" type="password" value={form.old}
             onChange={(e) => setForm({ ...form, old: e.target.value })} />

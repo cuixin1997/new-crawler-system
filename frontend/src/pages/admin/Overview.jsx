@@ -10,22 +10,8 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import { useNavigate } from 'react-router-dom';
 import { api, fetchApis } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
+import StatCard from '../../StatCard.jsx';
 import CrawlerStats from '../../CrawlerStats.jsx';
-
-function StatCard({ icon, label, value, onClick }) {
-  return (
-    <Card sx={{ flex: '1 1 200px', minWidth: 200, cursor: onClick ? 'pointer' : 'default' }}
-      onClick={onClick}>
-      <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-        <Box sx={{ color: 'primary.main' }}>{icon}</Box>
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>{value}</Typography>
-          <Typography variant="body2" color="text.secondary">{label}</Typography>
-        </Box>
-      </CardContent>
-    </Card>
-  );
-}
 
 export default function Overview() {
   const nav = useNavigate();
@@ -59,7 +45,7 @@ export default function Overview() {
           <StatCard icon={<PeopleIcon />} label="平台用户" value={ov?.users ?? '–'} onClick={() => nav('/admin/users')} />
           <StatCard icon={<GroupWorkIcon />} label="权限组" value={ov?.groups ?? '–'} onClick={() => nav('/admin/groups')} />
           <StatCard icon={<OnlinePredictionIcon />} label="在线会话" value={ov?.online ?? '–'} />
-          <StatCard icon={<RuleIcon color="success" />} label="接口总数" value={apis == null ? '–' : totalApis} />
+          <StatCard icon={<RuleIcon />} label="接口总数" value={apis == null ? '–' : totalApis} color="success" />
         </Box>
       )}
 

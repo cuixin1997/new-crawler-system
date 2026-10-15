@@ -224,9 +224,11 @@ export default function Groups() {
       />
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       <Card>
-        <CardContent sx={{ height: 520 }}>
+        <CardContent sx={{ height: 520, display: 'flex', flexDirection: 'column' }}>
           {!rows ? (
-            <CircularProgress />
+            <Box sx={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CircularProgress />
+            </Box>
           ) : (
             <DataGrid
               rows={rows.map((g) => ({ ...g, id: g.name }))}
@@ -234,7 +236,7 @@ export default function Groups() {
               pageSizeOptions={[10, 25]}
               localeText={gridLocaleText}
               disableRowSelectionOnClick
-              sx={{ border: 'none', height: 440 }}
+              sx={{ border: 'none', flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
@@ -242,7 +244,7 @@ export default function Groups() {
 
       <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>新建权限组</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {addErr && <Alert severity="error">{addErr}</Alert>}
           <TextField label="组名（如：爬虫组）" size="small" value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -259,7 +261,7 @@ export default function Groups() {
 
       <Dialog open={!!descFor} onClose={() => setDescFor(null)} maxWidth="xs" fullWidth>
         <DialogTitle>修改说明：{descFor}</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important' }}>
+        <DialogContent>
           {descErr && <Alert severity="error" sx={{ mb: 2 }}>{descErr}</Alert>}
           <TextField label="组说明" size="small" fullWidth value={desc} onChange={(e) => setDesc(e.target.value)} />
         </DialogContent>
@@ -273,7 +275,7 @@ export default function Groups() {
 
       <Dialog open={!!permFor} onClose={() => setPermFor(null)} maxWidth="md" fullWidth>
         <DialogTitle>设置接口权限：{permFor?.name}</DialogTitle>
-        <DialogContent dividers sx={{ pt: '16px !important', maxHeight: 480, overflow: 'auto' }}>
+        <DialogContent dividers sx={{ maxHeight: 480, overflow: 'auto' }}>
           {permErr && <Alert severity="error" sx={{ mb: 2 }}>{permErr}</Alert>}
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             勾选该组可用的接口（支持整类全选）。接口一旦被任何组勾选，就只有勾选它的组（登录后）能调用；

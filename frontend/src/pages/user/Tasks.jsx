@@ -109,10 +109,10 @@ const parseNames = (text) => {
 const PARAMS_HINT = '每行一个「参数名=值」，如 url=https://example.com/';
 const PARAMS_ERROR = '参数格式：每行一个「参数名=值」，如 url=https://example.com/';
 
-/** DataGrid 空态：区分「还没有任务」与「筛选无结果」 */
+/** DataGrid 空态：区分「还没有任务」与「筛选无结果」（自定义 overlay 不经过自带居中的 GridOverlay 容器，需自行 flex 居中） */
 function EmptyTasksOverlay() {
   return (
-    <Stack spacing={0.5} sx={{ pt: '180px', alignItems: 'center' }}>
+    <Stack spacing={0.5} sx={{ height: '100%', alignItems: 'center', justifyContent: 'center' }}>
       <Typography variant="body2" color="text.secondary">暂无任务</Typography>
       <Typography variant="caption" color="text.secondary">点右上角「提交任务」创建第一个任务</Typography>
     </Stack>
@@ -120,9 +120,10 @@ function EmptyTasksOverlay() {
 }
 function NoMatchOverlay() {
   return (
-    <Stack sx={{ pt: '180px' }}>
-      <Typography variant="body2" color="text.secondary" align="center">没有匹配的任务，换个条件试试</Typography>
-    </Stack>
+    <Typography variant="body2" color="text.secondary"
+      sx={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      没有匹配的任务，换个条件试试
+    </Typography>
   );
 }
 
@@ -506,9 +507,11 @@ export default function Tasks() {
         </Stack>
       )}
       <Card>
-        <CardContent sx={{ height: 600 }}>
+        <CardContent sx={{ height: 600, display: 'flex', flexDirection: 'column' }}>
           {!rows ? (
-            <CircularProgress />
+            <Box sx={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CircularProgress />
+            </Box>
           ) : (
             <DataGrid
               rows={visible.map((t) => ({ ...t, interval: t.intervalSeconds, op: '' }))}
@@ -518,7 +521,7 @@ export default function Tasks() {
               localeText={gridLocaleText}
               disableRowSelectionOnClick
               slots={{ noRowsOverlay: filtering ? NoMatchOverlay : EmptyTasksOverlay }}
-              sx={{ border: 'none', height: 520 }}
+              sx={{ border: 'none', flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
@@ -526,7 +529,7 @@ export default function Tasks() {
 
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle>提交任务</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {formErr && <Alert severity={formErr.includes('创建成功') ? 'warning' : 'error'} sx={{ whiteSpace: 'pre-line' }} onClose={() => setFormErr('')}>{formErr}</Alert>}
           {bizErr && <Alert severity="warning">业务目录加载失败：{bizErr}</Alert>}
           {!bizErr && enabledBizs.length === 0 && (
@@ -621,7 +624,7 @@ export default function Tasks() {
       {editFor && editForm && (
         <Dialog open onClose={() => setEditFor(null)} maxWidth="sm" fullWidth>
           <DialogTitle>编辑任务：#{editFor.id}</DialogTitle>
-          <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+          <DialogContent sx={{ display: 'grid', gap: 2 }}>
             {editErr && <Alert severity="error" sx={{ whiteSpace: 'pre-line' }} onClose={() => setEditErr('')}>{editErr}</Alert>}
             <TextField label="任务名称" size="small" value={editForm.name} slotProps={{ input: { maxLength: 100 } }}
               onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
@@ -669,7 +672,7 @@ export default function Tasks() {
 
       <Dialog open={!!logFor} onClose={() => setLogFor(null)} maxWidth="md" fullWidth>
         <DialogTitle>运行日志：#{logFor?.id} {logFor?.name}</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important' }}>
+        <DialogContent>
           {logErr && <Alert severity="error">{logErr}</Alert>}
           {!logLines ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress /></Box>
@@ -680,7 +683,7 @@ export default function Tasks() {
               const el = logBoxRef.current;
               logStick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
             }}
-              sx={{ maxHeight: 420, overflow: 'auto', bgcolor: '#f6f8fa', borderRadius: 1, p: 1.5, fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.7 }}>
+              sx={{ maxHeight: 420, overflow: 'auto', bgcolor: 'grey.50', borderRadius: 1, p: 1.5, fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.7 }}>
               {logLines.map((l) => (
                 <Box key={l.id}>
                   <Typography component="span" variant="caption" color="text.secondary" sx={{ mr: 1, fontFamily: 'inherit' }}>

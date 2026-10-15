@@ -7,34 +7,23 @@ import GroupWorkIcon from '@mui/icons-material/GroupWork';
 import RuleIcon from '@mui/icons-material/Rule';
 import OnlinePredictionIcon from '@mui/icons-material/OnlinePrediction';
 import { BarChart } from '@mui/x-charts/BarChart';
+import { useTheme } from '@mui/material/styles';
 import { api, fetchApis } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
+import StatCard from '../../StatCard.jsx';
 import { useNavigate } from 'react-router-dom';
 import CrawlerStats from '../../CrawlerStats.jsx';
 
-// 图表三色与下方 chips 语义一致：公开=绿 需登录=橙 限权限组=红
+// 图表三色与下方 chips 语义一致：公开=绿 需登录=橙 限权限组=红（color 存主题色名，取值时经 useTheme 解析）
 const ACCESS_META = {
-  public: { label: '公开', color: '#27ae60' },
-  login: { label: '需登录', color: '#e67e22' },
-  groups: { label: '限权限组', color: '#c0392b' },
+  public: { label: '公开', color: 'success' },
+  login: { label: '需登录', color: 'warning' },
+  groups: { label: '限权限组', color: 'error' },
 };
-
-function StatCard({ icon, label, value, color = 'primary' }) {
-  return (
-    <Card sx={{ flex: '1 1 200px', minWidth: 200 }}>
-      <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-        <Box sx={{ color: `${color}.main` }}>{icon}</Box>
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>{value == null ? '–' : value}</Typography>
-          <Typography variant="body2" color="text.secondary">{label}</Typography>
-        </Box>
-      </CardContent>
-    </Card>
-  );
-}
 
 export default function Dashboard() {
   const nav = useNavigate();
+  const theme = useTheme();
   const [overview, setOverview] = useState(null);
   const [overviewErr, setOverviewErr] = useState('');
   const [overviewErrRet, setOverviewErrRet] = useState(null);
@@ -75,8 +64,8 @@ export default function Dashboard() {
         {overview && (
           <>
             <StatCard icon={<PeopleIcon />} label="平台用户" value={overview.users} />
-            <StatCard icon={<GroupWorkIcon color="warning" />} label="权限组" value={overview.groups} color="warning" />
-            <StatCard icon={<OnlinePredictionIcon color="secondary" />} label="在线会话" value={overview.online} color="secondary" />
+            <StatCard icon={<GroupWorkIcon />} label="权限组" value={overview.groups} color="warning" />
+            <StatCard icon={<OnlinePredictionIcon />} label="在线会话" value={overview.online} color="secondary" />
           </>
         )}
       </Box>
@@ -108,7 +97,7 @@ export default function Dashboard() {
                 xAxis={[{ data: Object.keys(dist).map((k) => ACCESS_META[k].label), scaleType: 'band' }]}
                 series={Object.keys(dist).map((k) => ({
                   label: ACCESS_META[k].label,
-                  color: ACCESS_META[k].color,
+                  color: theme.palette[ACCESS_META[k].color].main,
                   stack: 'total',
                   data: Object.keys(dist).map((key) => (key === k ? dist[key] : null)),
                   barLabel: 'value',

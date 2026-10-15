@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
@@ -166,9 +166,11 @@ export default function Users() {
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       {ok && <Alert severity="success" onClose={() => setOk('')}>{ok}</Alert>}
       <Card>
-        <CardContent sx={{ height: 560 }}>
+        <CardContent sx={{ height: 560, display: 'flex', flexDirection: 'column' }}>
           {!rows ? (
-            <CircularProgress />
+            <Box sx={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CircularProgress />
+            </Box>
           ) : (
             <DataGrid
               rows={rows.map((u) => ({ ...u, id: u.username, op: '', devices: devByUser[u.username] || [] }))}
@@ -177,7 +179,7 @@ export default function Users() {
               initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
               localeText={gridLocaleText}
               disableRowSelectionOnClick
-              sx={{ border: 'none', height: 480 }}
+              sx={{ border: 'none', flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
@@ -185,7 +187,7 @@ export default function Users() {
 
       <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>新建用户</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important', display: 'grid', gap: 2 }}>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {addErr && <Alert severity="error">{addErr}</Alert>}
           <TextField label="用户名（至少 2 位）" size="small" value={form.username}
             onChange={(e) => setForm({ ...form, username: e.target.value })} />
@@ -208,7 +210,7 @@ export default function Users() {
 
       <Dialog open={!!pwdFor} onClose={() => setPwdFor(null)} maxWidth="xs" fullWidth>
         <DialogTitle>重置密码：{pwdFor}</DialogTitle>
-        <DialogContent sx={{ pt: '16px !important' }}>
+        <DialogContent>
           {pwdErr && <Alert severity="error" sx={{ mb: 2 }}>{pwdErr}</Alert>}
           {(devByUser[pwdFor] || []).length > 0 && (
             <Alert severity="warning" sx={{ mb: 2 }}>
