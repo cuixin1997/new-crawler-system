@@ -9,7 +9,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis, getLoginUser } from '../../api.js';
-import { gridLocaleText, centerCols } from '../../gridLocale.js';
+import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast } from '../../feedback.jsx';
 
@@ -184,13 +184,7 @@ export default function DataList() {
               <DataGrid
                 rows={visible}
                 columns={centerCols(columns)}
-                pageSizeOptions={[10, 25, 50]}
-                initialState={{
-                  pagination: { paginationModel: { page: 0, pageSize: 25 } },
-                }}
-                localeText={gridLocaleText}
-                disableRowSelectionOnClick
-                sx={{ border: 'none', flex: 1, minWidth: 900 }}
+                sx={{ flex: 1, minWidth: 900 }}
               />
             </>
           )}

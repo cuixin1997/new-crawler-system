@@ -11,7 +11,7 @@ import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { gridLocaleText, centerCols } from '../../gridLocale.js';
+import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -322,18 +322,14 @@ export default function Scripts() {
             <DataGrid
               rows={rows.map((s) => ({ ...s, op: '' }))}
               columns={centerCols(columns)}
-              pageSizeOptions={[10, 25, 50]}
-              initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
-              localeText={gridLocaleText}
-              disableRowSelectionOnClick
-              sx={{ border: 'none', flex: 1, minWidth: 0 }}
+              sx={{ flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
       </Card>
 
       {/* 新建 / 编辑 meta */}
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs">
         <DialogTitle>{form?.id ? '编辑脚本包（仅 meta，不发版）' : '新建脚本包'}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {formErr && <Alert severity="error">{formErr}</Alert>}
@@ -374,7 +370,7 @@ export default function Scripts() {
       </Dialog>
 
       {/* 发新版 */}
-      <Dialog open={!!pub} onClose={() => setPub(null)} maxWidth="xs" fullWidth>
+      <Dialog open={!!pub} onClose={() => setPub(null)} maxWidth="xs">
         <DialogTitle>发新版：{pub?.name}（当前 v{pub?.latestVersion}）</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {pubErr && <Alert severity="error">{pubErr}</Alert>}
@@ -400,7 +396,7 @@ export default function Scripts() {
       </Dialog>
 
       {/* 版本与文件 */}
-      <Dialog open={!!exp} onClose={() => setExp(null)} maxWidth="md" fullWidth>
+      <Dialog open={!!exp} onClose={() => setExp(null)} maxWidth="md">
         <DialogTitle>版本与文件：{exp?.name}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {exp?.info && (
@@ -460,7 +456,7 @@ export default function Scripts() {
                       {exp.selVersion !== exp.info.version && (
                         <Alert severity="warning" sx={{ py: 0.5 }}>历史版本只读（可回滚）；编辑请切到当前版本</Alert>
                       )}
-                      <TextField multiline value={exp.content} onChange={(e) => setExp({ ...exp, content: e.target.value })}
+                      <TextField multiline size="medium" value={exp.content} onChange={(e) => setExp({ ...exp, content: e.target.value })}
                         disabled={!exp.editing} minRows={16} maxRows={20}
                         slotProps={{ input: { sx: { fontFamily: 'monospace', fontSize: 13 } } }} />
                     </>

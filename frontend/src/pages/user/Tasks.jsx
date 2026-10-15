@@ -16,7 +16,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import ContentCutIcon from '@mui/icons-material/ContentCut';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, getLoginUser } from '../../api.js';
-import { gridLocaleText, centerCols } from '../../gridLocale.js';
+import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -516,18 +516,14 @@ export default function Tasks() {
             <DataGrid
               rows={visible.map((t) => ({ ...t, interval: t.intervalSeconds, op: '' }))}
               columns={centerCols(columns)}
-              pageSizeOptions={[10, 25, 50]}
-              initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
-              localeText={gridLocaleText}
-              disableRowSelectionOnClick
               slots={{ noRowsOverlay: filtering ? NoMatchOverlay : EmptyTasksOverlay }}
-              sx={{ border: 'none', flex: 1, minWidth: 0 }}
+              sx={{ flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
       </Card>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm">
         <DialogTitle>提交任务</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {formErr && <Alert severity={formErr.includes('创建成功') ? 'warning' : 'error'} sx={{ whiteSpace: 'pre-line' }} onClose={() => setFormErr('')}>{formErr}</Alert>}
@@ -622,7 +618,7 @@ export default function Tasks() {
       </Dialog>
 
       {editFor && editForm && (
-        <Dialog open onClose={() => setEditFor(null)} maxWidth="sm" fullWidth>
+        <Dialog open onClose={() => setEditFor(null)} maxWidth="sm">
           <DialogTitle>编辑任务：#{editFor.id}</DialogTitle>
           <DialogContent sx={{ display: 'grid', gap: 2 }}>
             {editErr && <Alert severity="error" sx={{ whiteSpace: 'pre-line' }} onClose={() => setEditErr('')}>{editErr}</Alert>}
@@ -670,7 +666,7 @@ export default function Tasks() {
         </Dialog>
       )}
 
-      <Dialog open={!!logFor} onClose={() => setLogFor(null)} maxWidth="md" fullWidth>
+      <Dialog open={!!logFor} onClose={() => setLogFor(null)} maxWidth="md">
         <DialogTitle>运行日志：#{logFor?.id} {logFor?.name}</DialogTitle>
         <DialogContent>
           {logErr && <Alert severity="error">{logErr}</Alert>}

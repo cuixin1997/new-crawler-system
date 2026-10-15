@@ -6,7 +6,7 @@ import {
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { gridLocaleText, centerCols } from '../../gridLocale.js';
+import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -175,17 +175,13 @@ export default function Users() {
             <DataGrid
               rows={rows.map((u) => ({ ...u, id: u.username, op: '', devices: devByUser[u.username] || [] }))}
               columns={centerCols(columns)}
-              pageSizeOptions={[10, 25, 50]}
-              initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
-              localeText={gridLocaleText}
-              disableRowSelectionOnClick
-              sx={{ border: 'none', flex: 1, minWidth: 0 }}
+              sx={{ flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
       </Card>
 
-      <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="xs">
         <DialogTitle>新建用户</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {addErr && <Alert severity="error">{addErr}</Alert>}
@@ -208,7 +204,7 @@ export default function Users() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={!!pwdFor} onClose={() => setPwdFor(null)} maxWidth="xs" fullWidth>
+      <Dialog open={!!pwdFor} onClose={() => setPwdFor(null)} maxWidth="xs">
         <DialogTitle>重置密码：{pwdFor}</DialogTitle>
         <DialogContent>
           {pwdErr && <Alert severity="error" sx={{ mb: 2 }}>{pwdErr}</Alert>}

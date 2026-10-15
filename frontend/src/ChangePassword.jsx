@@ -34,7 +34,7 @@ export default function ChangePasswordButton() {
       <Button color="inherit" size="small" startIcon={<PasswordIcon />} onClick={() => { setForm({ old: '', neo: '' }); setErr(''); setOpen(true); }}>
         修改密码
       </Button>
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs">
         <DialogTitle>修改密码</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {err && <Alert severity="error">{err}</Alert>}

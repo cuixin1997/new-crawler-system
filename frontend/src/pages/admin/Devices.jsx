@@ -7,7 +7,7 @@ import AddLinkIcon from '@mui/icons-material/AddLink';
 import { QRCodeSVG } from 'qrcode.react';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { gridLocaleText, centerCols } from '../../gridLocale.js';
+import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -218,17 +218,13 @@ export default function Devices() {
             <DataGrid
               rows={rows.map((d) => ({ ...d, op: '' }))}
               columns={centerCols(columns)}
-              pageSizeOptions={[10, 25, 50]}
-              initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
-              localeText={gridLocaleText}
-              disableRowSelectionOnClick
-              sx={{ border: 'none', flex: 1, minWidth: 0 }}
+              sx={{ flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
       </Card>
 
-      <Dialog open={obOpen} onClose={() => setObOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog open={obOpen} onClose={() => setObOpen(false)} maxWidth="sm">
         {obStep === 'form' ? (
           <>
             <DialogTitle>接入新设备</DialogTitle>

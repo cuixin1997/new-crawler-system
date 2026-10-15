@@ -6,7 +6,7 @@ import {
 import AddBusinessIcon from '@mui/icons-material/AddBusiness';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { gridLocaleText, centerCols } from '../../gridLocale.js';
+import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -118,17 +118,13 @@ export default function Bizs() {
             <DataGrid
               rows={rows.map((b) => ({ ...b, op: '' }))}
               columns={centerCols(columns)}
-              pageSizeOptions={[10, 25, 50]}
-              initialState={{ pagination: { paginationModel: { page: 0, pageSize: 25 } } }}
-              localeText={gridLocaleText}
-              disableRowSelectionOnClick
-              sx={{ border: 'none', flex: 1, minWidth: 0 }}
+              sx={{ flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
       </Card>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs">
         <DialogTitle>{form.id ? '编辑业务' : '新建业务'}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {formErr && <Alert severity="error">{formErr}</Alert>}

@@ -7,7 +7,7 @@ import AddIcon from '@mui/icons-material/Add';
 import SecurityIcon from '@mui/icons-material/Security';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
-import { gridLocaleText, centerCols } from '../../gridLocale.js';
+import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -234,15 +234,13 @@ export default function Groups() {
               rows={rows.map((g) => ({ ...g, id: g.name }))}
               columns={centerCols(columns)}
               pageSizeOptions={[10, 25]}
-              localeText={gridLocaleText}
-              disableRowSelectionOnClick
-              sx={{ border: 'none', flex: 1, minWidth: 0 }}
+              sx={{ flex: 1, minWidth: 0 }}
             />
           )}
         </CardContent>
       </Card>
 
-      <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="xs">
         <DialogTitle>新建权限组</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           {addErr && <Alert severity="error">{addErr}</Alert>}
@@ -259,7 +257,7 @@ export default function Groups() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={!!descFor} onClose={() => setDescFor(null)} maxWidth="xs" fullWidth>
+      <Dialog open={!!descFor} onClose={() => setDescFor(null)} maxWidth="xs">
         <DialogTitle>修改说明：{descFor}</DialogTitle>
         <DialogContent>
           {descErr && <Alert severity="error" sx={{ mb: 2 }}>{descErr}</Alert>}
@@ -273,7 +271,7 @@ export default function Groups() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={!!permFor} onClose={() => setPermFor(null)} maxWidth="md" fullWidth>
+      <Dialog open={!!permFor} onClose={() => setPermFor(null)} maxWidth="md">
         <DialogTitle>设置接口权限：{permFor?.name}</DialogTitle>
         <DialogContent dividers sx={{ maxHeight: 480, overflow: 'auto' }}>
           {permErr && <Alert severity="error" sx={{ mb: 2 }}>{permErr}</Alert>}

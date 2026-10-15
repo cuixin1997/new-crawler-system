@@ -61,7 +61,7 @@ export default function FeedbackProvider({ children }) {
             {toastState?.msg}
           </Alert>
         </Snackbar>
-        <Dialog open={!!confirmState?.open} onClose={() => settle(false)} maxWidth="xs" fullWidth>
+        <Dialog open={!!confirmState?.open} onClose={() => settle(false)} maxWidth="xs">
           <DialogTitle>{confirmState?.title}</DialogTitle>
           <DialogContent>
             <DialogContentText sx={{ whiteSpace: 'pre-line' }}>{confirmState?.content}</DialogContentText>

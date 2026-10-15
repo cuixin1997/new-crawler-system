@@ -1,5 +1,12 @@
 import { createTheme } from '@mui/material/styles';
+import { gridLocaleText } from './gridLocale.js';
 
+/**
+ * 全局主题与组件默认值。
+ * 原则：全站一致的配置只在这里定义一次，页面里只写「与默认值不同」的部分。
+ * 当前全局默认：DataGrid（中文文案/分页 10·25·50/初始每页 25/点行不选中/无边框）、
+ * TextField size="small"、Dialog fullWidth、Chip size="small"、DialogContent 顶部间距 16px。
+ */
 export default createTheme({
   palette: {
     mode: 'light',
@@ -25,6 +32,30 @@ export default createTheme({
           '.MuiDialogTitle-root + &': { paddingTop: 16 },
         },
       },
+    },
+    // 全站表格统一：中文文案、分页档位、初始每页 25、点行不选中、去外框。
+    // 需要不同的页面显式传参覆盖（如 Groups 用 [10, 25]）
+    MuiDataGrid: {
+      defaultProps: {
+        localeText: gridLocaleText,
+        pageSizeOptions: [10, 25, 50],
+        initialState: { pagination: { paginationModel: { page: 0, pageSize: 25 } } },
+        disableRowSelectionOnClick: true,
+      },
+      styleOverrides: {
+        root: { border: 'none' },
+      },
+    },
+    // 管理台密度：输入框统一小尺寸（个别需要大的显式传 size）
+    MuiTextField: {
+      defaultProps: { size: 'small' },
+    },
+    // 弹窗统一贴边撑满，宽度档位由各弹窗的 maxWidth 决定
+    MuiDialog: {
+      defaultProps: { fullWidth: true },
+    },
+    MuiChip: {
+      defaultProps: { size: 'small' },
     },
   },
 });
