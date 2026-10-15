@@ -131,7 +131,7 @@ export default function Tasks() {
   const toast = useToast();
   const confirm = useConfirm();
   const isAdmin = getLoginUser().group === 'admin';
-  const [tab, setTab] = useState(-1); // -1 全部 / 0 跟 / 1 一级 / 2 二级
+  const [tab, setTab] = useState(0); // 0 跟 / 1 一级 / 2 二级 / -1 全部
   const [rows, setRows] = useState(null);
   const [devices, setDevices] = useState([]);
   const [deviceErr, setDeviceErr] = useState('');
@@ -517,8 +517,8 @@ export default function Tasks() {
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <Tabs value={tab} onChange={(_, v) => { setTab(v); setRows(null); setChildOf(null); }}>
-          <Tab label="全部" value={-1} />
           {LEVELS.map((l) => <Tab key={l.value} label={l.label} value={l.value} />)}
+          <Tab label="全部" value={-1} />
         </Tabs>
         <TextField
           placeholder="搜索：名称 / 业务 / ID" sx={{ width: 230 }} value={q}
