@@ -7,7 +7,6 @@ import AddIcon from '@mui/icons-material/Add';
 import SecurityIcon from '@mui/icons-material/Security';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis } from '../../api.js';
-import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -232,7 +231,7 @@ export default function Groups() {
           ) : (
             <DataGrid
               rows={rows.map((g) => ({ ...g, id: g.name }))}
-              columns={centerCols(columns)}
+              columns={columns}
               pageSizeOptions={[10, 25]}
               sx={{ flex: 1, minWidth: 0 }}
             />

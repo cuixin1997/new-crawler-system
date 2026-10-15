@@ -7,7 +7,6 @@ import AddLinkIcon from '@mui/icons-material/AddLink';
 import { QRCodeSVG } from 'qrcode.react';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -217,7 +216,7 @@ export default function Devices() {
           ) : (
             <DataGrid
               rows={rows.map((d) => ({ ...d, op: '' }))}
-              columns={centerCols(columns)}
+              columns={columns}
               sx={{ flex: 1, minWidth: 0 }}
             />
           )}

@@ -6,7 +6,6 @@ import {
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -174,7 +173,7 @@ export default function Users() {
           ) : (
             <DataGrid
               rows={rows.map((u) => ({ ...u, id: u.username, op: '', devices: devByUser[u.username] || [] }))}
-              columns={centerCols(columns)}
+              columns={columns}
               sx={{ flex: 1, minWidth: 0 }}
             />
           )}

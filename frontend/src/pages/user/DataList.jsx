@@ -9,7 +9,6 @@ import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, fetchApis, getLoginUser } from '../../api.js';
-import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast } from '../../feedback.jsx';
 
@@ -183,7 +182,7 @@ export default function DataList() {
               </Stack>
               <DataGrid
                 rows={visible}
-                columns={centerCols(columns)}
+                columns={columns}
                 sx={{ flex: 1, minWidth: 900 }}
               />
             </>

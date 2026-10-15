@@ -11,7 +11,6 @@ import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
-import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -321,7 +320,7 @@ export default function Scripts() {
           ) : (
             <DataGrid
               rows={rows.map((s) => ({ ...s, op: '' }))}
-              columns={centerCols(columns)}
+              columns={columns}
               sx={{ flex: 1, minWidth: 0 }}
             />
           )}

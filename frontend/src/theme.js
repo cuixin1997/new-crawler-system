@@ -33,8 +33,8 @@ export default createTheme({
         },
       },
     },
-    // 全站表格统一：中文文案、分页档位、初始每页 25、点行不选中、去外框。
-    // 需要不同的页面显式传参覆盖（如 Groups 用 [10, 25]）
+    // 全站表格统一：中文文案、分页档位、初始每页 25、点行不选中、去外框、单元格与表头一律居中。
+    // 需要不同的页面显式传参覆盖（如 Groups 用 [10, 25]）；个别列要左/右对齐需用 sx 显式覆盖
     MuiDataGrid: {
       defaultProps: {
         localeText: gridLocaleText,
@@ -43,7 +43,17 @@ export default createTheme({
         disableRowSelectionOnClick: true,
       },
       styleOverrides: {
-        root: { border: 'none' },
+        root: {
+          border: 'none',
+          // 与内置 .cell--textLeft 同结构选择器，styleOverrides 注入在后故稳定生效
+          '& .MuiDataGrid-cell': {
+            justifyContent: 'center',
+            textAlign: 'center',
+          },
+          '& .MuiDataGrid-columnHeaderTitleContainer': {
+            justifyContent: 'center',
+          },
+        },
       },
     },
     // 管理台密度：输入框统一小尺寸（个别需要大的显式传 size）

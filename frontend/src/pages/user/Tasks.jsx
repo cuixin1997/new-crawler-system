@@ -16,7 +16,6 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import ContentCutIcon from '@mui/icons-material/ContentCut';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, getLoginUser } from '../../api.js';
-import { centerCols } from '../../gridLocale.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -515,7 +514,7 @@ export default function Tasks() {
           ) : (
             <DataGrid
               rows={visible.map((t) => ({ ...t, interval: t.intervalSeconds, op: '' }))}
-              columns={centerCols(columns)}
+              columns={columns}
               slots={{ noRowsOverlay: filtering ? NoMatchOverlay : EmptyTasksOverlay }}
               sx={{ flex: 1, minWidth: 0 }}
             />
