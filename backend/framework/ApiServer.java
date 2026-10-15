@@ -109,7 +109,12 @@ public class ApiServer {
                 return;
             }
             // 前端静态资源（frontend 构建产物）：/ui/ 或 /ui/index.html
-            if ("/ui".equals(path) || "/ui/".equals(path) || path.startsWith("/ui/")) {
+            if ("/ui".equals(path)) {
+                ex.getResponseHeaders().set("Location", "/ui/");
+                ex.sendResponseHeaders(302, -1);
+                return;
+            }
+            if ("/ui/".equals(path) || path.startsWith("/ui/")) {
                 serveUi(ex, path);
                 return;
             }

@@ -322,6 +322,9 @@ public final class AuthManager {
         if (low.startsWith("database.")) {
             return eff("groups", List.of(ADMIN_GROUP), "内置（数据库管理接口仅 admin 组）");
         }
+        if (low.equals("task.executorlist") || low.equals("task.setexecutors")) {
+            return eff("groups", List.of(ADMIN_GROUP), "内置（执行器任务授权仅 admin 组）");
+        }
         // 爬虫任务/脚本仓库模块：登录用户可用（Task/Biz/Script 的写操作与 Device 管理接口在业务层另校验 admin 组）
         if (low.startsWith("task.") || low.startsWith("biz.") || low.startsWith("device.") || low.startsWith("script.")) {
             return eff("login", List.of(), "内置（爬虫任务模块，登录用户可用）");
@@ -510,6 +513,8 @@ public final class AuthManager {
         if (ADMIN_USER.equals(username)) throw new ApiException("内置管理员 admin 不可删除");
         User u = findUser(username);
         if (u == null) throw new ApiException("用户不存在：" + username);
+        // 执行器授权按用户名存储；删除账号时一并撤销，避免同名新账号继承旧授权。
+        Db.execute("DELETE FROM crawler_task_executor WHERE username = ?", u.username);
         users.remove(u);
         sessions.values().removeIf(s -> s.username.equals(u.username));
         LOGIN_FAILS.remove(u.username);

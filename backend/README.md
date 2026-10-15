@@ -228,6 +228,7 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 消息为 UTF-8 JSON 文本帧）。接入四步：
 
 1. 调 `Auth.Login` 拿 token（**给执行器用专用账号**——平台单点在线，同一账号再登录会互踢）
+   管理员须在任务管理页为该账号授权任务；对跟任务授权会覆盖其下级任务。任务提交人和 admin 账号可执行自己的/全部任务。
 2. 连接 `ws://主机:8081`，发 hello 完成注册（服务端 10 秒内未收到 hello 会断开）
 3. 收到 `run` 就执行任务，过程中发 `log` 流式上报日志，结束时发 `status`
 4. 需要派生下级任务时发 `spawn`；连接保活靠协议级 Ping/Pong（服务端 30 秒一探，75 秒无响应断开）
@@ -237,7 +238,7 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 | 设备→服务端 | `{"action":"hello","token":"...","name":"设备名","types":["业务编码",...]}` | 注册；types 为支持的业务编码，空 = 接受任意业务 |
 | 设备→服务端 | `{"action":"log","taskId":1,"lines":["行1","行2"]}` | 追加运行日志（单条上限 2000 字） |
 | 设备→服务端 | `{"action":"status","taskId":1,"status":"success","message":"..."}` | 结束回报，status 为 success/fail |
-| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 申报下级任务（level=父+1，最多到 2级）；保护上限：单父任务 500 个子任务、全库 10000 个任务 |
+| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 仅认证设备可对当前分配给自己的执行中父任务申报下级任务（level=父+1，最多到 2级）；保护上限：单父任务 500 个子任务、全库 10000 个任务 |
 | 服务端→设备 | `{"action":"welcome","deviceId":1,"name":"..."}` | 注册成功 |
 | 服务端→设备 | `{"action":"run","taskId":1,"name":"...","bizCode":"...","level":0,"parentTaskId":0,"timeoutSeconds":600,"params":{...}}` | 派单（超时不回报会被判失败） |
 | 服务端→设备 | `{"action":"spawned","parentTaskId":1,"taskId":9,"message":""}` | spawn 回执（taskId=0 表示被拒，看 message） |
@@ -247,6 +248,7 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 没有可用设备时任务排队等待。设备重启后重连即恢复，身份按设备名归一（首次自动注册）。
 **设备名须全局唯一**：同名新连接接入会替换旧连接（半开连接因此自愈），旧连接执行中的任务会被判失败——
 多台执行器请分别配置不同 name。
+设备名会绑定首次注册的账号；其他账号使用同名设备会被拒绝。普通执行器账号只会收到自己提交或管理员明确授权的任务。
 
 > 给执行器开发者的完整对接文档（逐消息字段表、保活与断线重连、调度规则、Python 最小示例、限制速查）：
 > [docs/执行器对接文档.md](docs/执行器对接文档.md)
@@ -271,12 +273,15 @@ java -cp out SampleWorker worker1 worker123
 # 建业务（admin）：demo_list / demo_detail，见「业务管理」页
 # 提交跟任务（10 秒一轮）
 ?s=Task.Submit&name=列表采集&bizCode=demo_list&level=0&intervalSeconds=10&params={"url":"https://example.com/"}
+# 若跟任务由 admin 提交、执行器使用 worker1 专用账号：管理员在任务页该行点「授权执行器账号」填写 worker1；
+# 或调用 Task.SetExecutors（id=跟任务 ID，usernames=worker1）。授权自动覆盖它的 1/2 级子任务。
 
 # 编辑任务（不传的项不改；改间隔后未在执行中的任务从现在起按新间隔重排下次执行时间）
 ?s=Task.Update&id=1&name=列表采集-改名&intervalSeconds=3600&timeoutSeconds=300
 ```
 
 > 接口层提示：`Task.*` / `Biz.List` / `Device.List` 需登录（框架内置规则）；
+> `Task.ExecutorList/Task.SetExecutors` 仅 admin 组，用于按任务授权独立执行器账号；
 > `Biz.Save/Biz.Del/Device.SetEnabled/Device.Del` 仅 admin 组；
 > `Script.*` 同为登录可用，其中 Save/Enable/Rollback/Del 仅 admin 组。
 > 通过 `/mcp` 接入的 AI 同样能提交/管理任务（Task_submit 等 tool 自动出现）。

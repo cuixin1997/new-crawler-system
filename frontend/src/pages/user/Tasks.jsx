@@ -10,6 +10,7 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import PauseIcon from '@mui/icons-material/Pause';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import DeleteIcon from '@mui/icons-material/Delete';
+import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
@@ -154,6 +155,11 @@ export default function Tasks() {
   const [editForm, setEditForm] = useState(null); // {name, params, runMode, intervalVal, intervalUnit, timeoutSec}
   const [editErr, setEditErr] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+  const [grantFor, setGrantFor] = useState(null);
+  const [grantUsers, setGrantUsers] = useState('');
+  const [grantErr, setGrantErr] = useState('');
+  const [grantLoading, setGrantLoading] = useState(false);
+  const [grantSaving, setGrantSaving] = useState(false);
 
   // 日志弹窗
   const [logFor, setLogFor] = useState(null);
@@ -322,6 +328,36 @@ export default function Tasks() {
     }
   };
 
+  const openGrant = async (row) => {
+    setGrantFor(row);
+    setGrantUsers('');
+    setGrantErr('');
+    setGrantLoading(true);
+    try {
+      const users = await api('Task.ExecutorList', { id: row.id });
+      setGrantUsers(users.join(', '));
+    } catch (e) {
+      setGrantErr(e.message);
+    } finally {
+      setGrantLoading(false);
+    }
+  };
+
+  const saveGrant = async () => {
+    setGrantSaving(true);
+    setGrantErr('');
+    try {
+      await api('Task.SetExecutors', { id: grantFor.id, usernames: grantUsers }, { post: true });
+      setGrantFor(null);
+      toast('执行器授权已保存');
+      setTick((t) => t + 1);
+    } catch (e) {
+      setGrantErr(e.message);
+    } finally {
+      setGrantSaving(false);
+    }
+  };
+
   const openLog = (row) => {
     setLogFor(row);
     setLogLines(null);
@@ -421,7 +457,7 @@ export default function Tasks() {
     ) },
     { field: 'runCount', headerName: '次数', width: 70 },
     { field: 'nextRunAt', headerName: '下次执行', width: 160, renderCell: (p) => <Typography variant="body2" component="span">{p.row.enabled && p.row.status !== 'running' ? fmtTime(p.value) : '-'}</Typography> },
-    { field: 'op', headerName: '操作', width: 200, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: isAdmin ? 240 : 200, sortable: false, renderCell: (p) => (
       <Stack direction="row">
         <Tooltip title="立即执行一次"><span>
           <IconButton size="small" disabled={p.row.status === 'running'}
@@ -435,6 +471,7 @@ export default function Tasks() {
           <Tooltip title="恢复调度"><IconButton size="small" onClick={act('Task.Resume', p.row.id, { success: '已恢复调度' })}><PlayArrowIcon fontSize="small" /></IconButton></Tooltip>
         )}
         <Tooltip title="编辑任务（名称/参数/抓取方式）"><IconButton size="small" onClick={() => openEdit(p.row)}><EditIcon fontSize="small" /></IconButton></Tooltip>
+        {isAdmin && <Tooltip title="授权执行器账号"><IconButton size="small" onClick={() => openGrant(p.row)}><AdminPanelSettingsIcon fontSize="small" /></IconButton></Tooltip>}
         <Tooltip title="运行日志"><IconButton size="small" onClick={() => openLog(p.row)}><ReceiptLongIcon fontSize="small" /></IconButton></Tooltip>
         <Tooltip title={p.row.childCount > 0 ? '有子任务，需先删除子任务' : '删除任务'}><span>
           <IconButton size="small" color="error" disabled={p.row.childCount > 0}
@@ -664,6 +701,22 @@ export default function Tasks() {
           </DialogActions>
         </Dialog>
       )}
+
+      <Dialog open={!!grantFor} onClose={() => setGrantFor(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>执行器授权：#{grantFor?.id} {grantFor?.name}</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
+          <Typography variant="body2" color="text.secondary">
+            输入执行器登录账号，用逗号分隔。授权覆盖此任务及其下级任务；任务提交人和 admin 无需授权。留空可撤销此任务的直接授权。
+          </Typography>
+          {grantErr && <Alert severity="error">{grantErr}</Alert>}
+          <TextField label="执行器账号" value={grantUsers} disabled={grantLoading}
+            placeholder="worker1, worker2" onChange={(e) => setGrantUsers(e.target.value)} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setGrantFor(null)}>取消</Button>
+          <Button variant="contained" disabled={grantLoading || grantSaving} onClick={saveGrant}>保存授权</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={!!logFor} onClose={() => setLogFor(null)} maxWidth="md">
         <DialogTitle>运行日志：#{logFor?.id} {logFor?.name}</DialogTitle>

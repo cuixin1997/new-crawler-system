@@ -174,56 +174,62 @@ public final class ScriptManager {
             throw new ApiException("新建脚本包须提供 zipB64 或 filesJson（更新时不传=仅改 meta 不发新版本）");
         }
         long now = now();
-        Db.txBegin();
-        try {
-            long scriptId;
-            long version;
-            if (id > 0) {
-                Map<String, Object> cur = requireScript(id);
-                String newName = blank(name) ? str(cur.get("name")) : cut(name, 64).trim();
-                String newBiz = blank(bizCode) ? str(cur.get("biz_code")) : cut(bizCode, 64).trim();
-                String lang = resolveLanguage(language, str(cur.get("language")));
-                String entryPath = normPath(blank(entry) ? str(cur.get("entry")) : entry);
-                String caps = capabilities == null ? str(cur.get("capabilities")) : normCaps(capabilities);
-                String newDescr = descr == null ? str(cur.get("descr")) : cut(descr, 255);
-                if (!NAME_PAT.matcher(newName).matches()) {
-                    throw new ApiException("脚本包标识需为 2-64 位字母/数字/下划线/横线");
+        synchronized (Db.class) {
+            Db.txBegin();
+            try {
+                long scriptId;
+                long version;
+                if (id > 0) {
+                    Map<String, Object> cur = requireScript(id);
+                    String newName = blank(name) ? str(cur.get("name")) : cut(name, 64).trim();
+                    String newBiz = blank(bizCode) ? str(cur.get("biz_code")) : cut(bizCode, 64).trim();
+                    String lang = resolveLanguage(language, str(cur.get("language")));
+                    String entryPath = normPath(blank(entry) ? str(cur.get("entry")) : entry);
+                    String caps = capabilities == null ? str(cur.get("capabilities")) : normCaps(capabilities);
+                    String newDescr = descr == null ? str(cur.get("descr")) : cut(descr, 255);
+                    if (!NAME_PAT.matcher(newName).matches()) {
+                        throw new ApiException("脚本包标识需为 2-64 位字母/数字/下划线/横线");
+                    }
+                    requireBizExists(newBiz);
+                    checkUnique(newName, newBiz, id);
+                    // 版本号取历史最大值+1（不能按 latest_version+1：回滚后 latest 停在旧版，
+                    // 再发布会撞历史版本号唯一键）
+                    version = asLong(Db.cell(
+                            "SELECT COALESCE(MAX(version), 0) FROM crawler_script_version WHERE script_id = ?", id)) + 1;
+                    Db.execute("UPDATE crawler_script SET name = ?, biz_code = ?, language = ?, entry = ?,"
+                                    + " capabilities = ?, descr = ?, updated_at = ? WHERE id = ?",
+                            newName, newBiz, lang, entryPath, caps, newDescr, now, id);
+                    scriptId = id;
+                } else {
+                    String newName = cut(name, 64).trim();
+                    String newBiz = cut(bizCode, 64).trim();
+                    if (!NAME_PAT.matcher(newName).matches()) {
+                        throw new ApiException("脚本包标识需为 2-64 位字母/数字/下划线/横线");
+                    }
+                    requireBizExists(newBiz);
+                    checkUnique(newName, newBiz, 0);
+                    String lang = resolveLanguage(language, "python");
+                    String entryPath = normPath(blank(entry) ? "main.py" : entry);
+                    String caps = normCaps(capabilities);
+                    Map<String, Object> r = Db.execute(
+                            "INSERT INTO crawler_script (name, biz_code, language, entry, capabilities,"
+                                    + " latest_version, enabled, descr, created_at, updated_at)"
+                                    + " VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)",
+                            newName, newBiz, lang, entryPath, caps, cut(descr, 255), now, now);
+                    scriptId = asLong(r.get("insertId"));
+                    version = 1;
                 }
-                requireBizExists(newBiz);
-                checkUnique(newName, newBiz, id);
-                // 版本号取历史最大值+1（不能按 latest_version+1：回滚后 latest 停在旧版，
-                // 再发布会撞历史版本号唯一键）
-                version = asLong(Db.cell(
-                        "SELECT COALESCE(MAX(version), 0) FROM crawler_script_version WHERE script_id = ?", id)) + 1;
-                Db.execute("UPDATE crawler_script SET name = ?, biz_code = ?, language = ?, entry = ?,"
-                                + " capabilities = ?, descr = ?, updated_at = ? WHERE id = ?",
-                        newName, newBiz, lang, entryPath, caps, newDescr, now, id);
-                scriptId = id;
-            } else {
-                String newName = cut(name, 64).trim();
-                String newBiz = cut(bizCode, 64).trim();
-                if (!NAME_PAT.matcher(newName).matches()) {
-                    throw new ApiException("脚本包标识需为 2-64 位字母/数字/下划线/横线");
+                if (files != null) insertVersion(scriptId, version, files, remark, username, now);
+                Db.txCommit();
+                return scriptId;
+            } catch (RuntimeException e) {
+                try {
+                    Db.txRollback();
+                } catch (RuntimeException rollbackError) {
+                    e.addSuppressed(rollbackError);
                 }
-                requireBizExists(newBiz);
-                checkUnique(newName, newBiz, 0);
-                String lang = resolveLanguage(language, "python");
-                String entryPath = normPath(blank(entry) ? "main.py" : entry);
-                String caps = normCaps(capabilities);
-                Map<String, Object> r = Db.execute(
-                        "INSERT INTO crawler_script (name, biz_code, language, entry, capabilities,"
-                                + " latest_version, enabled, descr, created_at, updated_at)"
-                                + " VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)",
-                        newName, newBiz, lang, entryPath, caps, cut(descr, 255), now, now);
-                scriptId = asLong(r.get("insertId"));
-                version = 1;
+                throw e;
             }
-            if (files != null) insertVersion(scriptId, version, files, remark, username, now);
-            Db.txCommit();
-            return scriptId;
-        } catch (RuntimeException e) {
-            Db.txRollback();
-            throw e;
         }
     }
 
@@ -383,8 +389,8 @@ public final class ScriptManager {
         if (keep == null) return;
         long threshold = asLong(keep);
         Db.execute("DELETE FROM crawler_script_file WHERE version_id IN"
-                + " (SELECT id FROM crawler_script_version WHERE script_id = ? AND version <= ?)", scriptId, threshold);
-        Db.execute("DELETE FROM crawler_script_version WHERE script_id = ? AND version <= ?", scriptId, threshold);
+                + " (SELECT id FROM crawler_script_version WHERE script_id = ? AND version < ?)", scriptId, threshold);
+        Db.execute("DELETE FROM crawler_script_version WHERE script_id = ? AND version < ?", scriptId, threshold);
     }
 
     /** zip 包解析：防 Zip Slip（..、绝对路径、盘符），限类型/大小/数量，内容按 UTF-8 文本读入 */

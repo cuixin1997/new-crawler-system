@@ -64,6 +64,7 @@ public class Task extends Api {
         ));
         rules.put("spawn", List.of(
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id（当前执行的 run 的 taskId）"),
+                new ApiParam("device").max(64).desc("执行器设备名（须与 Pull 时一致；缺省=登录账号名）"),
                 new ApiParam("name").max(128).desc("子任务名，缺省为 父任务名-L<级别>"),
                 new ApiParam("bizCode").max(64).desc("业务编码，缺省继承父任务"),
                 new ApiParam("params").max(4000).desc("任务参数 JSON 对象串，如 {\"url\":\"https://...\"}"),
@@ -80,6 +81,13 @@ public class Task extends Api {
                 new ApiParam("taskId").type("int").require(true).desc("任务 id"),
                 new ApiParam("lines").require(true).max(8000).desc("日志行 JSON 数组串，如 [\"行1\",\"行2\"]；单条≤2000 字、单次≤100 条"),
                 new ApiParam("device").max(64).desc("设备名（缺省=登录账号名）")
+        ));
+        rules.put("executorlist", List.of(
+                new ApiParam("id").type("int").require(true).desc("任务 id（仅 admin 可查看）")
+        ));
+        rules.put("setexecutors", List.of(
+                new ApiParam("id").type("int").require(true).desc("任务 id（仅 admin 可设置）"),
+                new ApiParam("usernames").max(2000).desc("获授权的执行器账号，逗号分隔；留空撤销直接授权")
         ));
         return rules;
     }
@@ -168,14 +176,15 @@ public class Task extends Api {
     @Desc("拉模式：列出父任务下可执行的子任务（enabled、非 running、pending 一次性或间隔任务），客户端逐个 Pull")
     @ReturnNote("数组：taskId/name/bizCode/level/status/nextRunAt/timeoutSeconds/intervalSeconds/params")
     public Object children() {
-        return TaskManager.childTasks(getLong("parentTaskId"));
+        return TaskManager.childTasks(getUsername(), getLong("parentTaskId"));
     }
 
     @Title("派生子任务")
     @Desc("拉模式：执行器跑完上级任务后申报下级任务（与 WS spawn 同规则：级别=父+1 封顶 2 级、继承父超时与提交人、单父 500 / 全库 10000 上限）")
     @ReturnNote("action=spawned; parentTaskId; taskId 新任务 id（0=被拒）; message 被拒原因（成功为空串）")
     public Object spawn() {
-        return TaskManager.spawnChild(getLong("parentTaskId"), getString("name"), getString("bizCode"),
+        return TaskManager.spawnChild(getUsername(), getString("device") == null ? getUsername() : getString("device"),
+                getLong("parentTaskId"), getString("name"), getString("bizCode"),
                 getString("params"), getLong("intervalSeconds"));
     }
 
@@ -200,9 +209,32 @@ public class Task extends Api {
         return ok();
     }
 
+    @Title("查看执行器授权")
+    @Desc("查看该任务的直接授权账号；上级任务授权自动覆盖下级任务。仅 admin 组可用")
+    @ReturnNote("用户名数组")
+    public Object executorList() {
+        requireAdmin();
+        return TaskManager.executorList(getLong("id"));
+    }
+
+    @Title("设置执行器授权")
+    @Desc("设置可执行该任务及其下级任务的账号；留空撤销该任务的直接授权。仅 admin 组可用")
+    @ReturnNote("ok 已保存")
+    public Object setExecutors() {
+        requireAdmin();
+        String names = getString("usernames");
+        TaskManager.setExecutors(getLong("id"), names == null || names.isBlank()
+                ? List.of() : List.of(names.trim().split("[,，\\s]+")));
+        return ok();
+    }
+
     private boolean isAdmin() {
         AuthManager.User u = AuthManager.findUser(getUsername());
         return u != null && AuthManager.ADMIN_GROUP.equals(u.group);
+    }
+
+    private void requireAdmin() {
+        if (!isAdmin()) throw new ApiException(403, "执行器授权仅 admin 组可管理");
     }
 
     private static Map<String, Object> ok() {
