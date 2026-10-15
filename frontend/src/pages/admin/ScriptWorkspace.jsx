@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControlLabel, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
 import { api } from '../../api.js';
 import { downloadProjectZip } from './scriptZip.js';
+
+const ScriptCodeEditor = lazy(() => import('./ScriptCodeEditor.jsx'));
 
 const TEMPLATE = [
   { path: 'app.py', content: `from base_task import BaseTask
@@ -166,7 +168,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
     .map((f) => `${old.has(f.path) ? '修改' : '新增'} ${f.path}`);
   for (const path of old.keys()) if (!files.some((f) => f.path === path)) changes.push(`删除 ${path}`);
 
-  return <Dialog open onClose={onClose} fullWidth maxWidth="lg">
+  return <Dialog open onClose={onClose} fullWidth maxWidth="xl">
     <DialogTitle>{form?.scriptId ? `编辑脚本项目：${form.name}` : '新建脚本项目'}{draftId ? ` · 草稿 #${draftId}` : ''}</DialogTitle>
     <DialogContent>
       {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
@@ -184,7 +186,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
             control={<Checkbox checked={form.capabilities.includes(cap)} onChange={() => change('capabilities',
               form.capabilities.includes(cap) ? form.capabilities.filter((c) => c !== cap) : [...form.capabilities, cap])} />} />)}
         </Stack>
-        <Stack direction="row" spacing={2} sx={{ minHeight: 380 }}>
+        <Stack direction="row" spacing={2} sx={{ minHeight: '52vh' }}>
           <Box sx={{ width: 250, border: 1, borderColor: 'divider', borderRadius: 1, p: 1, overflow: 'auto' }}>
             <Stack direction="row" spacing={0.5} sx={{ mb: 1 }}>
               <Button size="small" onClick={() => setPathDialog({ mode: 'new', value: '' })}>新建</Button>
@@ -196,9 +198,10 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
               <Button key={f.path} fullWidth size="small" sx={{ justifyContent: 'flex-start', textTransform: 'none' }}
                 variant={selected === f.path ? 'contained' : 'text'} onClick={() => setSelected(f.path)}>{f.path}</Button>)}
           </Box>
-          <TextField multiline fullWidth minRows={17} maxRows={24} label={selected || '选择文件'}
-            value={selectedFile?.content ?? ''} disabled={!selectedFile} onChange={(e) => changeFile(e.target.value)}
-            slotProps={{ input: { sx: { fontFamily: 'monospace', fontSize: 13 } } }} />
+          {selectedFile ? <Suspense fallback={<Box sx={{ flex: 1, p: 2 }}>正在加载代码编辑器…</Box>}>
+            <ScriptCodeEditor path={selected} value={selectedFile.content} files={files}
+              onChange={changeFile} onSave={saveDraft} />
+          </Suspense> : <Box sx={{ flex: 1, p: 2 }}>左侧选择文件开始编辑</Box>}
         </Stack>
         {selectedFile && old.get(selected) !== selectedFile.content && <Box component="details"
           sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 1 }}>
