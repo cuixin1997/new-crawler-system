@@ -292,6 +292,8 @@ java -cp out SampleWorker worker1 worker123
 （暴露 `TaskClass`），页面逻辑放在 `pages/` 的独立 Python 文件中；旧 `main.py` 包继续兼容。
 管理页可在草稿中编辑多个文件、导入或导出 ZIP，发布时把文件、入口和能力声明一起固化为
 完整版本（一业务一包，保留最近 10 版可回滚）。草稿不下发设备；每次发布后设备下次领任务才拉取。
+草稿编辑器为全屏工作区：左侧目录树管理文件和文件夹（新文件夹自动创建 `__init__.py`），
+右侧代码编辑器提供 Python 高亮、项目文件与执行器 API 补全；`Ctrl+S` 保存草稿。
 执行器领到任务按 `Script.Pull` 比对版本拉最新包执行，脚本更新无需碰设备。
 脚本包可声明 `capabilities`（accessibility=无障碍 / hook=OkHttp HOOK），执行器按声明启用能力服务。
 详见 [docs/执行器对接文档.md §11](docs/执行器对接文档.md)，示例包在 `examples/scripts/`，

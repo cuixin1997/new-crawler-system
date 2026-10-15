@@ -133,18 +133,19 @@ export default function ScriptCodeEditor({ path, value, files, onChange, onSave 
     editor.addCommand(instance.KeyMod.CtrlCmd | instance.KeyCode.KeyS, () => saveRef.current());
   };
 
-  return <Box sx={{ minWidth: 0, flex: 1, border: 1, borderColor: 'divider', borderRadius: 1,
+  return <Box sx={{ minWidth: 0, minHeight: 0, flex: 1, borderColor: 'divider',
     overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
     <Box sx={{ px: 1.5, py: 0.6, bgcolor: 'action.hover', borderBottom: 1, borderColor: 'divider' }}>
       <Typography variant="caption" sx={{ fontFamily: 'monospace' }}>{path} · Ctrl+Space 补全 · Ctrl+F 搜索 · Ctrl+S 保存草稿</Typography>
     </Box>
-    <Editor key={path} height="52vh" path={`file:///script-project/${path}`} language={languageFor(path)}
+    <Box sx={{ flex: 1, minHeight: 0 }}><Editor key={path} height="100%"
+      path={`file:///script-project/${path}`} language={languageFor(path)}
       theme={theme.palette.mode === 'dark' ? 'vs-dark' : 'vs'} value={value} onChange={(next) => onChange(next ?? '')}
       onMount={onMount} options={{ automaticLayout: true, fontSize: 14, tabSize: 4, insertSpaces: true,
         minimap: { enabled: false }, scrollBeyondLastLine: false, wordWrap: 'on', lineNumbers: 'on',
         quickSuggestions: true, wordBasedSuggestions: 'matchingDocuments',
         suggestOnTriggerCharacters: true, acceptSuggestionOnEnter: 'on',
         bracketPairColorization: { enabled: true }, stickyScroll: { enabled: false },
-      }} />
+      }} /></Box>
   </Box>;
 }
