@@ -45,8 +45,11 @@ export default createTheme({
       styleOverrides: {
         root: {
           border: 'none',
-          // 与内置 .cell--textLeft 同结构选择器，styleOverrides 注入在后故稳定生效
+          // 与内置 .cell--textLeft 同结构选择器，styleOverrides 注入在后故稳定生效。
+          // v9 单元格默认 display:block，内容贴顶——改 flex 才能水平+垂直双向居中
           '& .MuiDataGrid-cell': {
+            display: 'flex',
+            alignItems: 'center',
             justifyContent: 'center',
             textAlign: 'center',
             // renderCell 里的块级 Stack 不吃 text-align：撑满格宽后自身居中，自定义内容同样自动居中
