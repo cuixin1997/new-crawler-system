@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, FormControl, FormControlLabel, FormGroup, FormLabel, Input,
-  ListItemButton, ListItemText, MenuItem, Stack, TextField, Typography,
+  DialogContent, DialogTitle, FormControl, FormControlLabel, FormGroup, FormLabel, IconButton,
+  Input, ListItemButton, ListItemText, MenuItem, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
 import AddBusinessIcon from '@mui/icons-material/AddBusiness';
+import DeleteIcon from '@mui/icons-material/Delete';
+import EditIcon from '@mui/icons-material/Edit';
+import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
@@ -236,10 +239,11 @@ export default function Scripts() {
 
   const columns = [
     { field: 'id', headerName: 'ID', width: 70 },
-    { field: 'name', headerName: '包标识', width: 140 },
-    { field: 'bizCode', headerName: '业务', width: 140 },
+    // 唯一弹性列：窄视口时表格收窄不出横向滚动条，宽视口时吸收剩余空间
+    { field: 'name', headerName: '包标识', flex: 1, minWidth: 120 },
+    { field: 'bizCode', headerName: '业务', width: 130 },
     { field: 'language', headerName: '语言', width: 80 },
-    { field: 'capabilities', headerName: '能力声明', width: 170, renderCell: (p) => (
+    { field: 'capabilities', headerName: '能力声明', width: 160, renderCell: (p) => (
       <Stack direction="row" spacing={0.5}>
         {(p.value || []).length
           ? p.value.map((c) => <Chip key={c} label={CAP_LABEL[c] || c} size="small" variant="outlined" />)
@@ -253,12 +257,29 @@ export default function Scripts() {
       <Chip label={p.value ? '启用' : '停用'} size="small" color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },
     { field: 'publishedAt', headerName: '发布时间', width: 160, valueFormatter: (v) => fmtTime(v) },
-    { field: 'op', headerName: '操作', width: 260, sortable: false, renderCell: (p) => (
+    // 操作改图标按钮（同任务管理页），4 个文字按钮在 125% 缩放屏上会把整表撑出横向滚动
+    { field: 'op', headerName: '操作', width: 150, sortable: false, renderCell: (p) => (
       <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'center' }}>
-        <Button size="small" variant="contained" startIcon={<UploadFileIcon />} onClick={() => openPublish(p.row)}>发新版</Button>
-        <Button size="small" variant="outlined" onClick={() => openExplorer(p.row)}>版本·文件</Button>
-        <Button size="small" variant="outlined" onClick={() => openEdit(p.row)}>编辑</Button>
-        <Button size="small" color="error" variant="outlined" onClick={del(p.row)}>删除</Button>
+        <Tooltip title="发新版（上传整包 zip）">
+          <IconButton size="small" color="primary" onClick={() => openPublish(p.row)}>
+            <UploadFileIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="版本·文件（浏览 / 在线编辑 / 回滚）">
+          <IconButton size="small" onClick={() => openExplorer(p.row)}>
+            <FolderOpenIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="编辑包信息">
+          <IconButton size="small" onClick={() => openEdit(p.row)}>
+            <EditIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="删除脚本包（连同全部版本）">
+          <IconButton size="small" color="error" onClick={del(p.row)}>
+            <DeleteIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
       </Stack>
     ) },
   ];
