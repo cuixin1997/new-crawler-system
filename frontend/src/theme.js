@@ -49,6 +49,11 @@ export default createTheme({
           '& .MuiDataGrid-cell': {
             justifyContent: 'center',
             textAlign: 'center',
+            // renderCell 里的块级 Stack 不吃 text-align：撑满格宽后自身居中，自定义内容同样自动居中
+            '& > .MuiStack-root': {
+              width: '100%',
+              justifyContent: 'center',
+            },
           },
           '& .MuiDataGrid-columnHeaderTitleContainer': {
             justifyContent: 'center',
