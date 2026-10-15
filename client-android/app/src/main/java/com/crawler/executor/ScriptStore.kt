@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * 脚本包落盘：filesDir/scripts/<bizCode>/meta.json + <version>/...。
@@ -26,15 +27,26 @@ class ScriptStore(context: Context) {
     fun save(bizCode: String, script: JSONObject) {
         val version = script.getInt("version")
         val dir = versionDir(bizCode, version)
-        dir.deleteRecursively()
-        dir.mkdirs()
+        val stage = File(dir.parentFile, "${version}.stage")
+        stage.deleteRecursively()
+        stage.mkdirs()
         val files = script.getJSONArray("files")
+        val fingerprints = mutableListOf<Pair<String, String>>()
         for (i in 0 until files.length()) {
             val f = files.getJSONObject(i)
-            val out = File(dir, f.getString("path"))
+            val path = f.getString("path")
+            val content = f.getString("content")
+            val out = File(stage, path)
+            require(out.canonicalPath.startsWith(stage.canonicalPath + File.separator)) { "非法脚本路径：$path" }
             out.parentFile?.mkdirs()
-            out.writeText(f.getString("content"))
+            out.writeText(content, Charsets.UTF_8)
+            fingerprints.add(path to sha256(content.toByteArray(Charsets.UTF_8)))
         }
+        val manifest = fingerprints.sortedBy { it.first }.joinToString("") { (path, hash) -> "$path:$hash\n" }
+        val actual = sha256(manifest.toByteArray(Charsets.UTF_8))
+        require(actual == script.getString("sha256")) { "脚本包校验失败：$bizCode v$version" }
+        dir.deleteRecursively()
+        require(stage.renameTo(dir)) { "脚本包切换失败：$bizCode v$version" }
         metaFile(bizCode).writeText(
             JSONObject().apply {
                 put("version", version)
@@ -48,6 +60,9 @@ class ScriptStore(context: Context) {
         prune(bizCode, version)
         ExecutorState.log("脚本包已更新：$bizCode v$version（${files.length()} 个文件）")
     }
+
+    private fun sha256(data: ByteArray): String = MessageDigest.getInstance("SHA-256")
+        .digest(data).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     fun scriptDir(bizCode: String): File = versionDir(bizCode, versionOf(bizCode))
 

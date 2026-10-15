@@ -1,6 +1,8 @@
 # Java 编译产物
 out/
 *.class
+__pycache__/
+*.pyc
 
 # 前端（依赖与构建产物，不入库；克隆后 cd frontend && npm install && npm run build）
 frontend/node_modules/

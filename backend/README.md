@@ -288,8 +288,10 @@ java -cp out SampleWorker worker1 worker123
 
 ### 脚本仓库（云端下发脚本包，脚本热更新）
 
-抓取脚本放云端、设备自动下载：/ui/ → 脚本管理上传整包 zip（多文件 Python 工程，
-入口 `main.py` 暴露 `TaskClass`），按业务码绑定（一业务一包），保存即新版本（保留 10 版可回滚）。
+抓取脚本放云端、设备自动下载：/ui/ → 脚本管理创建脚本项目，默认入口 `app.py`
+（暴露 `TaskClass`），页面逻辑放在 `pages/` 的独立 Python 文件中；旧 `main.py` 包继续兼容。
+管理页可在草稿中编辑多个文件、导入或导出 ZIP，发布时把文件、入口和能力声明一起固化为
+完整版本（一业务一包，保留最近 10 版可回滚）。草稿不下发设备；每次发布后设备下次领任务才拉取。
 执行器领到任务按 `Script.Pull` 比对版本拉最新包执行，脚本更新无需碰设备。
 脚本包可声明 `capabilities`（accessibility=无障碍 / hook=OkHttp HOOK），执行器按声明启用能力服务。
 详见 [docs/执行器对接文档.md §11](docs/执行器对接文档.md)，示例包在 `examples/scripts/`，

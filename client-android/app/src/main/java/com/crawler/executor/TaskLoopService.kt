@@ -148,6 +148,9 @@ class TaskLoopService : Service() {
         try {
             val meta = ensureScript(client, bizCode)
                 ?: error("业务 $bizCode 没有可用的脚本包（云端 Script.Pull 失败）")
+            val versionLine = "脚本版本：$bizCode v${meta.optInt("version")}"
+            ExecutorState.log(versionLine)
+            buffer.add(versionLine)
             val language = meta.optString("language", "python")
             if (language != "python") error("暂不支持的语言：$language")
             val caps = meta.optJSONArray("capabilities")?.toSet() ?: emptySet()
