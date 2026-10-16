@@ -1,0 +1,337 @@
+package com.crawler.executor
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Point
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** A small, touch-bounded status window owned by TaskLoopService. */
+class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
+    private val app = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private val windows = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val slop = ViewConfiguration.get(app).scaledTouchSlop
+    private var root: LinearLayout? = null
+    private var bubble: TextView? = null
+    private var panel: LinearLayout? = null
+    private var heading: TextView? = null
+    private var status: TextView? = null
+    private var task: TextView? = null
+    private var counts: TextView? = null
+    private var layout: WindowManager.LayoutParams? = null
+    private var expanded = false
+    private var dockRight = true
+    private var savedY = -1
+    private var latest = ExecutorState.ui.value
+
+    /** Service lifecycle calls this on the main thread; failure never stops the executor. */
+    fun show(): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ExecutorState.log("悬浮窗显示失败：请从主线程调用")
+            return false
+        }
+        if (!Settings.canDrawOverlays(app)) {
+            ExecutorState.log("悬浮窗未显示：尚未允许显示在其他应用上层")
+            return false
+        }
+        if (root != null) return true
+        val view = buildWindow()
+        val safe = usableScreen()
+        val width = desiredWidth(safe)
+        val params = WindowManager.LayoutParams(
+            width,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            android.graphics.PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = if (dockRight) safe.right - width else safe.left
+            y = if (savedY >= 0) savedY else safe.top + dp(88)
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+            }
+            title = "爬虫执行器状态"
+        }
+        root = view
+        layout = params
+        render(latest)
+        return try {
+            windows.addView(view, params)
+            view.post { if (root === view) clampPosition() }
+            true
+        } catch (error: RuntimeException) {
+            clearViews()
+            ExecutorState.log("悬浮窗显示失败：${error.javaClass.simpleName}")
+            false
+        }
+    }
+
+    fun update(state: ExecutorState.Ui) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            latest = state
+            render(state)
+        } else {
+            main.post { latest = state; render(state) }
+        }
+    }
+
+    fun hide() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { hide() }
+            return
+        }
+        val view = root ?: return
+        savedY = layout?.y ?: savedY
+        try {
+            windows.removeViewImmediate(view)
+        } catch (_: RuntimeException) {
+            // Permission revocation or WindowManager may already have removed it.
+        } finally {
+            clearViews()
+        }
+    }
+
+    private fun buildWindow(): LinearLayout {
+        val outer = LinearLayout(app).apply {
+            orientation = LinearLayout.VERTICAL
+            elevation = dp(10).toFloat()
+            clipToOutline = true
+        }
+        bubble = label("待机\n展开", 12f, Color.WHITE).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(3), dp(5), dp(3), dp(5))
+            background = rounded(Color.rgb(29, 44, 65), 22)
+            contentDescription = "执行器状态，点按展开，拖动移动"
+            setOnClickListener { setExpanded(true) }
+            setOnTouchListener(DragTouchListener())
+        }
+        outer.addView(bubble, LinearLayout.LayoutParams(-1, dp(52)))
+
+        panel = LinearLayout(app).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(10))
+            background = rounded(Color.rgb(29, 44, 65), 16)
+            visibility = if (expanded) View.VISIBLE else View.GONE
+        }
+        val header = LinearLayout(app).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "执行器悬浮窗，拖动移动，点按收起"
+            setOnClickListener { setExpanded(false) }
+            setOnTouchListener(DragTouchListener())
+        }
+        heading = label("● 爬虫执行器", 14f, Color.WHITE).apply {
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        header.addView(heading, LinearLayout.LayoutParams(0, dp(40), 1f))
+        header.addView(action("收起", Color.rgb(64, 83, 108)) { setExpanded(false) },
+            LinearLayout.LayoutParams(dp(48), dp(34)))
+        panel!!.addView(header, LinearLayout.LayoutParams(-1, -2))
+        status = label("未启动", 13f, Color.WHITE).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        panel!!.addView(status, LinearLayout.LayoutParams(-1, -2))
+        task = label("当前无任务", 12f, Color.rgb(203, 213, 225)).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(5), 0, dp(5))
+        }
+        panel!!.addView(task, LinearLayout.LayoutParams(-1, -2))
+        counts = label("成功 0 · 失败 0", 12f, Color.rgb(203, 213, 225))
+        panel!!.addView(counts, LinearLayout.LayoutParams(-1, -2))
+        val actions = LinearLayout(app).apply { setPadding(0, dp(9), 0, 0) }
+        actions.addView(action("打开", Color.rgb(48, 106, 173)) {
+            try {
+                app.startActivity(Intent(app, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                })
+            } catch (error: RuntimeException) {
+                ExecutorState.log("打开执行器失败：${error.javaClass.simpleName}")
+            }
+        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        actions.addView(action("停止", Color.rgb(124, 57, 65)) { onStop() },
+            LinearLayout.LayoutParams(0, dp(40), 1f))
+        panel!!.addView(actions, LinearLayout.LayoutParams(-1, -2))
+        outer.addView(panel, LinearLayout.LayoutParams(-1, -2))
+        bubble!!.visibility = if (expanded) View.GONE else View.VISIBLE
+        return outer
+    }
+
+    private fun render(state: ExecutorState.Ui) {
+        val active = state.running || state.preparing
+        bubble?.text = when {
+            state.preparing -> "准备\n展开"
+            state.running && state.currentTask.isNotBlank() -> "执行\n展开"
+            state.running -> "运行\n展开"
+            else -> "待机\n展开"
+        }
+        bubble?.background = rounded(
+            if (active) Color.rgb(28, 78, 70) else Color.rgb(71, 85, 105), 22)
+        bubble?.contentDescription = "执行器：${state.status}，点按展开，拖动移动"
+        heading?.setTextColor(if (active) Color.rgb(134, 239, 172) else Color.rgb(203, 213, 225))
+        status?.text = state.status.ifBlank { if (active) "运行中" else "未启动" }
+        task?.text = state.currentTask.ifBlank { "当前无任务" }
+        counts?.text = "成功 ${state.taskOk} · 失败 ${state.taskFail}"
+    }
+
+    private fun setExpanded(value: Boolean) {
+        expanded = value
+        bubble?.visibility = if (value) View.GONE else View.VISIBLE
+        panel?.visibility = if (value) View.VISIBLE else View.GONE
+        val params = layout ?: return
+        val safe = usableScreen()
+        params.width = desiredWidth(safe)
+        params.x = if (dockRight) safe.right - params.width else safe.left
+        updateLayout()
+        root?.post { clampPosition() }
+    }
+
+    private inner class DragTouchListener : View.OnTouchListener {
+        private var downX = 0f
+        private var downY = 0f
+        private var initialX = 0
+        private var initialY = 0
+        private var dragged = false
+
+        override fun onTouch(view: View, event: MotionEvent): Boolean {
+            val params = layout ?: return false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    initialX = params.x
+                    initialY = params.y
+                    dragged = false
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (!dragged && (abs(dx) > slop || abs(dy) > slop)) dragged = true
+                    if (dragged) {
+                        params.x = initialX + dx.roundToInt()
+                        params.y = initialY + dy.roundToInt()
+                        clampPosition()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragged) {
+                        val safe = usableScreen()
+                        dockRight = params.x + params.width / 2 >= safe.centerX()
+                        params.x = if (dockRight) safe.right - params.width else safe.left
+                        clampPosition()
+                    } else {
+                        view.performClick()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> return true
+            }
+            return false
+        }
+    }
+
+    private fun clampPosition() {
+        val view = root ?: return
+        val params = layout ?: return
+        val safe = usableScreen()
+        val width = params.width.coerceAtLeast(1)
+        val height = view.height.takeIf { it > 0 } ?: dp(if (expanded) 204 else 52)
+        params.x = params.x.coerceIn(safe.left, (safe.right - width).coerceAtLeast(safe.left))
+        params.y = params.y.coerceIn(safe.top, (safe.bottom - height).coerceAtLeast(safe.top))
+        savedY = params.y
+        updateLayout()
+    }
+
+    private fun updateLayout() {
+        val view = root ?: return
+        val params = layout ?: return
+        try {
+            windows.updateViewLayout(view, params)
+        } catch (error: RuntimeException) {
+            hide()
+            ExecutorState.log("悬浮窗已关闭：${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun usableScreen(): Rect {
+        val screen = if (Build.VERSION.SDK_INT >= 30) {
+            val metrics = windows.maximumWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            Rect(0, 0, metrics.bounds.width(),
+                (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(dp(52)))
+        } else {
+            val size = Point()
+            @Suppress("DEPRECATION")
+            windows.defaultDisplay.getSize(size)
+            Rect(0, 0, size.x, size.y)
+        }
+        val margin = dp(6)
+        return Rect(margin, margin, (screen.right - margin).coerceAtLeast(margin + 1),
+            (screen.bottom - margin).coerceAtLeast(margin + 1))
+    }
+
+    private fun desiredWidth(safe: Rect): Int =
+        dp(if (expanded) 244 else 56).coerceAtMost(safe.width()).coerceAtLeast(1)
+
+    private fun label(text: String, size: Float, color: Int): TextView = TextView(app).apply {
+        this.text = text
+        textSize = size
+        setTextColor(color)
+        includeFontPadding = false
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun action(text: String, color: Int, onClick: () -> Unit): TextView =
+        label(text, 13f, Color.WHITE).apply {
+            gravity = Gravity.CENTER
+            background = rounded(color, 8)
+            isClickable = true
+            isFocusable = false
+            contentDescription = text
+            setOnClickListener { onClick() }
+        }
+
+    private fun rounded(color: Int, radius: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun clearViews() {
+        root = null
+        bubble = null
+        panel = null
+        heading = null
+        status = null
+        task = null
+        counts = null
+        layout = null
+    }
+
+    private fun dp(value: Int): Int = (value * app.resources.displayMetrics.density).roundToInt()
+}

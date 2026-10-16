@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -27,6 +28,8 @@ class TaskLoopService : Service() {
         private const val NOTIF_ID = 1
         const val ACTION_START = "com.crawler.executor.START"
         const val ACTION_BOOT_START = "com.crawler.executor.BOOT_START"
+        const val ACTION_RECOVER = "com.crawler.executor.RECOVER"
+        private const val ACTION_OPTIONS = "com.crawler.executor.OPTIONS"
         const val ACTION_STOP = "com.crawler.executor.STOP"
 
         @Volatile
@@ -42,14 +45,37 @@ class TaskLoopService : Service() {
         }
 
         private fun startService(context: Context, action: String) {
+            setDesiredRunning(context, true)
             val intent = Intent(context, TaskLoopService::class.java).setAction(action)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
             else context.startService(intent)
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, TaskLoopService::class.java).setAction(ACTION_STOP))
+            setDesiredRunning(context, false)
+            RootWatchdog.disarm(context.applicationContext)
+            ExecutorState.update { it.copy(watchdogStatus = RootWatchdog.status()) }
+            context.startService(Intent(context, TaskLoopService::class.java).setAction(ACTION_STOP)
+                .putExtra("intentRecorded", true))
         }
+
+        fun refreshOptions(context: Context) {
+            if (!Config.load(context.getSharedPreferences("config", Context.MODE_PRIVATE)).rootWatchdog) {
+                RootWatchdog.disarm(context.applicationContext)
+            }
+            if (running) {
+                context.startService(Intent(context, TaskLoopService::class.java).setAction(ACTION_OPTIONS))
+            }
+        }
+
+        private fun setDesiredRunning(context: Context, desired: Boolean) {
+            // STOP 必须在发 Intent 前落盘；意外退出后的旧恢复请求也要遵守用户的停止操作。
+            context.getSharedPreferences("runtime", Context.MODE_PRIVATE).edit()
+                .putBoolean("desiredRunning", desired).commit()
+        }
+
+        private fun desiredRunning(context: Context): Boolean =
+            context.getSharedPreferences("runtime", Context.MODE_PRIVATE).getBoolean("desiredRunning", false)
     }
 
     private lateinit var store: ScriptStore
@@ -58,12 +84,26 @@ class TaskLoopService : Service() {
     @Volatile private var loopThread: Thread? = null
     private var restartAfterStop = false
     private var restartPrepareAccessibility = false
+    private lateinit var overlay: ExecutorOverlay
+    private var overlayVisible = false
+    private val statusTick = object : Runnable {
+        override fun run() {
+            refreshOverlay()
+            val status = RootWatchdog.status()
+            if (ExecutorState.ui.value.watchdogStatus != status) {
+                ExecutorState.update { it.copy(watchdogStatus = status) }
+            }
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         Capability.init(this)
         store = ScriptStore(this)
+        overlay = ExecutorOverlay(this) { ExecutorStartup.stop(this) }
         HookReceiver.start()
+        mainHandler.post(statusTick)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -71,6 +111,9 @@ class TaskLoopService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                // 公开 stop() 已记录意图；不能由排队的旧 STOP 覆盖更晚 start() 写入的 true。
+                if (!intent.getBooleanExtra("intentRecorded", false)) setDesiredRunning(this, false)
+                RootWatchdog.disarm(applicationContext)
                 restartAfterStop = false
                 loopFlag.set(false)
                 running = false
@@ -82,7 +125,22 @@ class TaskLoopService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_OPTIONS -> {
+                if (running) {
+                    refreshOverlay()
+                    val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
+                    RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
+                } else stopSelf(startId)
+                return if (running) START_STICKY else START_NOT_STICKY
+            }
+
             else -> {
+                val recoveryToken = intent?.getStringExtra("watchdogToken")
+                if (!desiredRunning(this) || (intent?.action == ACTION_RECOVER &&
+                        (recoveryToken == null || !RootWatchdog.isArmed(this, recoveryToken)))) {
+                    if (!running) stopSelf(startId)
+                    return if (running) START_STICKY else START_NOT_STICKY
+                }
                 // Android 15 不允许 BOOT_COMPLETED 启动 dataSync；自动化执行器使用已声明用途的
                 // specialUse，保持用户配置的 UI 自动化/HOOK 通道，较旧系统继续用 dataSync。
                 val notification = notify("执行器运行中")
@@ -112,12 +170,34 @@ class TaskLoopService : Service() {
         running = false
         loopThread?.interrupt()
         loopThread = null
+        mainHandler.removeCallbacks(statusTick)
+        overlay.hide()
+        overlayVisible = false
         HookReceiver.stop()
         ExecutorState.update {
             it.copy(running = false, preparing = false,
                 status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
         }
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlay.hide()
+        overlayVisible = false
+        refreshOverlay()
+    }
+
+    private fun refreshOverlay() {
+        val show = Config.load(getSharedPreferences("config", MODE_PRIVATE)).showOverlay &&
+            (running || ExecutorState.ui.value.preparing)
+        if (show && android.provider.Settings.canDrawOverlays(this)) {
+            if (!overlayVisible) overlayVisible = overlay.show()
+            if (overlayVisible) overlay.update(ExecutorState.ui.value)
+        } else if (overlayVisible) {
+            overlay.hide()
+            overlayVisible = false
+        }
     }
 
     // ---------------- 主循环 ----------------
@@ -174,6 +254,7 @@ class TaskLoopService : Service() {
                 check(result.connected) { result.message }
             }
             if (!loopFlag.get()) return
+            RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
             val device = cfg.deviceName.ifBlank { cfg.username }
             val client = CloudClient(cfg.serverUrl)
             ExecutorState.update { it.copy(running = true, status = "初始化 Python…") }
@@ -218,6 +299,8 @@ class TaskLoopService : Service() {
             // 停止或取消开机准备，不作为启动故障报告。
         } catch (e: Exception) {
             if (!loopFlag.get()) return
+            setDesiredRunning(this, false)
+            RootWatchdog.disarm(applicationContext)
             ExecutorState.log("执行器无法启动：${e.message}")
             ExecutorState.update { it.copy(running = false, status = "无法启动：${e.message}") }
         }

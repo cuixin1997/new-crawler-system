@@ -2,9 +2,12 @@ package com.crawler.executor
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -192,6 +195,28 @@ fun CapabilityCard(state: ExecutorState.Ui) {
                 else "HOOK 接收通道：未运行（启动执行器后开启）",
                 color = if (hook) Color(0xFF2E7D32) else Color(0xFFB36B00),
             )
+            val overlayAllowed = remember(refresh) { Settings.canDrawOverlays(context) }
+            Text(
+                if (overlayAllowed) "悬浮窗权限：已允许"
+                else "悬浮窗权限：未允许",
+                color = if (overlayAllowed) Color(0xFF2E7D32) else Color(0xFFB36B00),
+            )
+            if (!overlayAllowed) {
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "打开悬浮窗设置失败：${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("授权悬浮窗") }
+            }
+            Text(state.watchdogStatus)
+            Text("ROOT 守护约 2 秒检查进程；手动停止会关闭守护", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = {
                 try {
                     context.startActivity(
@@ -242,6 +267,8 @@ fun ConfigTab(padding: PaddingValues) {
     var autoStartOnOpen by remember { mutableStateOf(cfg.autoStartOnOpen) }
     var autoStartOnBoot by remember { mutableStateOf(cfg.autoStartOnBoot) }
     var autoRootAccessibility by remember { mutableStateOf(cfg.autoRootAccessibility) }
+    var showOverlay by remember { mutableStateOf(cfg.showOverlay) }
+    var rootWatchdog by remember { mutableStateOf(cfg.rootWatchdog) }
     var msg by remember { mutableStateOf("") }
 
     Column(
@@ -307,6 +334,23 @@ fun ConfigTab(padding: PaddingValues) {
             Switch(checked = autoRootAccessibility, onCheckedChange = { autoRootAccessibility = it })
         }
         Text("无 ROOT 或只运行 HTTP 脚本时，可关闭自动开启无障碍。修改后请保存配置。")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("显示全局悬浮窗", modifier = Modifier.weight(1f))
+            Switch(checked = showOverlay, onCheckedChange = { showOverlay = it })
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("ROOT 进程守护", modifier = Modifier.weight(1f))
+            Switch(checked = rootWatchdog, onCheckedChange = { rootWatchdog = it })
+        }
+        Text("悬浮窗需在状态页授权。ROOT 守护约 2 秒检查进程，异常退出后尝试恢复；手动停止会关闭守护。")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = {
                 Config(
@@ -319,8 +363,11 @@ fun ConfigTab(padding: PaddingValues) {
                     autoStartOnOpen = autoStartOnOpen,
                     autoStartOnBoot = autoStartOnBoot,
                     autoRootAccessibility = autoRootAccessibility,
+                    showOverlay = showOverlay,
+                    rootWatchdog = rootWatchdog,
                 ).save(prefs)
                 msg = "已保存"
+                TaskLoopService.refreshOptions(context)
                 ExecutorStartup.onConfigSaved(context)
             }) { Text("保存配置") }
             OutlinedButton(onClick = {

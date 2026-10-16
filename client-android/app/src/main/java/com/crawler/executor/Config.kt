@@ -13,6 +13,8 @@ data class Config(
     val autoStartOnOpen: Boolean = true,
     val autoStartOnBoot: Boolean = true,
     val autoRootAccessibility: Boolean = true,
+    val showOverlay: Boolean = true,
+    val rootWatchdog: Boolean = true,
 ) {
     fun save(prefs: SharedPreferences) {
         prefs.edit()
@@ -25,6 +27,8 @@ data class Config(
             .putBoolean("autoStartOnOpen", autoStartOnOpen)
             .putBoolean("autoStartOnBoot", autoStartOnBoot)
             .putBoolean("autoRootAccessibility", autoRootAccessibility)
+            .putBoolean("showOverlay", showOverlay)
+            .putBoolean("rootWatchdog", rootWatchdog)
             .apply()
     }
 
@@ -43,6 +47,8 @@ data class Config(
             autoStartOnOpen = prefs.getBoolean("autoStartOnOpen", true),
             autoStartOnBoot = prefs.getBoolean("autoStartOnBoot", true),
             autoRootAccessibility = prefs.getBoolean("autoRootAccessibility", true),
+            showOverlay = prefs.getBoolean("showOverlay", true),
+            rootWatchdog = prefs.getBoolean("rootWatchdog", true),
         )
     }
 }

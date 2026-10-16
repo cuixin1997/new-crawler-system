@@ -12,6 +12,7 @@ object ExecutorState {
         val running: Boolean = false,
         val preparing: Boolean = false,
         val rootResult: RootAccessibility.Result? = null,
+        val watchdogStatus: String = "ROOT 守护未启用",
         val status: String = "未启动",
         val currentTask: String = "",
         val taskOk: Int = 0,
