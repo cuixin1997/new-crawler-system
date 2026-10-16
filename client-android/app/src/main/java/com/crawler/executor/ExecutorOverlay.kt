@@ -1,7 +1,9 @@
 package com.crawler.executor
 
 import android.content.Context
+import android.content.ComponentCallbacks
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
@@ -41,6 +43,13 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
     private var dockRight = true
     private var savedY = -1
     private var latest = ExecutorState.ui.value
+    private var callbacksRegistered = false
+    private var refreshPending = false
+    private var appliedGeometry: List<Int>? = null
+    private val configurationCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) = scheduleBoundsRefresh()
+        override fun onLowMemory() = Unit
+    }
 
     /** Service lifecycle calls this on the main thread; failure never stops the executor. */
     fun show(): Boolean {
@@ -65,12 +74,17 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             android.graphics.PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            // x/y are local to the system-inset parent frame, not the physical display.
+            gravity = Gravity.TOP or Gravity.LEFT
             x = if (dockRight) safe.right - width else safe.left
             y = if (savedY >= 0) savedY else safe.top + dp(88)
             if (Build.VERSION.SDK_INT >= 28) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                setFitInsetsTypes(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                setFitInsetsIgnoringVisibility(true)
             }
             title = "爬虫执行器状态"
         }
@@ -79,7 +93,11 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         render(latest)
         return try {
             windows.addView(view, params)
-            view.post { if (root === view) clampPosition() }
+            appliedGeometry = listOf(params.x, params.y, params.width, params.height)
+            app.registerComponentCallbacks(configurationCallbacks)
+            callbacksRegistered = true
+            view.requestApplyInsets()
+            scheduleBoundsRefresh()
             true
         } catch (error: RuntimeException) {
             clearViews()
@@ -118,6 +136,15 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
             orientation = LinearLayout.VERTICAL
             elevation = dp(10).toFloat()
             clipToOutline = true
+            setOnApplyWindowInsetsListener { _, insets ->
+                scheduleBoundsRefresh()
+                insets
+            }
+            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                    scheduleBoundsRefresh()
+                }
+            }
         }
         bubble = label("待机\n展开", 12f, Color.WHITE).apply {
             gravity = Gravity.CENTER
@@ -195,6 +222,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         status?.text = state.status.ifBlank { if (active) "运行中" else "未启动" }
         task?.text = state.currentTask.ifBlank { "当前无任务" }
         counts?.text = "成功 ${state.taskOk} · 失败 ${state.taskFail}"
+        scheduleBoundsRefresh()
     }
 
     private fun setExpanded(value: Boolean) {
@@ -205,8 +233,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         val safe = usableScreen()
         params.width = desiredWidth(safe)
         params.x = if (dockRight) safe.right - params.width else safe.left
-        updateLayout()
-        root?.post { clampPosition() }
+        clampPosition()
     }
 
     private inner class DragTouchListener : View.OnTouchListener {
@@ -259,19 +286,36 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         val view = root ?: return
         val params = layout ?: return
         val safe = usableScreen()
-        val width = params.width.coerceAtLeast(1)
-        val height = view.height.takeIf { it > 0 } ?: dp(if (expanded) 204 else 52)
+        val width = desiredWidth(safe)
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val height = view.measuredHeight.coerceIn(1, safe.height())
+        params.width = width
+        params.height = height
         params.x = params.x.coerceIn(safe.left, (safe.right - width).coerceAtLeast(safe.left))
         params.y = params.y.coerceIn(safe.top, (safe.bottom - height).coerceAtLeast(safe.top))
         savedY = params.y
         updateLayout()
     }
 
+    private fun scheduleBoundsRefresh() {
+        val view = root ?: return
+        if (refreshPending) return
+        refreshPending = true
+        view.post {
+            refreshPending = false
+            if (root === view) clampPosition()
+        }
+    }
+
     private fun updateLayout() {
         val view = root ?: return
         val params = layout ?: return
+        val geometry = listOf(params.x, params.y, params.width, params.height)
+        if (geometry == appliedGeometry) return
         try {
             windows.updateViewLayout(view, params)
+            appliedGeometry = geometry
         } catch (error: RuntimeException) {
             hide()
             ExecutorState.log("悬浮窗已关闭：${error.javaClass.simpleName}")
@@ -280,20 +324,24 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
 
     private fun usableScreen(): Rect {
         val screen = if (Build.VERSION.SDK_INT >= 30) {
-            val metrics = windows.maximumWindowMetrics
+            val metrics = windows.currentWindowMetrics
             val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            Rect(0, 0, metrics.bounds.width(),
-                (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(dp(52)))
+            // WindowManager already shifts the parent past these insets. Only subtract
+            // their size here; adding top/left again would apply the safe area twice.
+            Rect(0, 0, (metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(1),
+                (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(1))
         } else {
             val size = Point()
+            // Legacy Display.getSize supplies the app-usable display; WindowManager
+            // continues to fit TYPE_PHONE/TYPE_APPLICATION_OVERLAY around system UI.
             @Suppress("DEPRECATION")
             windows.defaultDisplay.getSize(size)
-            Rect(0, 0, size.x, size.y)
+            Rect(0, 0, size.x.coerceAtLeast(1), size.y.coerceAtLeast(1))
         }
-        val margin = dp(6)
-        return Rect(margin, margin, (screen.right - margin).coerceAtLeast(margin + 1),
-            (screen.bottom - margin).coerceAtLeast(margin + 1))
+        val marginX = dp(6).coerceAtMost((screen.width() - 1) / 2)
+        val marginY = dp(6).coerceAtMost((screen.height() - 1) / 2)
+        return Rect(marginX, marginY, screen.right - marginX, screen.bottom - marginY)
     }
 
     private fun desiredWidth(safe: Rect): Int =
@@ -323,6 +371,12 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
     }
 
     private fun clearViews() {
+        if (callbacksRegistered) {
+            app.unregisterComponentCallbacks(configurationCallbacks)
+            callbacksRegistered = false
+        }
+        refreshPending = false
+        appliedGeometry = null
         root = null
         bubble = null
         panel = null
