@@ -6,7 +6,11 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -22,6 +26,7 @@ class TaskLoopService : Service() {
         private const val CHANNEL_ID = "executor"
         private const val NOTIF_ID = 1
         const val ACTION_START = "com.crawler.executor.START"
+        const val ACTION_BOOT_START = "com.crawler.executor.BOOT_START"
         const val ACTION_STOP = "com.crawler.executor.STOP"
 
         @Volatile
@@ -29,7 +34,17 @@ class TaskLoopService : Service() {
             private set
 
         fun start(context: Context) {
-            context.startForegroundService(Intent(context, TaskLoopService::class.java).setAction(ACTION_START))
+            startService(context, ACTION_START)
+        }
+
+        fun startAtBoot(context: Context) {
+            startService(context, ACTION_BOOT_START)
+        }
+
+        private fun startService(context: Context, action: String) {
+            val intent = Intent(context, TaskLoopService::class.java).setAction(action)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
         }
 
         fun stop(context: Context) {
@@ -38,8 +53,11 @@ class TaskLoopService : Service() {
     }
 
     private lateinit var store: ScriptStore
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val loopFlag = AtomicBoolean(false)
     @Volatile private var loopThread: Thread? = null
+    private var restartAfterStop = false
+    private var restartPrepareAccessibility = false
 
     override fun onCreate() {
         super.onCreate()
@@ -53,20 +71,35 @@ class TaskLoopService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                restartAfterStop = false
                 loopFlag.set(false)
                 running = false
                 loopThread?.interrupt()
-                HookReceiver.stop()
-                ExecutorState.update { it.copy(running = false, status = "已停止") }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                ExecutorState.update {
+                    it.copy(running = false, status = if (loopThread != null) "正在停止，等待当前任务退出" else "已停止")
+                }
+                if (loopThread == null) finishStop()
+                return START_NOT_STICKY
             }
 
             else -> {
-                startForeground(NOTIF_ID, notify("执行器运行中"))
-                if (loopFlag.compareAndSet(false, true)) {
-                    loopThread = thread(start = false, name = "task-loop") { loop() }
-                    loopThread?.start()
+                // Android 15 不允许 BOOT_COMPLETED 启动 dataSync；自动化执行器使用已声明用途的
+                // specialUse，保持用户配置的 UI 自动化/HOOK 通道，较旧系统继续用 dataSync。
+                val notification = notify("执行器运行中")
+                when {
+                    Build.VERSION.SDK_INT >= 34 -> startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                    Build.VERSION.SDK_INT >= 29 -> startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    else -> startForeground(NOTIF_ID, notification)
+                }
+                val prepareAccessibility = intent?.action != ACTION_START &&
+                    Config.load(getSharedPreferences("config", MODE_PRIVATE)).autoRootAccessibility
+                if (loopThread == null) {
+                    startLoop(prepareAccessibility)
+                } else if (!loopFlag.get()) {
+                    // 停止中的网络请求/脚本可能尚未退出。先等旧循环结束，避免同时登录和领任务。
+                    restartAfterStop = true
+                    restartPrepareAccessibility = prepareAccessibility
+                    ExecutorState.update { it.copy(status = "正在停止，完成后重新启动") }
                 }
             }
         }
@@ -74,25 +107,73 @@ class TaskLoopService : Service() {
     }
 
     override fun onDestroy() {
+        restartAfterStop = false
         loopFlag.set(false)
         running = false
         loopThread?.interrupt()
+        loopThread = null
         HookReceiver.stop()
         ExecutorState.update {
-            it.copy(running = false, status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
+            it.copy(running = false, preparing = false,
+                status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
         }
         super.onDestroy()
     }
 
     // ---------------- 主循环 ----------------
 
-    private fun loop() {
+    private fun startLoop(prepareAccessibility: Boolean = false) {
+        restartAfterStop = false
+        HookReceiver.start()
+        loopFlag.set(true)
         running = true
+        ExecutorState.update {
+            it.copy(running = true, preparing = prepareAccessibility,
+                status = if (prepareAccessibility) "正在恢复无障碍…" else "初始化 Python…")
+        }
+        loopThread = thread(start = false, name = "task-loop") {
+            val worker = Thread.currentThread()
+            try {
+                loop(prepareAccessibility)
+            } finally {
+                mainHandler.post {
+                    // onDestroy 后退出的旧线程不能覆盖后来创建的服务状态。
+                    if (loopThread === worker) {
+                        loopThread = null
+                        loopFlag.set(false)
+                        running = false
+                        if (restartAfterStop) startLoop(restartPrepareAccessibility) else finishStop()
+                    }
+                }
+            }
+        }.also { it.start() }
+    }
+
+    private fun finishStop() {
+        HookReceiver.stop()
+        ExecutorState.update {
+            it.copy(running = false, preparing = false, currentTask = "",
+                status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun loop(prepareAccessibility: Boolean) {
         try {
             val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
             require(cfg.serverUrl.isNotBlank() && cfg.username.isNotBlank() && cfg.taskIdList().isNotEmpty()) {
                 "请先填写服务器、账号和跟任务编号"
             }
+            if (prepareAccessibility) {
+                // 先进入前台服务保持进程，再等待首次 ROOT 授权和真实无障碍连接。
+                val result = RootAccessibility.enable(applicationContext)
+                if (!loopFlag.get()) return
+                ExecutorState.log(result.message)
+                ExecutorState.update { it.copy(preparing = false, rootResult = result) }
+                check(result.connected) { result.message }
+            }
+            if (!loopFlag.get()) return
             val device = cfg.deviceName.ifBlank { cfg.username }
             val client = CloudClient(cfg.serverUrl)
             ExecutorState.update { it.copy(running = true, status = "初始化 Python…") }
@@ -133,18 +214,12 @@ class TaskLoopService : Service() {
                     }
                 }
             }
+        } catch (_: InterruptedException) {
+            // 停止或取消开机准备，不作为启动故障报告。
         } catch (e: Exception) {
+            if (!loopFlag.get()) return
             ExecutorState.log("执行器无法启动：${e.message}")
             ExecutorState.update { it.copy(running = false, status = "无法启动：${e.message}") }
-            stopSelf()
-        } finally {
-            loopFlag.set(false)
-            running = false
-            loopThread = null
-            ExecutorState.update {
-                it.copy(running = false, currentTask = "",
-                    status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
-            }
         }
     }
 
@@ -247,12 +322,14 @@ class TaskLoopService : Service() {
 
     private fun notify(text: String): Notification {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "执行器", NotificationManager.IMPORTANCE_LOW),
             )
         }
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
+            else Notification.Builder(this)
+        return builder
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("爬虫执行器")
             .setContentText(text)

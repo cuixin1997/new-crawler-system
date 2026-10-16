@@ -10,6 +10,8 @@ object ExecutorState {
 
     data class Ui(
         val running: Boolean = false,
+        val preparing: Boolean = false,
+        val rootResult: RootAccessibility.Result? = null,
         val status: String = "未启动",
         val currentTask: String = "",
         val taskOk: Int = 0,
@@ -21,6 +23,7 @@ object ExecutorState {
     private val logLines = ArrayDeque<String>()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
 
+    @Synchronized
     fun update(transform: (Ui) -> Ui) {
         ui.value = transform(ui.value)
     }

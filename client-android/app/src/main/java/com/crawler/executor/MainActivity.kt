@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -41,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -48,7 +50,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent { ExecutorApp() }
+        ExecutorStartup.onAppOpened(applicationContext)
     }
 }
 
@@ -87,11 +89,16 @@ fun ExecutorApp() {
                     Spacer(Modifier.width(12.dp))
                     Text(
                         when {
+                            state.preparing -> "准备中"
                             state.running && state.currentTask.isNotEmpty() -> "执行中"
                             state.running -> "运行中"
                             else -> "已停止"
                         },
-                        color = if (state.running) Color(0xFF2E7D32) else Color.Gray,
+                        color = when {
+                            state.preparing -> Color(0xFFB36B00)
+                            state.running -> Color(0xFF2E7D32)
+                            else -> Color.Gray
+                        },
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
@@ -106,8 +113,11 @@ fun ExecutorApp() {
         when (tab) {
             0 -> StatusTab(
                 state, padding,
-                onStart = { TaskLoopService.start(context) },
-                onStop = { TaskLoopService.stop(context) },
+                onStart = {
+                    val cfg = Config.load(context.getSharedPreferences("config", Context.MODE_PRIVATE))
+                    ExecutorStartup.requestStart(context, prepareAccessibility = cfg.autoRootAccessibility)
+                },
+                onStop = { ExecutorStartup.stop(context) },
             )
             1 -> LogTab(state, padding)
             else -> ConfigTab(padding)
@@ -132,21 +142,20 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
                 Text("成功 ${state.taskOk} 次 · 失败 ${state.taskFail} 次")
             }
         }
-        CapabilityCard()
+        CapabilityCard(state)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onStart, enabled = !state.running) { Text("启动执行器") }
-            OutlinedButton(onClick = onStop, enabled = state.running) { Text("停止") }
+            Button(onClick = onStart, enabled = !state.running && !state.preparing) {
+                Text(if (state.preparing) "正在准备…" else "启动执行器")
+            }
+            OutlinedButton(onClick = onStop, enabled = state.running || state.preparing) { Text("停止") }
         }
     }
 }
 
 @Composable
-fun CapabilityCard() {
+fun CapabilityCard(state: ExecutorState.Ui) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
-    var rootBusy by remember { mutableStateOf(false) }
-    var rootResult by remember { mutableStateOf<RootAccessibility.Result?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000)
@@ -163,34 +172,13 @@ fun CapabilityCard() {
                 color = if (a11y) Color(0xFF2E7D32) else Color(0xFFB36B00),
             )
             OutlinedButton(
-                enabled = !a11y && !rootBusy,
-                onClick = {
-                    rootBusy = true
-                    rootResult = null
-                    scope.launch {
-                        try {
-                            rootResult = withContext(Dispatchers.IO) {
-                                RootAccessibility.enable(context.applicationContext).also {
-                                    ExecutorState.log(it.message)
-                                }
-                            }
-                            refresh++
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            val failure = RootAccessibility.Result(false, "ROOT 开启过程失败，请检查 ROOT 管理器和系统无障碍设置")
-                            rootResult = failure
-                            ExecutorState.log(failure.message)
-                        } finally {
-                            rootBusy = false
-                        }
-                    }
-                },
-            ) { Text(if (rootBusy) "正在请求 ROOT 并等待连接…" else "ROOT 开启无障碍") }
-            if (rootBusy) {
+                enabled = !a11y && !state.preparing,
+                onClick = { ExecutorStartup.enableRootOnly(context) },
+            ) { Text(if (state.preparing) "正在准备并等待连接…" else "ROOT 开启无障碍") }
+            if (state.preparing) {
                 Text("首次使用请在 ROOT 授权弹窗中允许本 APP；授权及连接最多等待 30 秒")
             }
-            rootResult?.let { result ->
+            state.rootResult?.let { result ->
                 Text(
                     result.message,
                     color = if (result.connected) Color(0xFF2E7D32) else Color(0xFFB36B00),
@@ -251,6 +239,9 @@ fun ConfigTab(padding: PaddingValues) {
     var deviceName by remember { mutableStateOf(cfg.deviceName) }
     var taskIds by remember { mutableStateOf(cfg.taskIds) }
     var pollSeconds by remember { mutableStateOf(cfg.pollSeconds.toString()) }
+    var autoStartOnOpen by remember { mutableStateOf(cfg.autoStartOnOpen) }
+    var autoStartOnBoot by remember { mutableStateOf(cfg.autoStartOnBoot) }
+    var autoRootAccessibility by remember { mutableStateOf(cfg.autoRootAccessibility) }
     var msg by remember { mutableStateOf("") }
 
     Column(
@@ -291,15 +282,46 @@ fun ConfigTab(padding: PaddingValues) {
             label = { Text("轮询间隔秒数（2-60）") },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("打开 APP 自动启动执行器", modifier = Modifier.weight(1f))
+            Switch(checked = autoStartOnOpen, onCheckedChange = { autoStartOnOpen = it })
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("手机开机后自动启动执行器", modifier = Modifier.weight(1f))
+            Switch(checked = autoStartOnBoot, onCheckedChange = { autoStartOnBoot = it })
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("启动前用 ROOT 自动开启无障碍", modifier = Modifier.weight(1f))
+            Switch(checked = autoRootAccessibility, onCheckedChange = { autoRootAccessibility = it })
+        }
+        Text("无 ROOT 或只运行 HTTP 脚本时，可关闭自动开启无障碍。修改后请保存配置。")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = {
-                if (serverUrl.isBlank() || username.isBlank() || taskIds.isBlank()) {
-                    msg = "服务器地址 / 账号 / 任务编号不能为空"
-                    return@Button
-                }
-                Config(serverUrl, username, password, deviceName, taskIds, pollSeconds.toIntOrNull() ?: 3)
-                    .save(prefs)
+                Config(
+                    serverUrl = serverUrl,
+                    username = username,
+                    password = password,
+                    deviceName = deviceName,
+                    taskIds = taskIds,
+                    pollSeconds = (pollSeconds.toIntOrNull() ?: 3).coerceIn(2, 60),
+                    autoStartOnOpen = autoStartOnOpen,
+                    autoStartOnBoot = autoStartOnBoot,
+                    autoRootAccessibility = autoRootAccessibility,
+                ).save(prefs)
                 msg = "已保存"
+                ExecutorStartup.onConfigSaved(context)
             }) { Text("保存配置") }
             OutlinedButton(onClick = {
                 scope.launch {

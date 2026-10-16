@@ -9,7 +9,7 @@ import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 
-/** 仅由用户点击状态页按钮触发；必须在后台线程调用。 */
+/** 启动准备和手动按钮共用；必须在后台线程调用，ROOT 设置操作串行执行。 */
 object RootAccessibility {
     private const val ROOT_TIMEOUT_MS = 20_000L
     private const val CONNECT_TIMEOUT_MS = 10_000L
@@ -19,6 +19,7 @@ object RootAccessibility {
 
     data class Result(val connected: Boolean, val message: String)
 
+    @Synchronized
     fun enable(context: Context): Result {
         check(Looper.myLooper() != Looper.getMainLooper()) { "ROOT 授权必须在后台线程执行" }
         if (AccessibilityBridge.ready(context).first) {

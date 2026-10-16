@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- 仅查询脚本需要启动的小红书桌面入口；Android 11+ 有包可见性限制。 -->
     <queries>
@@ -25,11 +27,24 @@
             </intent-filter>
         </activity>
 
+        <!-- 不使用 Direct Boot：首次解锁后才能读取凭据存储中的账号和任务配置。 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <!-- 拉模式主循环：前台服务常驻轮询云端任务 -->
         <service
             android:name=".TaskLoopService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="持续执行用户配置的Android自动化任务，维护无障碍控制与用户启用的HOOK接收通道" />
+        </service>
 
         <!-- 无障碍能力桥：脚本包声明 accessibility 时依赖此服务 -->
         <service

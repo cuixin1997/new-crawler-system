@@ -10,6 +10,9 @@ data class Config(
     val deviceName: String = "",
     val taskIds: String = "",
     val pollSeconds: Int = 3,
+    val autoStartOnOpen: Boolean = true,
+    val autoStartOnBoot: Boolean = true,
+    val autoRootAccessibility: Boolean = true,
 ) {
     fun save(prefs: SharedPreferences) {
         prefs.edit()
@@ -19,6 +22,9 @@ data class Config(
             .putString("deviceName", deviceName.trim())
             .putString("taskIds", taskIds.trim())
             .putInt("pollSeconds", pollSeconds)
+            .putBoolean("autoStartOnOpen", autoStartOnOpen)
+            .putBoolean("autoStartOnBoot", autoStartOnBoot)
+            .putBoolean("autoRootAccessibility", autoRootAccessibility)
             .apply()
     }
 
@@ -34,6 +40,9 @@ data class Config(
             deviceName = prefs.getString("deviceName", "").orEmpty(),
             taskIds = prefs.getString("taskIds", "").orEmpty(),
             pollSeconds = prefs.getInt("pollSeconds", 3).coerceIn(2, 60),
+            autoStartOnOpen = prefs.getBoolean("autoStartOnOpen", true),
+            autoStartOnBoot = prefs.getBoolean("autoStartOnBoot", true),
+            autoRootAccessibility = prefs.getBoolean("autoRootAccessibility", true),
         )
     }
 }
