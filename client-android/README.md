@@ -35,7 +35,7 @@ gradlew.bat assembleDebug
 
 脚本包声明了能力而设备不就绪 → 任务判失败并写明原因；脚本内访问未就绪能力对象会抛可读错误。
 
-**UiBridge（`self.ui`）**：`click_text / click_id / click_desc`、`set_text_by_id / set_text_by_text`、
+**UiBridge（`self.ui`）**：`click_text / click_id / click_desc`、`tap(x, y)`（屏幕像素坐标）、`set_text_by_id / set_text_by_text`、
 `wait_text / wait_gone_text`、`scroll_down / scroll_up`、`back / home`、`dump()`（可见节点 JSON）、
 `screenshot()`（PNG 落盘，Android 11+，返回路径）。
 
@@ -61,7 +61,7 @@ hook 点为目标 App 的 `okhttp3.OkHttpClient$Builder.build()`——注入镜�
 2. 安装 `xposed-debug.apk` → Vector 管理器启用本模块 → 作用域勾选目标 App → 重启目标 App
 3. 执行器 APP 保持运行（HOOK 通道随之启动）；目标 App 发起 OkHttp 请求后，在脚本 `self.hook` 验证是否收到镜像
 
-限制：Cronet、裸 socket、混淆改名后的 OkHttp 不在覆盖范围；仅镜像长度已知且不超过 64 KiB 的响应体，请求体也只读取确认可重复使用的内存类型，其余保留请求/响应元数据；需要 root。镜像处理运行在目标 App 的请求链路中，使用前应先在测试 App 验证目标版本。
+限制：Cronet、裸 socket、混淆改名后的 OkHttp 不在覆盖范围；一般响应体仅镜像长度已知且不超过 64 KiB 的内容。对包名精确为 `com.xingin.xhs`、路径精确为 `/api/sns/v1/note/detailfeed`、`/api/sns/v4/note/user/posted`、`/api/sns/v3/user/info`、`/api/sns/v5/note/comment/list`、`/api/sns/v1/note/imagefeed`、`/api/sns/v10/search/notes` 且响应头 Content-Type 是 JSON 的请求，允许镜像长度未知但完整且不超过 2 MiB 的正文。超限、读取失败或镜像封包超过上限时，`response.bodyOmitted=true`，`response.bodyOmittedReason` 给出省略类别；脚本不能把 `response.body` 当完整 JSON 解析。请求体仍只读取确认可重复使用的内存类型；镜像队列有字节上限，繁忙时可能丢弃镜像。需要 root。响应快照读取位于目标 App 的请求链路中，遵循目标请求原有的网络超时，不额外缩短其超时；缓慢或持续不断的响应仍可能延迟目标 App，使用前应先在测试 App 验证目标版本。
 
 ### 没有 root 环境时怎么调试脚本？
 

@@ -11,11 +11,16 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * OkHttp mirror backed by the target App's own Interceptor interface.
@@ -24,13 +29,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class MirrorInterceptor implements InvocationHandler {
     private static final int BODY_MAX = 64 * 1024;
+    private static final int XHS_JSON_BODY_MAX = 2 * 1024 * 1024;
+    // HookReceiver accepts at most 4,000,000 bytes; leave room for the JSON envelope.
+    private static final int ENVELOPE_MAX = 3_500_000;
+    private static final long PENDING_BYTES_MAX = 8_000_000;
+    private static final AtomicLong PENDING_BYTES = new AtomicLong();
     private static final AtomicBoolean ERROR_LOGGED = new AtomicBoolean(false);
     private static final ThreadPoolExecutor SENDER = new ThreadPoolExecutor(
-            1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(16), task -> {
+            1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(4), task -> {
                 Thread worker = new Thread(task, "CxHook-send");
                 worker.setDaemon(true);
                 return worker;
-            }, new ThreadPoolExecutor.DiscardPolicy());
+            }, new ThreadPoolExecutor.AbortPolicy());
 
     private final ClassLoader hostLoader;
     private final Method chainRequest;
@@ -80,7 +90,10 @@ public final class MirrorInterceptor implements InvocationHandler {
         try {
             mirror(request, response);
         } catch (Throwable e) {
-            if (ERROR_LOGGED.compareAndSet(false, true)) Log.w("CxHook", "mirror failed", e);
+            // Exception messages can include request URLs or credentials.
+            if (ERROR_LOGGED.compareAndSet(false, true)) {
+                Log.w("CxHook", "mirror failed: " + e.getClass().getSimpleName());
+            }
         }
         return response;
     }
@@ -94,7 +107,8 @@ public final class MirrorInterceptor implements InvocationHandler {
         Class<?> requestType = Class.forName("okhttp3.Request", false, hostLoader);
         JSONObject req = new JSONObject();
         req.put("method", requestType.getMethod("method").invoke(request));
-        req.put("url", requestType.getMethod("url").invoke(request).toString());
+        Object url = requestType.getMethod("url").invoke(request);
+        req.put("url", url.toString());
         req.put("headers", headers(requestType.getMethod("headers").invoke(request)));
         req.put("body", readRequestBody(requestType.getMethod("body").invoke(request)));
         json.put("request", req);
@@ -103,26 +117,88 @@ public final class MirrorInterceptor implements InvocationHandler {
         JSONObject resp = new JSONObject();
         resp.put("status", responseType.getMethod("code").invoke(response));
         resp.put("message", responseType.getMethod("message").invoke(response));
-        resp.put("headers", headers(responseType.getMethod("headers").invoke(response)));
+        JSONObject responseHeaders = headers(responseType.getMethod("headers").invoke(response));
+        resp.put("headers", responseHeaders);
         Object body = responseType.getMethod("body").invoke(response);
         if (body == null) {
             resp.put("body", "");
         } else {
             Class<?> bodyType = Class.forName("okhttp3.ResponseBody", false, hostLoader);
             long length = (long) bodyType.getMethod("contentLength").invoke(body);
+            boolean selectedJson = isSelectedXhsJson(url.toString(), responseHeaders);
+            int max = selectedJson ? XHS_JSON_BODY_MAX : BODY_MAX;
             if (length == 0) {
                 resp.put("body", "");
-            } else if (length > 0 && length <= BODY_MAX) {
-                // Read only a known finite body; an unknown-length stream may never finish.
-                Object snapshot = responseType.getMethod("peekBody", long.class).invoke(response, length);
-                resp.put("body", bodyType.getMethod("string").invoke(snapshot));
+            } else if (length > max) {
+                omitBody(resp, "[响应体超过镜像上限]", "declared-size-limit");
+            } else if (!selectedJson && length < 0) {
+                omitBody(resp, "[响应体长度未知且未命中定向规则]", "unknown-length-unselected");
             } else {
-                resp.put("body", "[响应体长度未知或超过镜像上限]");
-                resp.put("bodyOmitted", true);
+                try {
+                    // Unknown-length JSON needs one extra byte to distinguish a complete
+                    // document from a truncated prefix. peekBody does not consume the body.
+                    long peekLimit = length < 0 ? (long) max + 1 : length;
+                    Object snapshot = responseType.getMethod("peekBody", long.class)
+                            .invoke(response, peekLimit);
+                    long captured = (long) bodyType.getMethod("contentLength").invoke(snapshot);
+                    if (captured > max) {
+                        omitBody(resp, "[响应体超过镜像上限]", "captured-size-limit");
+                    } else if (captured < 0 || (length >= 0 && captured != length)) {
+                        omitBody(resp, "[响应体读取不完整]", "peek-incomplete");
+                    } else {
+                        resp.put("body", bodyType.getMethod("string").invoke(snapshot));
+                    }
+                } catch (Exception ignored) {
+                    // Keep metadata and return the original response to the host App.
+                    omitBody(resp, "[响应体镜像读取失败]", "peek-error");
+                }
             }
         }
         json.put("response", resp);
         enqueue(json);
+    }
+
+    private static boolean isSelectedXhsJson(String url, JSONObject responseHeaders) {
+        if (!"com.xingin.xhs".equals(OkHookModule.hostPackage)) return false;
+        try {
+            String path = new URI(url).getRawPath();
+            if (!selectedXhsPath(path)) return false;
+            String contentType = headerIgnoreCase(responseHeaders, "Content-Type");
+            if (contentType == null) return false;
+            String type = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+            return type.equals("application/json")
+                    || (type.startsWith("application/") && type.endsWith("+json"));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static String headerIgnoreCase(JSONObject headers, String wanted) {
+        for (Iterator<String> names = headers.keys(); names.hasNext();) {
+            String name = names.next();
+            if (name.equalsIgnoreCase(wanted)) return headers.optString(name, null);
+        }
+        return null;
+    }
+
+    private static boolean selectedXhsPath(String path) {
+        switch (path) {
+            case "/api/sns/v1/note/detailfeed":
+            case "/api/sns/v4/note/user/posted":
+            case "/api/sns/v3/user/info":
+            case "/api/sns/v5/note/comment/list":
+            case "/api/sns/v1/note/imagefeed":
+            case "/api/sns/v10/search/notes":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void omitBody(JSONObject response, String reason, String code) throws Exception {
+        response.put("body", reason);
+        response.put("bodyOmitted", true);
+        response.put("bodyOmittedReason", code);
     }
 
     private String readRequestBody(Object body) {
@@ -200,10 +276,36 @@ public final class MirrorInterceptor implements InvocationHandler {
 
     private static void enqueue(JSONObject json) {
         byte[] bytes = json.toString().getBytes(StandardCharsets.UTF_8);
-        SENDER.execute(() -> {
-            try { post(bytes); }
-            catch (Throwable ignored) { /* Receiver may be stopped. */ }
-        });
+        if (bytes.length > ENVELOPE_MAX) {
+            JSONObject response = json.optJSONObject("response");
+            if (response == null) return;
+            try {
+                omitBody(response, "[镜像封包超过上限]", "envelope-size-limit");
+                bytes = json.toString().getBytes(StandardCharsets.UTF_8);
+            } catch (Exception ignored) {
+                return;
+            }
+            if (bytes.length > ENVELOPE_MAX) return;
+        }
+        if (!reservePending(bytes.length)) return;
+        byte[] payload = bytes;
+        try {
+            SENDER.execute(() -> {
+                try { post(payload); }
+                catch (Throwable ignored) { /* Receiver may be stopped. */ }
+                finally { PENDING_BYTES.addAndGet(-payload.length); }
+            });
+        } catch (RejectedExecutionException ignored) {
+            PENDING_BYTES.addAndGet(-payload.length);
+        }
+    }
+
+    private static boolean reservePending(int size) {
+        while (true) {
+            long current = PENDING_BYTES.get();
+            if (current + size > PENDING_BYTES_MAX) return false;
+            if (PENDING_BYTES.compareAndSet(current, current + size)) return true;
+        }
     }
 
     static void post(byte[] body) throws Exception {

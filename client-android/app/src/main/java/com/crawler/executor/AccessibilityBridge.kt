@@ -55,6 +55,17 @@ class UiBridge(private val context: Context) {
             d != null && (if (contains) d.contains(desc) else d == desc)
         }, index))
 
+    /** 按屏幕像素坐标轻触；越界返回 false，脚本线程等待手势完成 */
+    fun tap(x: Int, y: Int): Boolean {
+        val metrics = context.resources.displayMetrics
+        if (x !in 0 until metrics.widthPixels || y !in 0 until metrics.heightPixels) return false
+        val path = android.graphics.Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val gesture = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 80))
+            .build()
+        return dispatchAndWait(gesture)
+    }
+
     // ---------------- 输入 ----------------
 
     @JvmOverloads
@@ -262,10 +273,26 @@ class UiBridge(private val context: Context) {
     private fun scroll(down: Boolean): Boolean {
         val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        val scrollable = findAll({ it.isScrollable }).firstOrNull()
-        if (scrollable?.performAction(action) == true) return true
-        // 没有可滚动容器：手势在屏幕中部滑
         val metrics = context.resources.displayMetrics
+        val candidates = findAll({ it.isScrollable && it.isVisibleToUser }).mapNotNull { node ->
+            val className = node.className?.toString().orEmpty()
+            val recycler = className.endsWith("RecyclerView")
+            val verticalWidget = recycler ||
+                (className.endsWith("ScrollView") && !className.endsWith("HorizontalScrollView")) ||
+                className.endsWith("ListView") || className.endsWith("GridView")
+            if (!verticalWidget) return@mapNotNull null
+            val bounds = android.graphics.Rect()
+            node.getBoundsInScreen(bounds)
+            if (!bounds.intersect(0, 0, metrics.widthPixels, metrics.heightPixels)) return@mapNotNull null
+            // 横向卡片列表通常又宽又矮；优先占据大块屏幕的纵向列表。
+            if (bounds.height() < metrics.heightPixels / 4 ||
+                (recycler && bounds.height() * 5 < bounds.width() * 4)) return@mapNotNull null
+            node to bounds.width().toLong() * bounds.height()
+        }.sortedByDescending { it.second }
+        for ((node, _) in candidates) {
+            if (node.performAction(action)) return true
+        }
+        // 没有合适的纵向容器或节点滚动失败：在屏幕中部执行纵向手势。
         val h = metrics.heightPixels
         val w = metrics.widthPixels
         val path = android.graphics.Path().apply {
@@ -275,6 +302,10 @@ class UiBridge(private val context: Context) {
         val gesture = android.accessibilityservice.GestureDescription.Builder()
             .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 300))
             .build()
+        return dispatchAndWait(gesture)
+    }
+
+    private fun dispatchAndWait(gesture: android.accessibilityservice.GestureDescription): Boolean {
         val done = CountDownLatch(1)
         var completed = false
         val accepted = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
