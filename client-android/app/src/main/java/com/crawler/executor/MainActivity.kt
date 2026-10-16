@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -142,7 +143,10 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
 @Composable
 fun CapabilityCard() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
+    var rootBusy by remember { mutableStateOf(false) }
+    var rootResult by remember { mutableStateOf<RootAccessibility.Result?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000)
@@ -158,6 +162,40 @@ fun CapabilityCard() {
                 else "无障碍：未就绪（$a11yReason）",
                 color = if (a11y) Color(0xFF2E7D32) else Color(0xFFB36B00),
             )
+            OutlinedButton(
+                enabled = !a11y && !rootBusy,
+                onClick = {
+                    rootBusy = true
+                    rootResult = null
+                    scope.launch {
+                        try {
+                            rootResult = withContext(Dispatchers.IO) {
+                                RootAccessibility.enable(context.applicationContext).also {
+                                    ExecutorState.log(it.message)
+                                }
+                            }
+                            refresh++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            val failure = RootAccessibility.Result(false, "ROOT 开启过程失败，请检查 ROOT 管理器和系统无障碍设置")
+                            rootResult = failure
+                            ExecutorState.log(failure.message)
+                        } finally {
+                            rootBusy = false
+                        }
+                    }
+                },
+            ) { Text(if (rootBusy) "正在请求 ROOT 并等待连接…" else "ROOT 开启无障碍") }
+            if (rootBusy) {
+                Text("首次使用请在 ROOT 授权弹窗中允许本 APP；授权及连接最多等待 30 秒")
+            }
+            rootResult?.let { result ->
+                Text(
+                    result.message,
+                    color = if (result.connected) Color(0xFF2E7D32) else Color(0xFFB36B00),
+                )
+            }
             val hook = remember(refresh) { HookReceiver.started }
             val recentHook = remember(refresh) { HookReceiver.lastApp }
             val buffered = remember(refresh) { HookReceiver.bufferedCount() }

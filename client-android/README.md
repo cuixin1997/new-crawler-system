@@ -30,10 +30,17 @@ gradlew.bat assembleDebug
 | capabilities | 能力 | 设备要求 | 脚本用法 |
 |---|---|---|---|
 | （空） | 纯 HTTP | 无 | `requests`（已内置 pip 包） |
-| `accessibility` | 无障碍 UI 自动化 | 在系统设置开启本 APP 无障碍服务 | `self.ui.click_text("登录")` 等 |
+| `accessibility` | 无障碍 UI 自动化 | 在系统设置开启本 APP 无障碍服务，或在已 ROOT 设备点击状态页「ROOT 开启无障碍」 | `self.ui.click_text("登录")` 等 |
 | `hook` | OkHttp 流量镜像 | root + Zygisk + Vector，安装伴生模块并勾选目标 App（见下） | `json.loads(self.hook.wait("api.xxx.com", "/login", 30))` |
 
 脚本包声明了能力而设备不就绪 → 任务判失败并写明原因；脚本内访问未就绪能力对象会抛可读错误。
+
+已 ROOT 的设备可在状态页点击「ROOT 开启无障碍」，首次使用需在 Magisk/KernelSU 等 ROOT 管理器的授权弹窗中允许本 APP。
+该操作在后台申请 `su`，读取本 APP 所在 Android 用户的无障碍服务列表，保留其他服务后加入本 APP，
+再开启无障碍总开关；不会在 APP 启动时自动执行，也不会给 APP 永久授予 `WRITE_SECURE_SETTINGS`。
+ROOT 请求最多等待 20 秒，设置写入并核对后再等待 10 秒实际连接；只有服务真正连接才显示成功。
+ROOT 命令还会在写设置前检查请求有效期，超时后才放行的授权不会继续修改设置。
+授权拒绝、授权超时、设置写入失败和设置已写入但服务未连接会分别显示提示。后者仍需检查系统无障碍设置及厂商限制。
 
 **UiBridge（`self.ui`）**：`click_text / click_id / click_desc`、`tap(x, y)`（屏幕像素坐标）、`set_text_by_id / set_text_by_text`、
 `wait_text / wait_gone_text`、`scroll_down / scroll_up`、`back / home`、`dump()`（可见节点 JSON）、
