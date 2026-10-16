@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControlLabel, IconButton, MenuItem, Stack, TextField, Tooltip, Typography,
@@ -41,8 +41,14 @@ const CAPS = ['accessibility', 'hook'];
 const PATH = /^[A-Za-z0-9_\-./]{1,255}$/;
 const validPath = (path) => PATH.test(path) && path.split('/').every((part) => part && part !== '.' && part !== '..');
 const hasPathConflict = (paths) => {
-  const sorted = [...paths].sort();
-  return sorted.some((path, index) => sorted[index + 1] === path || sorted[index + 1]?.startsWith(`${path}/`));
+  const seen = new Set(paths);
+  if (seen.size !== paths.length) return true;
+  return paths.some((path) => {
+    for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) {
+      if (seen.has(path.slice(0, slash))) return true;
+    }
+    return false;
+  });
 };
 
 export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = null, bizs, onClose, onSaved }) {
@@ -56,9 +62,13 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const [settingsOpen, setSettingsOpen] = useState(!initialDraftId && !script);
   const [remark, setRemark] = useState('');
   const [busy, setBusy] = useState(false);
+  const [publishLocked, setPublishLocked] = useState(false);
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
   const [pathDialog, setPathDialog] = useState(null);
+  const editRevision = useRef(0);
+  const saveInFlight = useRef(false);
+  const publishInFlight = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -107,15 +117,29 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
     }));
   }
 
-  const change = (key, value) => { setForm((f) => ({ ...f, [key]: value })); setDirty(true); };
+  const markDirty = () => { editRevision.current += 1; setDirty(true); };
+  const change = (key, value) => {
+    if (publishInFlight.current) return;
+    setForm((f) => ({ ...f, [key]: value })); markDirty();
+  };
   const changeFile = (content) => {
+    if (publishInFlight.current) return;
     setFiles((current) => current.map((f) => f.path === selected ? { ...f, content } : f));
-    setDirty(true);
+    markDirty();
   };
   const validate = (forPublish = false) => {
     if (!/^[A-Za-z0-9_\-]{2,64}$/.test(form.name)) return '包标识需为 2-64 位字母、数字、下划线或横线';
     if (!form.bizCode) return '请选择业务';
-    if (forPublish && !files.some((f) => f.path === form.entry)) return `缺少入口文件 ${form.entry}`;
+    if (!validPath(form.entry) || form.entry.length > 128) return '入口文件路径无效或超过 128 位';
+    if (forPublish && (!form.entry.endsWith('.py') || form.entry.includes('/'))) {
+      return '入口必须是项目根目录下的 .py 文件';
+    }
+    const entryFile = files.find((f) => f.path === form.entry);
+    if (forPublish && !entryFile) return `缺少入口文件 ${form.entry}`;
+    if (forPublish && !/^\s*TaskClass\s*=/m.test(entryFile.content)
+      && !/^\s*class\s+TaskClass\b/m.test(entryFile.content)) {
+      return '入口文件须定义或导出 TaskClass';
+    }
     if (files.length > 100) return '文件数不能超过 100';
     if (files.some((f) => !validPath(f.path))) return '文件路径不合法';
     if (hasPathConflict(files.map((f) => f.path))) return '文件与文件夹路径冲突';
@@ -124,33 +148,43 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const payload = () => ({ id: draftId, scriptId: form.scriptId, baseVersion: form.baseVersion,
     name: form.name, bizCode: form.bizCode, entry: form.entry,
     capabilities: form.capabilities.join(',') || 'none', descr: form.descr, filesJson: JSON.stringify(files) });
-  const saveDraft = async () => {
-    if (busy) return 0;
+  const persistDraft = async () => {
+    if (saveInFlight.current) return 0;
     const issue = validate();
     if (issue) { setError(issue); setSettingsOpen(true); return 0; }
+    const revision = editRevision.current;
+    const snapshot = payload();
+    saveInFlight.current = true;
     setBusy(true); setError('');
     try {
-      const result = await api('Script.DraftSave', payload(), { post: true });
-      setDraftId(result.id); setDirty(false); onSaved();
+      const result = await api('Script.DraftSave', snapshot, { post: true });
+      setDraftId(result.id);
+      if (editRevision.current === revision) setDirty(false);
+      onSaved();
       return result.id;
     } catch (e) { setError(e.message); return 0; }
-    finally { setBusy(false); }
+    finally { saveInFlight.current = false; setBusy(false); }
   };
+  const saveDraft = () => publishInFlight.current ? 0 : persistDraft();
   const publish = async () => {
+    if (saveInFlight.current || publishInFlight.current) return;
     const issue = validate(true);
     if (issue) { setError(issue); setSettingsOpen(true); return; }
-    const id = await saveDraft();
-    if (!id) return;
-    setBusy(true);
+    publishInFlight.current = true;
+    setPublishLocked(true);
     try {
+      const id = await persistDraft();
+      if (!id) return;
+      setBusy(true);
       await api('Script.DraftPublish', { id, remark }, { post: true });
       onSaved(); onClose();
     } catch (e) { setError(e.message); }
-    finally { setBusy(false); }
+    finally { publishInFlight.current = false; setPublishLocked(false); setBusy(false); }
   };
   const currentFolder = selectedFolder !== null ? selectedFolder : selected.includes('/')
     ? selected.slice(0, selected.lastIndexOf('/')) : '';
   const openPathDialog = (mode) => {
+    if (publishInFlight.current) return;
     const prefix = currentFolder ? `${currentFolder}/` : '';
     setPathDialog({ mode, target: selectedFolder !== null ? selectedFolder : selected,
       value: mode === 'newFile' || mode === 'newFolder' ? prefix
@@ -158,7 +192,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   };
   const pathError = (message) => setPathDialog((current) => ({ ...current, error: message }));
   const applyPath = () => {
-    if (!pathDialog) return;
+    if (!pathDialog || publishInFlight.current) return;
     const { mode, target } = pathDialog;
     const path = pathDialog.value.trim().replace(/\\/g, '/');
     if (!validPath(path)) { pathError('路径只能包含字母、数字、下划线、横线、点和斜杠'); return; }
@@ -194,9 +228,10 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
       if (form.entry.startsWith(`${target}/`)) change('entry', `${path}${form.entry.slice(target.length)}`);
       setSelectedFolder(path);
     }
-    setDirty(true); setPathDialog(null);
+    markDirty(); setPathDialog(null);
   };
   const removeTarget = async () => {
+    if (publishInFlight.current) return;
     if (selectedFolder === '') return;
     const paths = selectedFolder !== null ? files.filter((f) => f.path.startsWith(`${selectedFolder}/`)).map((f) => f.path)
       : selected ? [selected] : [];
@@ -205,19 +240,23 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
     if (selectedFolder !== null && !(await confirm({ title: '删除文件夹',
       content: `删除「${selectedFolder}」及其中 ${paths.length} 个文件？保存草稿后生效。`,
       danger: true, confirmText: '删除文件夹' }))) return;
+    if (publishInFlight.current) return;
     const removing = new Set(paths);
     const remaining = files.filter((f) => !removing.has(f.path));
     setFiles(remaining);
     if (removing.has(selected)) setSelected(remaining[0]?.path || '');
-    setSelectedFolder(null); setDirty(true);
+    setSelectedFolder(null); markDirty();
   };
   const importZip = async (file) => {
-    if (!file) return;
+    if (!file || saveInFlight.current || publishInFlight.current) return;
     if (file.size > 4 * 1024 * 1024) { setError('ZIP 超过 4MB'); return; }
-    if (dirty && !(await confirm({ title: '导入 ZIP', content: '导入会覆盖当前草稿文件，未保存的修改将丢失。',
+    if (!(await confirm({ title: '导入 ZIP', content: '导入会覆盖当前草稿的全部文件，包括已保存的内容。建议先导出 ZIP 备份。',
       danger: true, confirmText: '覆盖草稿' }))) return;
+    if (saveInFlight.current || publishInFlight.current) return;
     const issue = form.name && form.bizCode ? '' : '请先填写包标识与业务';
     if (issue) { setError(issue); return; }
+    publishInFlight.current = true;
+    setPublishLocked(true);
     setBusy(true); setError('');
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -228,7 +267,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
       setDraftId(result.id); setFiles(d.files); setSelected(d.entry); setSelectedFolder(null);
       setDirty(false); onSaved();
     } catch (e) { setError(e.message); }
-    finally { setBusy(false); }
+    finally { publishInFlight.current = false; setPublishLocked(false); setBusy(false); }
   };
   const selectedFile = files.find((f) => f.path === selected);
   const old = new Map((base || []).map((f) => [f.path, f.content]));
@@ -238,15 +277,18 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const changedPaths = new Set(files.filter((f) => !old.has(f.path) || old.get(f.path) !== f.content)
     .map((f) => f.path));
   const requestClose = async () => {
+    if (saveInFlight.current || publishInFlight.current) return;
     if (dirty && !(await confirm({ title: '关闭脚本编辑器', content: '当前有未保存的修改，确定放弃并关闭？',
       danger: true, confirmText: '放弃修改' }))) return;
+    if (saveInFlight.current || publishInFlight.current) return;
     onClose();
   };
 
   return <Dialog open fullScreen onClose={requestClose}>
     <Box sx={{ minHeight: 58, px: 1.5, display: 'flex', alignItems: 'center', gap: 1,
       borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
-      <Tooltip title="关闭编辑器"><IconButton onClick={requestClose} aria-label="关闭编辑器"><CloseIcon /></IconButton></Tooltip>
+      <Tooltip title="关闭编辑器"><span><IconButton onClick={requestClose} disabled={busy}
+        aria-label="关闭编辑器"><CloseIcon /></IconButton></span></Tooltip>
       <Typography variant="subtitle1" noWrap sx={{ fontWeight: 700, minWidth: 0 }}>
         {form?.name || '新建脚本项目'}{draftId ? ` · 草稿 #${draftId}` : ''}
       </Typography>
@@ -256,8 +298,8 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
       <Button component="label" size="small" disabled={!form || busy}>导入 ZIP<input hidden type="file" accept=".zip"
         onChange={(e) => { importZip(e.target.files?.[0]); e.target.value = ''; }} /></Button>
       <Button size="small" disabled={!form} onClick={() => downloadProjectZip(files, form.name)}>导出 ZIP</Button>
-      <Button size="small" disabled={!form || busy} onClick={saveDraft}>保存草稿</Button>
-      <Button size="small" variant="contained" disabled={!form || busy} onClick={publish}>发布版本</Button>
+      <Button size="small" disabled={!form || busy || publishLocked} onClick={saveDraft}>保存草稿</Button>
+      <Button size="small" variant="contained" disabled={!form || busy || publishLocked} onClick={publish}>发布版本</Button>
     </Box>
     <DialogContent sx={{ p: 0, flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
       {error && <Alert severity="error" onClose={() => setError('')} sx={{ flexShrink: 0 }}>{error}</Alert>}
@@ -266,19 +308,24 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
           borderBottom: 1, borderColor: 'divider', bgcolor: 'background.default' }}>
           <Stack spacing={1.5}>
             <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5}>
-              <TextField size="small" label="包标识" value={form.name} onChange={(e) => change('name', e.target.value)} fullWidth />
-              <TextField size="small" select label="业务" value={form.bizCode} onChange={(e) => change('bizCode', e.target.value)} fullWidth>
+              <TextField size="small" label="包标识" value={form.name} disabled={publishLocked}
+                onChange={(e) => change('name', e.target.value)} fullWidth />
+              <TextField size="small" select label="业务" value={form.bizCode} disabled={publishLocked}
+                onChange={(e) => change('bizCode', e.target.value)} fullWidth>
                 {bizs.map((b) => <MenuItem key={b.code} value={b.code}>{b.code}（{b.name}）</MenuItem>)}
               </TextField>
-              <TextField size="small" label="入口文件" value={form.entry} onChange={(e) => change('entry', e.target.value)} fullWidth />
+              <TextField size="small" label="入口文件" value={form.entry} disabled={publishLocked}
+                onChange={(e) => change('entry', e.target.value)} fullWidth />
             </Stack>
             <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ alignItems: { md: 'center' } }}>
-              <TextField size="small" label="说明" value={form.descr} onChange={(e) => change('descr', e.target.value)} fullWidth />
+              <TextField size="small" label="说明" value={form.descr} disabled={publishLocked}
+                onChange={(e) => change('descr', e.target.value)} fullWidth />
               {CAPS.map((cap) => <FormControlLabel key={cap} label={cap === 'hook' ? 'HOOK' : '无障碍'}
                 sx={{ flexShrink: 0, whiteSpace: 'nowrap', mr: 0 }}
-                control={<Checkbox checked={form.capabilities.includes(cap)} onChange={() => change('capabilities',
+                control={<Checkbox disabled={publishLocked} checked={form.capabilities.includes(cap)} onChange={() => change('capabilities',
                   form.capabilities.includes(cap) ? form.capabilities.filter((c) => c !== cap) : [...form.capabilities, cap])} />} />)}
-              <TextField size="small" label="发布备注" value={remark} onChange={(e) => setRemark(e.target.value)} sx={{ minWidth: 200 }} />
+              <TextField size="small" label="发布备注" value={remark} disabled={publishLocked}
+                onChange={(e) => setRemark(e.target.value)} sx={{ minWidth: 200 }} />
             </Stack>
             <Box component="details">
               <Typography component="summary" variant="body2" sx={{ cursor: 'pointer' }}>
@@ -297,16 +344,18 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
             borderRight: 1, borderColor: 'divider', bgcolor: 'background.default', minHeight: 0 }}>
             <Box sx={{ px: 1, py: 0.6, display: 'flex', alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
               <Typography variant="subtitle2" sx={{ pl: 0.7, flex: 1 }}>文件</Typography>
-              <Tooltip title="新建文件"><IconButton size="small" aria-label="新建文件" onClick={() => openPathDialog('newFile')}>
-                <NoteAddIcon fontSize="small" /></IconButton></Tooltip>
-              <Tooltip title="新建文件夹"><IconButton size="small" aria-label="新建文件夹" onClick={() => openPathDialog('newFolder')}>
-                <CreateNewFolderIcon fontSize="small" /></IconButton></Tooltip>
+              <Tooltip title="新建文件"><span><IconButton size="small" aria-label="新建文件"
+                disabled={publishLocked} onClick={() => openPathDialog('newFile')}>
+                <NoteAddIcon fontSize="small" /></IconButton></span></Tooltip>
+              <Tooltip title="新建文件夹"><span><IconButton size="small" aria-label="新建文件夹"
+                disabled={publishLocked} onClick={() => openPathDialog('newFolder')}>
+                <CreateNewFolderIcon fontSize="small" /></IconButton></span></Tooltip>
               <Tooltip title="重命名"><span><IconButton size="small" aria-label="重命名"
-                disabled={selectedFolder === '' || selectedFolder === null && !selected}
+                disabled={publishLocked || selectedFolder === '' || selectedFolder === null && !selectedFile}
                 onClick={() => openPathDialog(selectedFolder !== null ? 'renameFolder' : 'renameFile')}>
                 <DriveFileRenameOutlineIcon fontSize="small" /></IconButton></span></Tooltip>
               <Tooltip title="删除"><span><IconButton size="small" aria-label="删除文件或文件夹" color="error"
-                disabled={selectedFolder === '' || selectedFolder === null && !selected} onClick={removeTarget}>
+                disabled={publishLocked || selectedFolder === '' || selectedFolder === null && !selectedFile} onClick={removeTarget}>
                 <DeleteOutlineIcon fontSize="small" /></IconButton></span></Tooltip>
             </Box>
             <ScriptFileTree files={files} entry={form.entry} selectedFile={selected} selectedFolder={selectedFolder}
@@ -316,7 +365,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
           <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             {selectedFile ? <Suspense fallback={<Box sx={{ flex: 1, p: 2 }}>正在加载代码编辑器…</Box>}>
               <ScriptCodeEditor path={selected} value={selectedFile.content} files={files}
-                onChange={changeFile} onSave={saveDraft} />
+                onChange={changeFile} onSave={saveDraft} readOnly={publishLocked} />
             </Suspense> : <Box sx={{ flex: 1, display: 'grid', placeItems: 'center' }}>左侧选择文件开始编辑</Box>}
             {selectedFile && old.get(selected) !== selectedFile.content && <Box component="details"
               sx={{ borderTop: 1, borderColor: 'divider', px: 1.5, py: 0.7, maxHeight: '28vh', overflowY: 'auto' }}>

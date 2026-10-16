@@ -210,6 +210,15 @@ public final class ScriptManager {
         throw new ApiException("草稿缺少入口文件：" + entry);
     }
 
+    /** 兼容旧 Save 接口：只验证运行器必需的入口路径与文件，不限制导出 TaskClass 的写法。 */
+    private static void validateEntryFile(List<String[]> files, String entry) {
+        if (!entry.endsWith(".py") || entry.contains("/")) throw new ApiException("入口必须是包根目录下的 .py 文件");
+        for (String[] file : files) {
+            if (file[0].equals(entry)) return;
+        }
+        throw new ApiException("脚本包缺少入口文件：" + entry);
+    }
+
     // ---------------- 供 api 层调用 ----------------
 
     /** 脚本包列表（附最新版本的文件数/大小/指纹） */
@@ -336,6 +345,7 @@ public final class ScriptManager {
                             files.add(new String[]{str(f.get("path")), str(f.get("content"))});
                         }
                     }
+                    if (files != null) validateEntryFile(files, entryPath);
                     if (!NAME_PAT.matcher(newName).matches()) {
                         throw new ApiException("脚本包标识需为 2-64 位字母/数字/下划线/横线");
                     }
@@ -360,6 +370,7 @@ public final class ScriptManager {
                     String lang = resolveLanguage(language, "python");
                     String entryPath = normPath(blank(entry) ? "main.py" : entry);
                     String caps = normCaps(capabilities);
+                    validateEntryFile(files, entryPath);
                     Map<String, Object> r = Db.execute(
                             "INSERT INTO crawler_script (name, biz_code, language, entry, capabilities,"
                                     + " latest_version, enabled, descr, created_at, updated_at)"
@@ -595,6 +606,7 @@ public final class ScriptManager {
             throw new ApiException("压缩包解析失败：" + e.getMessage());
         }
         if (out.isEmpty()) throw new ApiException("压缩包里没有文件");
+        checkPathConflicts(seen);
         return out;
     }
 
@@ -623,7 +635,22 @@ public final class ScriptManager {
             if (out.size() >= FILES_MAX) throw new ApiException("文件数超过 " + FILES_MAX + " 上限");
             out.add(new String[]{path, content});
         }
+        checkPathConflicts(seen);
         return out;
+    }
+
+    /** 文件不能同时充当目录；按每段祖先检查，不能只比较排序后相邻的路径。 */
+    private static void checkPathConflicts(Set<String> paths) {
+        for (String path : paths) {
+            int slash = path.indexOf('/');
+            while (slash >= 0) {
+                String ancestor = path.substring(0, slash);
+                if (paths.contains(ancestor)) {
+                    throw new ApiException("文件与文件夹路径冲突：" + ancestor + " / " + path);
+                }
+                slash = path.indexOf('/', slash + 1);
+            }
+        }
     }
 
     /** 包内路径归一与安全校验（Zip Slip 防线），统一 / 分隔 */

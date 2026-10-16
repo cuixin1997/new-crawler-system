@@ -33,6 +33,10 @@ import java.util.concurrent.Executors;
  */
 public class ApiServer {
 
+    // Script.DraftSave 最多接收 4MiB 文件内容；JSON 转义及表单百分号编码会放大请求体。
+    // 20MiB 覆盖正常文件快照的编码开销，同时保留请求体硬上限。
+    private static final int MAX_REQUEST_BODY_BYTES = 20 * 1024 * 1024;
+
     private final int port;
     /** 接口类名 -> 类（TreeMap 保证文档顺序稳定） */
     private final Map<String, Class<? extends Api>> apiClasses = new TreeMap<>();
@@ -137,11 +141,11 @@ public class ApiServer {
             String q = ex.getRequestURI().getRawQuery();
             if (q != null) parsePairs(q, raw);
             if ("POST".equals(ex.getRequestMethod()) || "PUT".equals(ex.getRequestMethod())) {
-                // 无论 Content-Type 都消费请求体（上限 10MB），避免 keep-alive 连接被残留数据污染
-                byte[] body = ex.getRequestBody().readNBytes(10 * 1024 * 1024 + 1);
-                if (body.length > 10 * 1024 * 1024) {
+                // 无论 Content-Type 都消费请求体，避免 keep-alive 连接被残留数据污染。
+                byte[] body = ex.getRequestBody().readNBytes(MAX_REQUEST_BODY_BYTES + 1);
+                if (body.length > MAX_REQUEST_BODY_BYTES) {
                     send(ex, 200, "application/json; charset=utf-8",
-                            ApiResult.fail(400, "请求体超过 10MB 上限").toJson());
+                            ApiResult.fail(400, "请求体超过 20MB 上限").toJson());
                     return;
                 }
                 String ct = ex.getRequestHeaders().getFirst("Content-Type");

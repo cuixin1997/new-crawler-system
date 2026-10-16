@@ -57,7 +57,6 @@ const HOOK_MEMBERS = [
 const SNIPPETS = [
   ['任务入口', 'from base_task import BaseTask\n\nclass ${1:AppTask}(BaseTask):\n    def run(self):\n        ${2:pass}\n\nTaskClass = ${1:AppTask}', '带 TaskClass 的 app.py 入口'],
   ['页面类', 'class ${1:PageName}:\n    def __init__(self, task):\n        self.task = task\n\n    def collect(self):\n        ${2:pass}', '独立页面文件的类模板'],
-  ['日志', 'self.log("${1:消息}")', '写入云端任务日志'],
 ];
 
 function languageFor(path) {
@@ -83,7 +82,58 @@ function projectSymbols(files) {
   });
 }
 
-export default function ScriptCodeEditor({ path, value, files, onChange, onSave }) {
+function enclosingClass(model, lineNumber) {
+  let current = null;
+  for (let number = 1; number <= lineNumber; number++) {
+    const line = model.getLineContent(number);
+    if (number < lineNumber && (!line.trim() || /^\s*#/.test(line))) continue;
+    const indent = /^\s*/.exec(line)[0].length;
+    if (current && number > current.line && indent <= current.indent) current = null;
+    const declaration = line.match(/^\s*class\s+([A-Za-z_]\w*)(?:\(([^)]*)\))?\s*:/);
+    if (declaration) current = { line: number, indent, bases: declaration[2] || '' };
+  }
+  return current;
+}
+
+function classMembers(model, current) {
+  if (!current) return [];
+  const members = new Map();
+  let nestedClassIndent = null;
+  for (let number = current.line + 1; number <= model.getLineCount(); number++) {
+    const line = model.getLineContent(number);
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = /^\s*/.exec(line)[0].length;
+    if (indent <= current.indent) break;
+    if (nestedClassIndent !== null) {
+      if (indent > nestedClassIndent) continue;
+      nestedClassIndent = null;
+    }
+    if (/^\s*class\s+/.test(line)) { nestedClassIndent = indent; continue; }
+    const method = line.match(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/);
+    if (method) members.set(method[1], '当前类方法');
+    const field = line.match(/\bself\.([A-Za-z_]\w*)\s*(?::[^=]+)?\s*=(?!=)/);
+    if (field) members.set(field[1], '当前类字段');
+  }
+  return [...members].map(([name, detail]) => ({ name, detail }));
+}
+
+function inInstanceMethod(model, current, lineNumber) {
+  if (!current) return false;
+  let method = null;
+  for (let number = current.line + 1; number <= lineNumber; number++) {
+    const line = model.getLineContent(number);
+    if (number < lineNumber && (!line.trim() || /^\s*#/.test(line))) continue;
+    const indent = /^\s*/.exec(line)[0].length;
+    if (indent <= current.indent) return false;
+    if (method && number > method.line && indent <= method.indent) method = null;
+    const declaration = line.match(/^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(([^)]*)/);
+    if (declaration) method = { line: number, indent,
+      instance: /^\s*self\b/.test(declaration[1]) };
+  }
+  return !!method?.instance && lineNumber > method.line;
+}
+
+export default function ScriptCodeEditor({ path, value, files, onChange, onSave, readOnly = false }) {
   const theme = useTheme();
   const filesRef = useRef(files);
   const saveRef = useRef(onSave);
@@ -106,13 +156,22 @@ export default function ScriptCodeEditor({ path, value, files, onChange, onSave 
             .map((name) => ({ label: name, kind: monaco.languages.CompletionItemKind.Module,
               insertText: name, detail: '项目内 Python 模块', range: importRange })) };
         }
-        const memberMatch = before.match(/(?:self(?:\.task)?|task)\.(ui\.|hook\.)?\w*$/);
+        const memberMatch = before.match(/\b(self\.task|self|task)\.(ui\.|hook\.)?\w*$/);
         if (memberMatch) {
-          const members = memberMatch[1] === 'ui.' ? UI_MEMBERS
-            : memberMatch[1] === 'hook.' ? HOOK_MEMBERS : TASK_MEMBERS;
-          return { suggestions: members.map(([label, insertText, detail]) => ({
-            label, kind: monaco.languages.CompletionItemKind.Method, insertText, detail, range,
-            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          const current = enclosingClass(model, position.lineNumber);
+          const taskReceiver = memberMatch[1] !== 'self' || /\bBaseTask\b/.test(current?.bases || '');
+          if (taskReceiver) {
+            const members = memberMatch[2] === 'ui.' ? UI_MEMBERS
+              : memberMatch[2] === 'hook.' ? HOOK_MEMBERS : TASK_MEMBERS;
+            return { suggestions: members.map(([label, insertText, detail]) => ({
+              label, kind: monaco.languages.CompletionItemKind.Method, insertText, detail, range,
+              insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+            })) };
+          }
+          return { suggestions: memberMatch[2] ? [] : classMembers(model, current).map(({ name, detail }) => ({
+            label: name, kind: detail === '当前类方法' ? monaco.languages.CompletionItemKind.Method
+              : monaco.languages.CompletionItemKind.Field,
+            insertText: name, detail, range,
           })) };
         }
         const symbols = projectSymbols(filesRef.current).map(({ name, type, path }) => ({
@@ -120,7 +179,16 @@ export default function ScriptCodeEditor({ path, value, files, onChange, onSave 
             : monaco.languages.CompletionItemKind.Function,
           insertText: name, detail: path, range,
         }));
-        return { suggestions: [...symbols, ...SNIPPETS.map(([label, insertText, detail]) => ({
+        const current = enclosingClass(model, position.lineNumber);
+        const snippets = !current && /^\S*$/.test(before) ? [...SNIPPETS] : [];
+        if (inInstanceMethod(model, current, position.lineNumber)) {
+          if (/\bBaseTask\b/.test(current.bases)) {
+            snippets.push(['日志', 'self.log("${1:消息}")', '写入云端任务日志']);
+          } else if (classMembers(model, current).some(({ name }) => name === 'task')) {
+            snippets.push(['日志', 'self.task.log("${1:消息}")', '通过页面持有的任务写入日志']);
+          }
+        }
+        return { suggestions: [...symbols, ...snippets.map(([label, insertText, detail]) => ({
           label, kind: monaco.languages.CompletionItemKind.Snippet, insertText, detail, range,
           insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
         }))] };
@@ -142,6 +210,7 @@ export default function ScriptCodeEditor({ path, value, files, onChange, onSave 
       path={`file:///script-project/${path}`} language={languageFor(path)}
       theme={theme.palette.mode === 'dark' ? 'vs-dark' : 'vs'} value={value} onChange={(next) => onChange(next ?? '')}
       onMount={onMount} options={{ automaticLayout: true, fontSize: 14, tabSize: 4, insertSpaces: true,
+        readOnly,
         minimap: { enabled: false }, scrollBeyondLastLine: false, wordWrap: 'on', lineNumbers: 'on',
         quickSuggestions: true, wordBasedSuggestions: 'matchingDocuments',
         suggestOnTriggerCharacters: true, acceptSuggestionOnEnter: 'on',
