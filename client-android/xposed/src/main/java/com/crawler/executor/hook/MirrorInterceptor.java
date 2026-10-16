@@ -43,21 +43,23 @@ public final class MirrorInterceptor implements InvocationHandler {
             }, new ThreadPoolExecutor.AbortPolicy());
 
     private final ClassLoader hostLoader;
+    private final HostIdentity host;
     private final Method chainRequest;
     private final Method chainProceed;
 
-    private MirrorInterceptor(ClassLoader hostLoader) throws ReflectiveOperationException {
+    private MirrorInterceptor(ClassLoader hostLoader, HostIdentity host) throws ReflectiveOperationException {
         this.hostLoader = hostLoader;
+        this.host = host;
         Class<?> chain = Class.forName("okhttp3.Interceptor$Chain", false, hostLoader);
         Class<?> request = Class.forName("okhttp3.Request", false, hostLoader);
         chainRequest = chain.getMethod("request");
         chainProceed = chain.getMethod("proceed", request);
     }
 
-    static Object create(ClassLoader hostLoader) throws ReflectiveOperationException {
+    static Object create(ClassLoader hostLoader, HostIdentity host) throws ReflectiveOperationException {
         Class<?> interceptor = Class.forName("okhttp3.Interceptor", false, hostLoader);
         return Proxy.newProxyInstance(hostLoader, new Class<?>[]{interceptor},
-                new MirrorInterceptor(hostLoader));
+                new MirrorInterceptor(hostLoader, host));
     }
 
     @Override
@@ -99,9 +101,7 @@ public final class MirrorInterceptor implements InvocationHandler {
     }
 
     private void mirror(Object request, Object response) throws Exception {
-        JSONObject json = new JSONObject();
-        json.put("type", "req");
-        json.put("app", OkHookModule.hostPackage);
+        JSONObject json = host.envelope("req");
         json.put("ts", System.currentTimeMillis());
 
         Class<?> requestType = Class.forName("okhttp3.Request", false, hostLoader);
@@ -158,8 +158,8 @@ public final class MirrorInterceptor implements InvocationHandler {
         enqueue(json);
     }
 
-    private static boolean isSelectedXhsJson(String url, JSONObject responseHeaders) {
-        if (!"com.xingin.xhs".equals(OkHookModule.hostPackage)) return false;
+    private boolean isSelectedXhsJson(String url, JSONObject responseHeaders) {
+        if (!host.isXhs()) return false;
         try {
             String path = new URI(url).getRawPath();
             if (!selectedXhsPath(path)) return false;

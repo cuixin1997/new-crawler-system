@@ -25,6 +25,10 @@ gradlew.bat assembleDebug
 2. 「测试连接」→「保存配置」→ 状态页「启动执行器」（前台服务常驻，通知栏可见）。
 3. 脚本项目在 /ui/ 脚本管理绑定业务；草稿编辑不会下发，发布完整版本后执行器领到任务时自动比对版本并热更新。新项目默认 `app.py` 入口与 `pages/` 页面文件，旧 `main.py` 包继续可用。
 
+首次由执行器启动小红书时，HyperOS 可能弹出“爬虫执行器想要打开小红书”的系统提示；需在设备上选择允许，脚本才能继续打开目标页面。
+后台任务还需要该系统的“后台弹出界面”权限；仅允许首次打开 App，仍可能导致后续笔记/用户 deeplink 被系统拦截，表现为启动调用已返回但页面没有切换。应在执行器的应用权限设置中允许后台打开界面，再确认目标页面实际出现。
+如果为排错强制停止执行器 APP，本设备的系统可能清除其无障碍服务启用状态；重新启动后应检查能力服务是否实际连接，必要时重新开启无障碍。以“无障碍服务已连接”为准，不只看系统设置中的开关状态。
+
 ## 能力服务（脚本包按需声明）
 
 | capabilities | 能力 | 设备要求 | 脚本用法 |
@@ -69,6 +73,8 @@ Chaquopy 线程不能安全强杀，长循环应定期检查 `self.timeout_reach
 模块用 libxposed API 102（编译依赖 `io.github.libxposed:api:102.0.0`），需支持该 API 的框架（如 Vector）；旧版 LSPosed 1.x 不作为兼容目标。
 hook 点为目标 App 的 `okhttp3.OkHttpClient$Builder.build()`——注入镜像拦截器，
 把经此构建器发出的 OkHttp3/4 请求/响应镜像到执行器回环通道（127.0.0.1:9517）。
+
+镜像和报活的 `app` 固定为进程首个包的 `ApplicationInfo.packageName`；后续加载的共享包（例如 MIUI 内容识别服务）不会改写来源。子进程名中的 `:suffix` 保留在模块诊断日志，来源包仍是所属 App。无设备回归可在本目录运行 `python -X utf8 xposed/tests/run_host_identity.py`，验证共享包加载后来源、报活和小红书定向正文规则保持一致；该检查使用本机 Gradle 缓存的 `org.json` JAR，不下载依赖，也不替代 Vector 实际注入验证。
 
 1. 目标设备安装 Magisk 或 KernelSU，启用 Zygisk 环境，并从 [Vector 官方仓库](https://github.com/JingMatrix/Vector)安装系统模块后重启
 2. 安装 `xposed-debug.apk` → Vector 管理器启用本模块 → 作用域勾选目标 App → 重启目标 App

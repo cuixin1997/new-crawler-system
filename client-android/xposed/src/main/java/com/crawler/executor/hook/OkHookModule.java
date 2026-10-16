@@ -2,7 +2,6 @@ package com.crawler.executor.hook;
 
 import android.util.Log;
 
-import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 
@@ -10,7 +9,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -28,66 +29,77 @@ public class OkHookModule extends XposedModule {
     private static final String TAG = "CxHook";
     private static final AtomicBoolean PING_STARTED = new AtomicBoolean(false);
 
-    /** 当前注入的宿主包名（镜像流量带上，供脚本区分来源） */
-    static volatile String hostPackage = "";
+    private volatile HostIdentity.Resolver hostResolver;
+    private final Set<Method> hookedMethods = new HashSet<>();
 
     public OkHookModule() {
         // v102：框架自动 attachFramework，初始化放到 onModuleLoaded
     }
 
     @Override
-    public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
-        hostPackage = param.getProcessName();
-        Log.i(TAG, "模块加载：" + hostPackage);
+    public synchronized void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
+        if (hostResolver == null && !param.isSystemServer()) {
+            hostResolver = new HostIdentity.Resolver(param.getProcessName());
+        }
+        Log.i(TAG, "模块加载：" + param.getProcessName());
     }
 
     @Override
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
-        hostPackage = param.getPackageName();
-        if (hostPackage.startsWith("android.") || hostPackage.startsWith("com.android.")) {
+        HostIdentity.Resolver resolver = hostResolver;
+        if (resolver == null) return;
+        android.content.pm.ApplicationInfo info = param.getApplicationInfo();
+        final HostIdentity host = resolver.onPackageLoaded(param.isFirstPackage(),
+                info == null ? null : info.packageName, param.getPackageName());
+        if (host == null || host.packageName.equals("android")
+                || host.packageName.startsWith("android.") || host.packageName.startsWith("com.android.")) {
             return;
         }
         try {
             Class<?> builder = param.getDefaultClassLoader().loadClass("okhttp3.OkHttpClient$Builder");
             Method build = builder.getDeclaredMethod("build");
-            hook(build).intercept(chain -> {
-                try {
-                    Object b = chain.getThisObject();
-                    Field f = findField(b.getClass(), "interceptors");
-                    f.setAccessible(true);
-                    @SuppressWarnings("unchecked")
-                    List<Object> interceptors = (List<Object>) f.get(b);
-                    boolean exists = false;
-                    for (Object o : interceptors) {
-                        if (o != null && Proxy.isProxyClass(o.getClass())
-                                && Proxy.getInvocationHandler(o) instanceof MirrorInterceptor) {
-                            exists = true;
-                            break;
+            synchronized (hookedMethods) {
+                // Shared packages can expose the same OkHttp class through the same loader.
+                if (hookedMethods.contains(build)) return;
+                hook(build).intercept(chain -> {
+                    try {
+                        Object b = chain.getThisObject();
+                        Field f = findField(b.getClass(), "interceptors");
+                        f.setAccessible(true);
+                        @SuppressWarnings("unchecked")
+                        List<Object> interceptors = (List<Object>) f.get(b);
+                        boolean exists = false;
+                        for (Object o : interceptors) {
+                            if (o != null && Proxy.isProxyClass(o.getClass())
+                                    && Proxy.getInvocationHandler(o) instanceof MirrorInterceptor) {
+                                exists = true;
+                                break;
+                            }
                         }
+                        if (!exists) interceptors.add(MirrorInterceptor.create(b.getClass().getClassLoader(), host));
+                    } catch (Throwable t) {
+                        Log.d(TAG, "inject failed: " + t);
                     }
-                    if (!exists) interceptors.add(MirrorInterceptor.create(b.getClass().getClassLoader()));
-                } catch (Throwable t) {
-                    Log.d(TAG, "inject failed: " + t);
-                }
-                return chain.proceed();
-            });
-            Log.i(TAG, "OkHttp3 镜像已挂载：" + hostPackage);
-            log(4, TAG, "OkHttp3 镜像已挂载：" + hostPackage);
-            startPing();
+                    return chain.proceed();
+                });
+                hookedMethods.add(build);
+            }
+            Log.i(TAG, "OkHttp3 镜像已挂载：" + host.packageName + " (" + host.processName + ")");
+            log(4, TAG, "OkHttp3 镜像已挂载：" + host.packageName);
+            startPing(host);
         } catch (Throwable t) {
             // 不用 OkHttp3（或已混淆）的 App：静默跳过
-            Log.d(TAG, "skip " + hostPackage + ": " + t);
+            Log.d(TAG, "skip callback=" + param.getPackageName() + ", host=" + host.packageName + ": " + t);
         }
     }
 
     /** 周期性向执行器报活：执行器状态页据此展示「最近活跃目标」 */
-    private static void startPing() {
+    private static void startPing(final HostIdentity host) {
         if (!PING_STARTED.compareAndSet(false, true)) return;
         Thread t = new Thread(() -> {
             while (true) {
                 try {
-                    MirrorInterceptor.post(
-                            ("{\"type\":\"ping\",\"app\":\"" + hostPackage + "\"}").getBytes(StandardCharsets.UTF_8));
+                    MirrorInterceptor.post(host.envelope("ping").toString().getBytes(StandardCharsets.UTF_8));
                 } catch (Throwable ignored) {
                 }
                 try {
