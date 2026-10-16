@@ -37,7 +37,13 @@ gradlew.bat assembleDebug
 
 **UiBridge（`self.ui`）**：`click_text / click_id / click_desc`、`tap(x, y)`（屏幕像素坐标）、`set_text_by_id / set_text_by_text`、
 `wait_text / wait_gone_text`、`scroll_down / scroll_up`、`back / home`、`dump()`（可见节点 JSON）、
-`screenshot()`（PNG 落盘，Android 11+，返回路径）。
+`screenshot()`（PNG 落盘，Android 11+，返回路径）；另有 `launch_app(package_name)` 启动已安装应用的桌面入口、
+`open_xhs_deeplink(url)` 打开小红书笔记或用户主页、`foreground_package()` 读取当前无障碍活动窗口的包名。
+例如 `self.ui.launch_app("com.xingin.xhs")` 和
+`self.ui.open_xhs_deeplink("xhsdiscover://item/0123456789abcdef")`。Deep Link 实际传入时 ID 仅允许英文字母、数字、`_`、`-`，
+长度不超过 128；只允许 `item` 与 `user` 两种路径，且 Intent 被限定到 `com.xingin.xhs`。
+前两个方法在找不到可启动页面或目标 App 拒绝时返回 `false`，调用成功仅表示系统接受启动请求；
+脚本仍应通过 `foreground_package()` 和页面节点确认真正到达目标页。窗口切换期间包名可能为空。
 
 **HookBridge（`self.hook`）**：`wait(host, path, timeout_seconds)`（阻塞等一条匹配镜像，消费掉）、
 `latest()`（只看不清）、`clear()`（任务开始丢弃旧流量）、`stats()`。

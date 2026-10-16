@@ -4,7 +4,7 @@ import json
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from services.parser import ALIASES, ENDPOINTS, SEARCH, parse_response
+from services.parser import ALIASES, COMMENTS, ENDPOINTS, POSTED, SEARCH, parse_response
 
 
 TARGET_APP = "com.xingin.xhs"
@@ -13,12 +13,15 @@ TARGET_APP = "com.xingin.xhs"
 class CaptureSession:
     endpoints = ENDPOINTS
 
-    def __init__(self, task, keyword):
+    def __init__(self, task, keyword, target_action="", target_id=""):
         self.task = task
         self.keyword = keyword
+        self.target_action = target_action
+        self.target_id = target_id
         self.started_ms = int(time.time() * 1000)
         self._seen = set()
         self._parsed = set()
+        self._ended = set()
         self._omitted = set()
         self._omitted_bytes = {}
         self._errors = {}
@@ -60,7 +63,7 @@ class CaptureSession:
         endpoint = urlsplit(url).path.strip("/")
         if endpoint not in ENDPOINTS:
             return
-        if endpoint == SEARCH and not self._is_keyword_request(request, url):
+        if endpoint == SEARCH and (not self.keyword or not self._is_keyword_request(request, url)):
             return
         self._seen.add(endpoint)
         self._hits[endpoint] += 1
@@ -94,6 +97,9 @@ class CaptureSession:
             return
         self._parsed.add(endpoint)
         self._errors.pop(endpoint, None)
+        if self._explicit_page_end(payload) and self._end_belongs_to_target(
+                endpoint, request, url, records):
+            self._ended.add(endpoint)
         for record in records:
             key = (record["kind"], record.get("id"))
             previous = self._records.get(key)
@@ -111,6 +117,35 @@ class CaptureSession:
                         })
                     elif field not in ("kind", "id", "sources") and value and not previous.get(field):
                         previous[field] = value
+
+    @staticmethod
+    def _explicit_page_end(payload):
+        """Only a parsed data.has_more/hasMore false or numeric zero is an end signal."""
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return False
+        values = [data[key] for key in ("has_more", "hasMore") if key in data]
+        # A missing field, a string like "0", or contradictory aliases is not proof.
+        return bool(values) and all(
+            value is False or (type(value) in (int, float) and value == 0)
+            for value in values
+        )
+
+    def _end_belongs_to_target(self, endpoint, request, url, records):
+        """详情任务只信可关联到目标 ID 的分页终点。"""
+        if not self.target_id or self.target_action == "search":
+            return True
+        if self.target_action == "note" and endpoint == COMMENTS:
+            values = self._request_values(request, url, ("note_id", "noteId"))
+            return (all(value == self.target_id for value in values) if values else
+                    any(row.get("note_id") == self.target_id for row in records))
+        if self.target_action == "user" and endpoint == POSTED:
+            values = self._request_values(request, url, ("user_id", "userId", "uid"))
+            return (all(value == self.target_id for value in values) if values else
+                    any(row.get("kind") == "note" and
+                        isinstance(row.get("author"), dict) and
+                        row["author"].get("id") == self.target_id for row in records))
+        return False
 
     def _is_keyword_request(self, request, url):
         # 任一明确的搜索词不符，就不能把该请求归入本轮搜索。
@@ -170,6 +205,9 @@ class CaptureSession:
 
     def has_parsed(self, endpoint):
         return endpoint in self._parsed
+
+    def reached_end(self, endpoint):
+        return endpoint in self._ended
 
     def hit_count(self, endpoint):
         return self._hits.get(endpoint, 0)

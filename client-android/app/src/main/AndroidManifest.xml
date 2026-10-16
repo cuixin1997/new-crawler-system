@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <!-- 仅查询脚本需要启动的小红书桌面入口；Android 11+ 有包可见性限制。 -->
+    <queries>
+        <package android:name="com.xingin.xhs" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:label="@string/app_name"

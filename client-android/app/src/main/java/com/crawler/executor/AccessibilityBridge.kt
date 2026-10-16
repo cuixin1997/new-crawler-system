@@ -1,10 +1,12 @@
 package com.crawler.executor
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
@@ -31,9 +33,53 @@ import java.util.concurrent.TimeUnit
  */
 class UiBridge(private val context: Context) {
 
+    companion object {
+        private const val XHS_PACKAGE = "com.xingin.xhs"
+        private val PACKAGE_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")
+        private val XHS_DEEP_LINK = Regex("xhsdiscover://(item|user)/[A-Za-z0-9_-]{1,128}")
+    }
+
     private val svc: AccessibilityBridge
         get() = AccessibilityBridge.instance()
             ?: throw IllegalStateException("无障碍服务未连接（APP 状态页可跳转系统设置开启）")
+
+    // ---------------- 页面入口 ----------------
+
+    /** 启动已安装应用的桌面入口；仅接受包名，找不到可启动入口时返回 false。 */
+    fun launch_app(package_name: String): Boolean {
+        require(PACKAGE_NAME.matches(package_name)) { "无效的应用包名" }
+        val intent = context.packageManager.getLaunchIntentForPackage(package_name) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return try {
+            svc.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    /** 只允许小红书笔记/用户页的标准链接，并强制交给小红书处理。 */
+    fun open_xhs_deeplink(url: String): Boolean {
+        require(XHS_DEEP_LINK.matches(url)) {
+            "仅支持 xhsdiscover://item/<id> 或 xhsdiscover://user/<id>"
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .setPackage(XHS_PACKAGE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            svc.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    /** 当前无障碍活动窗口的包名；窗口切换期间可能为空。 */
+    fun foreground_package(): String = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
 
     // ---------------- 点击 ----------------
 

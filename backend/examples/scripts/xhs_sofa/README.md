@@ -1,61 +1,90 @@
-# 小红书“沙发”搜索采集脚本包
+# 小红书任务脚本包
 
-入口 `app.py`，业务码建议 `xhs_sofa`。在 `/ui/` 创建业务和脚本项目后，把**本目录内**的
-`app.py`、`pages/`、`services/` 放到 ZIP 根目录导入草稿；入口设 `app.py`，能力同时勾选
-`accessibility` 与 `hook`，然后发布版本。`README.md` 可留在本地，不必导入。
+这个脚本包把旧 AScript 的三类任务迁移到当前执行器：关键词搜索、笔记详情、用户主页。
+入口为 `app.py`，页面操作分别位于 `pages/search.py`、`pages/note.py`、`pages/user.py`；
+HOOK 镜像筛选、字段解析和 JSONL 落盘位于 `services/`。建议业务码为 `xhs_sofa`。
 
-## 使用前
+## 发布与设备准备
 
-1. MuMu 上已安装并运行执行器，开启其无障碍服务；Vector 中启用 HOOK 伴生模块，作用域勾选
-   小红书 `com.xingin.xhs`，重启小红书。
-2. 让小红书停留在首页或搜索页。当前执行器没有启动指定 App 的脚本 API，脚本从**前台页面**
-   开始操作。
-3. 创建 `xhs_sofa` 任务，参数可用 `{"keyword":"沙发","mode":"auto"}`，超时建议
-   至少 180 秒。`auto` 会输入搜索词，尝试打开图文笔记、评论及作者主页；若 UI 版本变化，
-   可改 `mode=guided`：脚本搜索后留出 45 秒由人浏览笔记、评论和作者主页；
-   `mode=manual` 则从搜索开始全部手动操作，脚本在 45 秒内消费镜像。
+1. 在 `/ui/` 建立业务与脚本项目。把本目录的 `app.py`、`pages/`、`services/` 放在 ZIP 根目录导入草稿，入口设为 `app.py`，能力勾选 `accessibility`、`hook`，保存并发布。`README.md` 和 `tests/` 只用于本地说明、测试，不必上传。
+2. 在 MuMu 上运行执行器并开启其无障碍服务；在 Vector 中给 HOOK 伴生模块勾选小红书 `com.xingin.xhs` 作用域，然后重启小红书。
+3. 配置执行器连接当前后端并关注相应任务编号。新版本执行器会启动小红书；首次联调时仍建议先在 MuMu 中确认小红书可以正常打开和登录。
 
-若重复搜索命中了小红书的页面缓存，或首个搜索响应没有完整正文，自动模式会在结果页有限
-切换排序来触发新请求：先试“综合”，未解析成功再试“最新”。最多点击两个排序标签；即使
-某次收到了镜像但 `bodyOmitted=true`，仍需实际解析成功才会停止。两次后仍无正文会报失败。
+执行器负责登录、`Task.Pull` 认领、`Script.Pull` 热更新、`Task.Report` 回报及任务日志。
+脚本自身不再读取旧框架的 `content://` 配置、`shared_prefs`、`api_token`，也不调用旧 `/api/spider/pull`、`/api/spider/finish` 或钉钉机器人。
+草稿不会下发；发布后，设备下次领任务时才会拿到新版本。
 
-目标接口限定为这六条：
+## 任务参数
+
+在当前系统创建 `xhs_sofa` 任务，把下列 JSON 放进任务参数。搜索词与详情 ID 均须显式提供。
+搜索的业务默认参数可设为 `{"action":"search","keyword":"沙发"}`。
+
+| 业务动作 `action` | 参数示例 | 旧任务类型 `platform_code` | 执行内容 |
+|---|---|---|---|
+| `search` | `{"action":"search","keyword":"沙发","mode":"auto"}` | `xhs` | 搜索关键词，并在自动模式滚动结果页直到底部 |
+| `note` | `{"action":"note","note_id":"笔记ID"}` | `xhs_note_detail` | 按 ID 打开笔记，滚动评论到明确的结束状态 |
+| `user` | `{"action":"user","user_id":"用户ID"}` | `xhs_user_detail` | 按 ID 打开用户主页，滚动其笔记列表到结束状态 |
+
+兼容旧任务参数：未传 `action` 时，可由 `platform_code` 的三个旧值选择对应动作；
+`note` 可用 `keyword` 代替 `note_id`，`user` 可用 `keyword` 代替 `user_id`。
+显式 `action` 优先，两个字段都未提供时默认 `search`。新任务请直接使用 `action` 与专用 ID 字段。
+
+搜索动作保留 `mode`：
+
+- `auto`（默认）：脚本输入关键词并滚动搜索结果，只有确认到达底部才算完成。
+- `guided`：脚本输入关键词，然后留出人工浏览时间，同时消费 HOOK 镜像；不承诺滚到底部。
+- `manual`：搜索与浏览由人完成，脚本在限定时间内消费 HOOK 镜像；不承诺滚到底部。
+
+详情和用户动作独立运行。搜索的 `auto` 不再顺手打开第一条笔记或作者主页；若需要两类详情，请单独创建任务或由上级任务按业务需要派生。
+超时要覆盖页面加载、滚动与镜像收集；初始联调可从系统默认的 600 秒开始，长列表应根据实际页数提高。
+
+## 结束判定与异常
+
+搜索页只接受“无更多内容”等明确结束提示；笔记详情以“评论 0”、无评论提示或“ - 到底了 - ”等评论区结束信号为准；
+用户主页接受明确的笔记列表结束提示，或 `posted` 接口中明确的 `has_more=false` 分页信号；搜索和评论分页也可使用各自接口的同类信号。手势成功或页面内容暂时不变都不能证明到底。页面操作有最大滚动次数作为防死循环上限；**撞到上限或任务超时不等于已到底**。
+自动动作未确认到底会以失败回报，并在日志中说明进度。脚本长循环会检查 `timeout_reached()`，便于超时后退出。
+
+旧脚本使用的 root shell、固定分辨率坐标和外部 OpenCV 模板没有直接照搬；当前执行器提供 `self.ui` 无障碍桥和 `self.hook` 流量镜像桥。
+小红书界面与控件可能变化，遇到找不到入口、账号限制、需要登录或没有结束信号时应查看任务日志，并按当前设备界面适配页面文件。
+不要把限制弹窗的单次出现当成采集完成。
+遇到“安全验证”滑块会立即停止任务，已解析的数据仍会保存；须由人在 MuMu 中完成验证后再决定是否重跑。
+旧脚本的每日 350 次成功上限、限流后 65 分钟冷却和连续限流停机规则尚未迁到当前调度层；配置重复任务前应先补齐这些调度保护，出现限流时先暂停该业务的自动派发。
+
+## HOOK 与解析结果
+
+脚本只处理包名为 `com.xingin.xhs` 的镜像，目标接口为：
 
 | 接口 | 提取内容 |
 |---|---|
 | `api/sns/v10/search/notes` | 搜索笔记 |
-| `api/sns/v1/note/imagefeed` | 详情页笔记及随附的评论预览 |
+| `api/sns/v1/note/imagefeed` | 图文详情与评论预览 |
 | `api/sns/v1/note/detailfeed` | 笔记详情 |
-| `api/sns/v5/note/comment/list` | 评论与一级回复 |
-| `api/sns/v3/user/info` | 作者公开资料 |
-| `api/sns/v4/note/user/posted` | 作者已发布笔记 |
+| `api/sns/v5/note/comment/list` | 评论及一级回复 |
+| `api/sns/v3/user/info` | 用户公开资料 |
+| `api/sns/v4/note/user/posted` | 用户已发布笔记 |
 
-一次搜索通常不会自动请求全部六条；详情、评论、作者主页要分别进入相应页面。脚本结果
-分别给出 `seen`（收到镜像）、`parsed`（响应结构识别成功）、`missing`（未触发）、
-`body_omitted`（HOOK 未能完整镜像正文）、`omitted_bytes`（可知的响应大小，否则为
-`unknown`）、`parse_errors`、各类型记录数。
-只有 `seen` 不能当作解析成功。若未收到或未能解析搜索接口，任务判失败；已经解析的
-其他公开记录仍会落地 JSONL，方便排查。
+任务结果摘要包含 `action`、`target`、`bottom_reached`、`scrolls`、`file`、
+`seen`（收到镜像）、`parsed`（结构识别成功）、`body_omitted` 和记录数。
+`missing`、`parse_errors` 记在任务日志中，确保结果不超过后端的短消息长度上限。
+收到镜像并不代表响应体可解析；`response.bodyOmitted=true`、非 200、非 JSON 和未知结构都要在日志中区分。
+一次搜索通常不会触发全部六条接口。
 
-MuMu Android 15 + 小红书 9.31.2 + Vector 2.2 的 2026-10-16 实测中，`auto` 解析了
-搜索、`imagefeed` 和评论（116 条记录）；`guided` 进入图文笔记及作者主页后解析了 5 条
-目标接口（60 条记录）。`detailfeed` 在这版 App 的操作中没有触发，因此只完成了解析器的
-结构适配，尚无该接口的真机正文验证。自动打开详情和作者页仍依赖小红书当前的界面结构，
-以每轮任务返回的 `seen`、`parsed`、`missing` 为准。
-结果摘要用 `search`、`imagefeed`、`detailfeed`、`comments`、`user_info`、`posted` 六个
-短名称，对应上表接口，避免超过后端的短结果长度上限。
+完整记录保存在执行器私有目录 `files/scripts/xhs_sofa/captures/task_<任务号>_<时间>.jsonl`，
+任务结果的 `file` 是设备内绝对路径。每行仅保存解析出的笔记、评论或用户公开字段及来源接口；
+请求/响应 headers、Cookie、token 和完整原始 JSON 不落盘，也不写任务日志。
+当前后端只存任务状态、日志及短结果摘要，没有抓取数据表或文件下载接口。
 
-## 数据落地
+HOOK 只覆盖目标 App 中未混淆的 OkHttp3/4 客户端；Cronet、裸 socket 或改名后的网络库不在覆盖范围。
+普通正文镜像上限为 64 KiB，六条目标 JSON 接口的完整正文上限为 2 MiB。
+超过上限或读取失败会标记 `body_omitted`；应依据合法样本调整 `services/parser.py`，不能把省略正文当作完整 JSON。
+执行器的 HOOK 通道“已就绪”只表示本地接收端口启动，应以本轮 `seen` 和 `parsed` 判断是否真的注入并采到数据。
 
-完整的解析结果保存在执行器私有目录
-`files/scripts/xhs_sofa/captures/task_<任务号>_<时间>.jsonl`，任务返回 `file` 绝对路径。
-每行只有笔记、评论或用户的公开字段；相同记录合并并标记来源接口。**不保存**请求或响应
-headers、Cookie、token、完整原始 JSON；任务日志也不输出这些内容。当前后端只保存任务状态、
-日志和短结果摘要，没有抓取数据表或文件下载接口。要把 JSONL 从 MuMu 导出，可按任务返回的
-路径用 ADB/设备文件管理工具读取；切勿把执行器私有目录整体公开。
+## 本地检查
 
-当前 HOOK 只覆盖目标 App 中未经混淆的 OkHttp3/4 客户端；Cronet、裸 socket、混淆后的
-网络库不在覆盖范围。普通响应正文镜像上限为 64 KiB；这六条小红书接口的 JSON 正文可在
-长度未知时受限读取，完整正文上限为 2 MiB，超过上限或读取失败仍会标为
-`body_omitted`。小红书接口结构会变化，应根据 `parse_errors` 与合法样本调整
-`services/parser.py` 的字段映射。
+在仓库根目录运行：
+
+```powershell
+python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
+```
+
+本地测试使用模拟任务上下文与合成的公开字段镜像；最终运行效果仍需在 MuMu 上用实际小红书版本验证。

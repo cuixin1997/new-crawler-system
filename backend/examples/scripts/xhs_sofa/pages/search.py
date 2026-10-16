@@ -1,4 +1,4 @@
-"""搜索页：从当前前台小红书页面进入搜索并输入关键词。"""
+"""搜索页：唤起小红书、搜索关键词，并滚动结果让 HOOK 采集分页。"""
 
 import json
 import re
@@ -7,12 +7,108 @@ import time
 from services.parser import SEARCH
 
 
+XHS_PACKAGE = "com.xingin.xhs"
+MAX_SEARCH_SLIDES = 2000
+SEARCH_BOTTOM_TEXTS = ("无更多内容", "没有更多内容", "没有更多了")
+
+
+class AccountLoggedOutError(RuntimeError):
+    """目标 App 的登录状态已失效，需要人工恢复。"""
+
+
+class RateLimitError(RuntimeError):
+    """目标 App 明确提示访问或操作频繁。"""
+
+
+class AccountRestrictedError(RuntimeError):
+    """目标 App 显示其他安全限制，继续滚动可能扩大问题。"""
+
+
+class SecurityChallengeError(RuntimeError):
+    """目标 App 要求人工完成安全验证。"""
+
+
+def read_ui_nodes(task):
+    """读取语义节点，并在所有页面共用账号异常检测。"""
+    try:
+        nodes = json.loads(task.ui.dump())
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("无障碍节点不是有效 JSON") from exc
+    if not isinstance(nodes, list):
+        raise RuntimeError("无障碍节点不是列表")
+    texts = [str(value).strip() for node in nodes if isinstance(node, dict)
+             for value in (node.get("text"), node.get("desc")) if value]
+    if any(any(marker in text for marker in (
+            "账号下线提示", "账号已下线", "登录已过期", "登录已失效", "登录状态已失效"
+    )) for text in texts):
+        raise AccountLoggedOutError("小红书账号已下线或登录失效，需要人工登录")
+    challenge_title = any(text == "安全验证" or text.startswith("请完成安全验证")
+                          for text in texts)
+    if challenge_title and any("滑块" in text or "滑动验证" in text for text in texts):
+        raise SecurityChallengeError("小红书要求人工完成安全验证，已停止自动滚动")
+    titles = [node for node in nodes if isinstance(node, dict)
+              and str(node.get("text") or "").strip() == "安全限制"]
+    if titles:
+        if any(_is_rate_limit_body_near_title(nodes, title) for title in titles):
+            raise RateLimitError("小红书提示访问或操作频繁，请暂停任务")
+        raise AccountRestrictedError("小红书显示安全限制，请人工检查")
+    return nodes
+
+
+def _node_bounds(node):
+    coords = re.findall(r"-?\d+", str(node.get("bounds") or ""))
+    return tuple(map(int, coords)) if len(coords) == 4 else None
+
+
+def _is_rate_limit_body_near_title(nodes, title):
+    title_rect = _node_bounds(title)
+    screen_width = max((rect[2] for node in nodes if isinstance(node, dict)
+                        if (rect := _node_bounds(node))), default=0)
+    screen_height = max((rect[3] for node in nodes if isinstance(node, dict)
+                         if (rect := _node_bounds(node))), default=0)
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        body = str(node.get("text") or "")
+        if not any(word in body for word in ("访问频繁", "操作频繁", "休息")):
+            continue
+        body_rect = _node_bounds(node)
+        if not title_rect or not body_rect or not screen_width or not screen_height:
+            return True
+        title_x = (title_rect[0] + title_rect[2]) / 2
+        title_y = (title_rect[1] + title_rect[3]) / 2
+        body_x = (body_rect[0] + body_rect[2]) / 2
+        body_y = (body_rect[1] + body_rect[3]) / 2
+        if (abs(body_x - title_x) <= screen_width * 0.25
+                and -screen_height * 0.10 <= body_y - title_y <= screen_height * 0.20):
+            return True
+    return False
+
+
+def page_signature(nodes):
+    """用可见语义内容确认 deeplink 离开了先前页面。"""
+    return tuple((str(node.get("id") or ""), str(node.get("text") or ""),
+                  str(node.get("desc") or ""))
+                 for node in nodes if isinstance(node, dict)
+                 and (node.get("text") or node.get("desc")))
+
+
 class SearchPage:
     def __init__(self, task):
         self.task = task
 
     def search(self, keyword):
         ui = self.task.ui
+        self.keyword = keyword
+        if not ui.launch_app(XHS_PACKAGE):
+            raise RuntimeError("无法启动小红书，请确认 App 已安装")
+        foreground = getattr(ui, "foreground_package", None)
+        if callable(foreground):
+            deadline = time.monotonic() + 12
+            while foreground() != XHS_PACKAGE:
+                if time.monotonic() >= deadline or self.task.timeout_reached():
+                    raise RuntimeError("小红书未进入前台")
+                time.sleep(0.3)
         edit = self._first_editable()
         if edit is None and self._has_result_header(keyword):
             # 已在该关键词结果页：点顶部关键词返回可编辑的搜索页。
@@ -20,7 +116,13 @@ class SearchPage:
             edit = self._wait_editable(3)
         if edit is None:
             # 小红书版本间控件 id 会变，用可见文案/描述进入搜索页。
-            opened = ui.click_desc("搜索", True) or ui.click_text("搜索", True)
+            deadline = time.monotonic() + 10
+            opened = False
+            while time.monotonic() < deadline and not self.task.timeout_reached():
+                opened = ui.click_desc("搜索", True) or ui.click_text("搜索", True)
+                if opened:
+                    break
+                time.sleep(0.3)
             if not opened:
                 raise RuntimeError("找不到小红书搜索入口；请将小红书打开到首页，或使用 mode=manual")
             edit = self._wait_editable(6)
@@ -46,6 +148,48 @@ class SearchPage:
         if not (ui.click_text("搜索") or ui.click_desc("搜索")
                 or ui.click_text("搜索", True) or ui.click_desc("搜索", True)):
             raise RuntimeError("找不到搜索提交按钮；请查看无障碍节点并适配控件")
+
+    def scroll_to_bottom(self, session=None, max_scrolls=MAX_SEARCH_SLIDES):
+        """逐屏触发搜索分页；只有明确的页面终点才能返回成功。"""
+        limit = max(0, min(int(max_scrolls), MAX_SEARCH_SLIDES))
+        keyword = session.keyword if session is not None else getattr(self, "keyword", "")
+        if keyword:
+            deadline = time.monotonic() + 8
+            while not self._has_result_header(keyword):
+                if time.monotonic() >= deadline or self.task.timeout_reached():
+                    raise RuntimeError("搜索结果页未就绪，无法判断列表底部")
+                time.sleep(0.3)
+
+        slides = 0
+        while True:
+            nodes = read_ui_nodes(self.task)
+            if self._is_at_bottom(nodes) or (session is not None and session.reached_end(SEARCH)):
+                self.task.log("搜索结果已确认到底，共滚动 %d 次" % slides)
+                return True, slides
+            if slides >= limit or self.task.timeout_reached() or self.task.remaining_seconds() <= 5:
+                self.task.log("搜索结果未确认到底，已滚动 %d 次" % slides)
+                return False, slides
+            if not self.task.ui.scroll_down():
+                # 手势可能正好被安全验证页面打断，重新读取页面给出真实原因。
+                time.sleep(0.4)
+                read_ui_nodes(self.task)
+                raise RuntimeError("搜索结果页无法继续滚动")
+            slides += 1
+            if session is not None:
+                session.collect_for(2)
+            else:
+                time.sleep(0.4)
+            nodes = read_ui_nodes(self.task)
+            if self._is_at_bottom(nodes) or (session is not None and session.reached_end(SEARCH)):
+                self.task.log("搜索结果已确认到底，共滚动 %d 次" % slides)
+                return True, slides
+            if slides % 20 == 0:
+                self.task.log("搜索结果已滚动 %d 次，继续采集分页" % slides)
+
+    @staticmethod
+    def _is_at_bottom(nodes):
+        return any(str(node.get("text") or "").strip() in SEARCH_BOTTOM_TEXTS
+                   for node in nodes if isinstance(node, dict))
 
     def retry_sort_bounded(self, session):
         """首轮未解析时最多切换两个排序标签，以正文解析成功为停止条件。"""
@@ -73,14 +217,16 @@ class SearchPage:
         return False
 
     def _first_editable(self):
-        nodes = json.loads(self.task.ui.dump())
+        nodes = read_ui_nodes(self.task)
         for node in nodes:
             if "EditText" in (node.get("class") or ""):
                 return node
         return None
 
     def _has_result_header(self, keyword):
-        nodes = json.loads(self.task.ui.dump())
+        if not keyword:
+            return False
+        nodes = read_ui_nodes(self.task)
         for node in nodes:
             if (node.get("text") != keyword or not node.get("clickable")
                     or "TextView" not in (node.get("class") or "")):

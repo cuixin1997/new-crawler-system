@@ -1,21 +1,151 @@
-"""笔记页：优先打开当前可见的图文搜索结果，并尝试展开评论。"""
+"""笔记页：打开指定笔记并滚动评论，同时保留搜索结果点击路径。"""
 
-import json
 import re
 import time
 
-from services.parser import SEARCH
+from services.parser import COMMENTS, SEARCH
+from pages.search import XHS_PACKAGE, _node_bounds, page_signature, read_ui_nodes
 
 
 AVATAR_ID = "com.xingin.xhs:id/avatarLayout"
 MAX_CANDIDATES = 4
 MAX_RESULT_SCROLLS = 4
 NOTE_BUDGET_SECONDS = 40
+MAX_NOTE_SLIDES = 500
+_NOTE_BOTTOM_TEXTS = ("- 到底了 -", "到底了")
+_NO_COMMENT_TEXTS = ("还没有评论哦", "抢首评", "暂无评论", "还没有人评论")
+_INVALID_NOTE_TEXTS = ("笔记不存在", "内容已删除", "该笔记已删除", "内容不可见")
+_ACTION_MENU_TEXTS = ("问点点", "复制", "私信")
 
 
 class NotePage:
     def __init__(self, task):
         self.task = task
+
+    def open_note_detail(self, note_id, session=None, max_scrolls=MAX_NOTE_SLIDES):
+        """从笔记 ID 直达详情，滚到明确的评论终点；超时/上限返回 False。"""
+        note_id = str(note_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", note_id):
+            raise ValueError("note_id 格式无效")
+        ui = self.task.ui
+        if not ui.launch_app(XHS_PACKAGE):
+            raise RuntimeError("无法启动小红书，请确认 App 已安装")
+        foreground = getattr(ui, "foreground_package", None)
+        if callable(foreground):
+            launch_deadline = time.monotonic() + 8
+            while foreground() != XHS_PACKAGE:
+                if time.monotonic() >= launch_deadline or self.task.timeout_reached():
+                    raise RuntimeError("小红书未进入前台")
+                time.sleep(0.3)
+        previous_page = page_signature(read_ui_nodes(self.task))
+        if not ui.open_xhs_deeplink("xhsdiscover://item/" + note_id):
+            raise RuntimeError("笔记 deeplink 无法打开")
+        self.task.log("已唤起笔记详情：%s" % note_id)
+
+        deadline = time.monotonic() + 12
+        while True:
+            if callable(foreground) and foreground() != XHS_PACKAGE:
+                if time.monotonic() >= deadline or self.task.timeout_reached():
+                    raise RuntimeError("笔记详情页未进入前台")
+                time.sleep(0.4)
+                continue
+            nodes = read_ui_nodes(self.task)
+            if self._invalid_note(nodes):
+                raise RuntimeError("笔记不存在、已删除或不可见")
+            if self._detail_ready(nodes) and page_signature(nodes) != previous_page:
+                break
+            if time.monotonic() >= deadline or self.task.timeout_reached():
+                raise RuntimeError("笔记详情页加载超时")
+            time.sleep(0.4)
+
+        if session is not None:
+            session.collect_for(6)
+        limit = max(0, min(int(max_scrolls), MAX_NOTE_SLIDES))
+        slides = 0
+        menu_recoveries = 0
+        fold_recoveries = 0
+        while True:
+            nodes = read_ui_nodes(self.task)
+            if self._invalid_note(nodes):
+                raise RuntimeError("笔记不存在、已删除或不可见")
+            if self._no_comments(nodes):
+                self.task.log("笔记无评论，共滚动 %d 次" % slides)
+                return True, slides
+            if self._comments_at_bottom(nodes) or (session is not None and session.reached_end(COMMENTS)):
+                self.task.log("评论区已到底，共滚动 %d 次" % slides)
+                return True, slides
+            if slides >= limit or self.task.timeout_reached() or self.task.remaining_seconds() <= 5:
+                self.task.log("评论区未确认到底，已滚动 %d 次" % slides)
+                return False, slides
+
+            texts = {str(node.get("text") or "").strip() for node in nodes
+                     if isinstance(node, dict)}
+            if len(texts.intersection(_ACTION_MENU_TEXTS)) >= 2:
+                menu_recoveries += 1
+                if menu_recoveries > 3:
+                    raise RuntimeError("评论操作面板持续遮挡页面")
+                ui.back()
+                time.sleep(0.4)
+                continue
+            if any("查看被折叠的评论" in text for text in texts):
+                fold_recoveries += 1
+                clicked = ui.click_text("查看被折叠的评论", True)
+                if not clicked:
+                    for node in nodes:
+                        if not isinstance(node, dict) or "查看被折叠的评论" not in str(node.get("text") or ""):
+                            continue
+                        rect = _node_bounds(node)
+                        if rect and ui.tap((rect[0] + rect[2]) // 2,
+                                           (rect[1] + rect[3]) // 2):
+                            clicked = True
+                            break
+                if fold_recoveries > 4 or not clicked:
+                    raise RuntimeError("无法展开折叠评论")
+                time.sleep(0.4)
+                continue
+            if not ui.scroll_down():
+                time.sleep(0.4)
+                read_ui_nodes(self.task)
+                raise RuntimeError("笔记评论区无法继续滚动")
+            slides += 1
+            if session is not None:
+                session.collect_for(2)
+            else:
+                time.sleep(0.4)
+            if slides % 20 == 0:
+                self.task.log("笔记评论已滚动 %d 次" % slides)
+
+    @staticmethod
+    def _detail_ready(nodes):
+        if any(node.get("id") == AVATAR_ID for node in nodes if isinstance(node, dict)):
+            return True
+        texts = [str(node.get("text") or node.get("desc") or "")
+                 for node in nodes if isinstance(node, dict)]
+        return any("评论" in text for text in texts) and any(
+            "点赞" in text or "收藏" in text for text in texts)
+
+    @staticmethod
+    def _invalid_note(nodes):
+        return any(any(marker in str(node.get("text") or "") for marker in _INVALID_NOTE_TEXTS)
+                   for node in nodes if isinstance(node, dict))
+
+    @staticmethod
+    def _no_comments(nodes):
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            for text in (str(node.get("text") or "").strip(),
+                         str(node.get("desc") or "").strip()):
+                if any(marker in text for marker in _NO_COMMENT_TEXTS):
+                    return True
+                if re.search(r"(?:^|\s)评论\s*0(?:\s*条)?(?:$|\s)", text):
+                    return True
+        return False
+
+    @staticmethod
+    def _comments_at_bottom(nodes):
+        return any(str(node.get("text") or "").strip() in _NOTE_BOTTOM_TEXTS
+                   for node in nodes if isinstance(node, dict))
 
     def visit_first_note(self, session):
         ui = self.task.ui
@@ -83,7 +213,7 @@ class NotePage:
         return False
 
     def _nodes(self):
-        return json.loads(self.task.ui.dump())
+        return read_ui_nodes(self.task)
 
     @staticmethod
     def _is_video(note):
