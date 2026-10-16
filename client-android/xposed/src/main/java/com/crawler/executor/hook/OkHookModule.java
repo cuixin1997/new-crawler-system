@@ -8,6 +8,7 @@ import io.github.libxposed.api.XposedModuleInterface;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -58,12 +59,13 @@ public class OkHookModule extends XposedModule {
                     List<Object> interceptors = (List<Object>) f.get(b);
                     boolean exists = false;
                     for (Object o : interceptors) {
-                        if (o instanceof MirrorInterceptor) {
+                        if (o != null && Proxy.isProxyClass(o.getClass())
+                                && Proxy.getInvocationHandler(o) instanceof MirrorInterceptor) {
                             exists = true;
                             break;
                         }
                     }
-                    if (!exists) interceptors.add(new MirrorInterceptor());
+                    if (!exists) interceptors.add(MirrorInterceptor.create(b.getClass().getClassLoader()));
                 } catch (Throwable t) {
                     Log.d(TAG, "inject failed: " + t);
                 }

@@ -44,18 +44,22 @@ def _run(script_dir, purge_root, entry, ctx):
     if cls is None:
         raise RuntimeError("入口 %s 未暴露 TaskClass（示例：TaskClass = MyTask）" % entry)
     task = cls(ctx)
-    task.setup()
     try:
+        task.setup()
         return task.run()
     finally:
         task.teardown()
 
 
 def _purge(purge_root):
-    """删掉 sys.modules 里所有来自脚本根目录的缓存模块（runtime 目录的 base_task 不受影响）。"""
-    for name in [
-        n for n, m in list(sys.modules.items())
-        if getattr(m, "__file__", None)
-        and os.path.abspath(m.__file__).startswith(purge_root + os.sep)
-    ]:
+    """清理脚本模块及无 __file__ 的命名空间包，避免不同业务的 pages 串台。"""
+    def in_root(path):
+        return isinstance(path, str) and os.path.abspath(path).startswith(purge_root + os.sep)
+
+    for name, mod in list(sys.modules.items()):
+        if not (
+            in_root(getattr(mod, "__file__", None))
+            or any(in_root(path) for path in (getattr(mod, "__path__", None) or ()))
+        ):
+            continue
         del sys.modules[name]

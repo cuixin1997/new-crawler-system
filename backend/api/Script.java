@@ -62,7 +62,9 @@ public class Script extends Api {
         ));
         rules.put("pull", List.of(
                 new ApiParam("bizCode").require(true).max(64).desc("业务编码"),
-                new ApiParam("version").type("int").def("0").desc("本地当前版本号，0=没有（比最新小则全量下发）")
+                new ApiParam("version").type("int").def("0").desc("本地当前版本号，0=没有"),
+                new ApiParam("scriptId").type("long").def("-1")
+                        .desc("本地脚本包 id；新执行器应传入，0=本地未知；不传兼容旧执行器")
         ));
         rules.put("draftinfo", List.of(new ApiParam("id").type("int").require(true).desc("草稿 id")));
         rules.put("draftsave", List.of(
@@ -147,11 +149,11 @@ public class Script extends Api {
     }
 
     @Title("拉取脚本包")
-    @Desc("执行器按业务码比对版本号：本地版本小于最新则全量下发新版（含 capabilities 能力声明），否则 updated=false")
+    @Desc("执行器按业务码、脚本包 id 与版本号比对；id 或版本变化时全量下发（含 capabilities 能力声明）")
     @ReturnNote("updated 是否有新版; script 新包(id/name/bizCode/language/entry/capabilities/version/sha256/files[{path,content}]); "
             + "无新版时 version 当前最新版本号")
     public Object pull() {
-        return ScriptManager.scriptPull(getString("bizCode"), getLong("version"));
+        return ScriptManager.scriptPull(getString("bizCode"), getLong("version"), getLong("scriptId"));
     }
 
     @Title("草稿列表")

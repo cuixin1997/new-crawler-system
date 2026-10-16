@@ -29,7 +29,7 @@
         <!-- 无障碍能力桥：脚本包声明 accessibility 时依赖此服务 -->
         <service
             android:name=".AccessibilityBridge"
-            android:exported="false"
+            android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

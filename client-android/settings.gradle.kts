@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 rootProject.name = "crawlerexecutor"
 include(":app")
 include(":xposed")
+include(":hook-fixture")

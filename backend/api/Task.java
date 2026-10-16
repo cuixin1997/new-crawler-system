@@ -60,7 +60,9 @@ public class Task extends Api {
                 new ApiParam("device").max(64).desc("设备名（缺省=登录账号名；首次拉取自动注册设备档，停用设备拒绝）")
         ));
         rules.put("children", List.of(
-                new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id")
+                new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id"),
+                new ApiParam("includeAncestors").type("int").def("0").min(0).max(1)
+                        .desc("1=同时返回有待执行后代的已完成一级任务，供执行器遍历二级任务；默认 0 保持旧行为")
         ));
         rules.put("spawn", List.of(
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id（当前执行的 run 的 taskId）"),
@@ -173,10 +175,10 @@ public class Task extends Api {
     }
 
     @Title("子任务列表")
-    @Desc("拉模式：列出父任务下可执行的子任务（enabled、非 running、pending 一次性或间隔任务），客户端逐个 Pull")
+    @Desc("拉模式：列出父任务下可执行的子任务；includeAncestors=1 时也返回有待执行后代的一级任务供递归遍历")
     @ReturnNote("数组：taskId/name/bizCode/level/status/nextRunAt/timeoutSeconds/intervalSeconds/params")
     public Object children() {
-        return TaskManager.childTasks(getUsername(), getLong("parentTaskId"));
+        return TaskManager.childTasks(getUsername(), getLong("parentTaskId"), getInt("includeAncestors") == 1);
     }
 
     @Title("派生子任务")

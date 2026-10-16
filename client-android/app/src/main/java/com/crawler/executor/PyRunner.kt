@@ -5,9 +5,10 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 任务执行上下文：暴露给 Python（BaseTask 包装它，脚本不直接触碰）。
@@ -20,20 +21,51 @@ class RunContext(
     private val timeoutSeconds: Int,
     private val capabilities: Set<String>,
     private val onLog: (String) -> Unit,
+    private val onSpawn: (String, String, String, Long) -> Long,
 ) {
-    fun log(line: String) = onLog(line)
+    private val active = AtomicBoolean(true)
+    private val deadlineNanos = System.nanoTime() + timeoutSeconds.toLong() * 1_000_000_000L
+
+    fun log(line: String) {
+        if (!timeoutReached()) onLog(line)
+    }
 
     // val 属性自带 getTaskId()/getBizCode() getter，Python 侧直接可调；
     // private 属性无 getter，显式提供 getParamsJson()/getTimeoutSeconds()
     fun getParamsJson(): String = paramsJson
     fun getTimeoutSeconds(): Int = timeoutSeconds
     fun hasCapability(cap: String): Boolean = capabilities.contains(cap)
+    fun timeoutReached(): Boolean = !active.get() || System.nanoTime() - deadlineNanos >= 0
+    fun remainingSeconds(): Int =
+        if (timeoutReached()) 0 else ((deadlineNanos - System.nanoTime()) / 1_000_000_000L).toInt()
+
+    fun expire() {
+        active.set(false)
+    }
+
+    private fun requireActive() {
+        check(!timeoutReached()) { "任务已停止或超时，不能继续派生子任务或获取能力对象" }
+    }
+
+    /** 在父任务仍处于执行期内时，向云端申报一个一级或二级子任务。 */
+    fun spawnChild(name: String, bizCode: String, paramsJson: String, intervalSeconds: Long): Long {
+        requireActive()
+        val id = onSpawn(name, bizCode, paramsJson, intervalSeconds)
+        requireActive()
+        return id
+    }
 
     /** 无障碍能力对象（M3 接入；未声明/未就绪时为 null，BaseTask.ui 会给出可读报错） */
-    fun getUi(): Any? = Capability.ui(this)
+    fun getUi(): Any? {
+        requireActive()
+        return Capability.ui(this)
+    }
 
     /** HOOK 数据通道（M4 接入） */
-    fun getHook(): Any? = Capability.hook(this)
+    fun getHook(): Any? {
+        requireActive()
+        return Capability.hook(this)
+    }
 }
 
 /** 能力服务注册表：M3 无障碍 / M4 HOOK 在此接入，未接入的能力返回 null 并说明原因 */
@@ -55,10 +87,11 @@ object Capability {
 
     /** @return null=该版本尚未提供此能力 */
     fun ui(ctx: RunContext): Any? =
-        if (AccessibilityBridge.instance() != null) UiBridge(appContext!!) else null
+        if (ctx.hasCapability("accessibility") && AccessibilityBridge.instance() != null)
+            appContext?.let { UiBridge(it) } else null
 
     fun hook(ctx: RunContext): Any? =
-        if (HookReceiver.started) HookBridge() else null
+        if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge() else null
 
     /** 运行前就绪检查：first=是否就绪，second=未就绪原因 */
     fun isReady(context: Context, cap: String): Pair<Boolean, String> = when (cap) {
@@ -73,9 +106,16 @@ object Capability {
 object PyRunner {
 
     private lateinit var python: Python
+    @Volatile private var initialized = false
+    private val busy = AtomicBoolean(false)
+    private val worker = Executors.newSingleThreadExecutor { job ->
+        Thread(job, "python-task").apply { isDaemon = true }
+    }
 
     /** 初始化一次：启动解释器、释放 runtime、把 runtime 目录挂进 sys.path（base_task 常驻缓存） */
+    @Synchronized
     fun init(context: Context) {
+        if (initialized) return
         if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
         python = Python.getInstance()
         val dir = File(context.filesDir, "runtime").apply { mkdirs() }
@@ -87,7 +127,11 @@ object PyRunner {
         val path = dir.absolutePath.replace("\\", "\\\\").replace("'", "\\'")
         val sys = python.getModule("sys")
         sys.get("path")!!.callAttr("insert", 0, path)
+        initialized = true
     }
+
+    /** 超时的 Python 线程不能强杀；在它真正退出前禁止领取下一任务。 */
+    fun isBusy(): Boolean = busy.get()
 
     /**
      * 执行脚本包：返回 {ok, result|error}。
@@ -95,16 +139,36 @@ object PyRunner {
      * 超时由本方法看护（脚本线程无法强杀，只能放弃等待——脚本内应自查 timeout_reached 主动让出）。
      */
     fun runTask(scriptDir: File, purgeRoot: File, entry: String, ctx: RunContext, timeoutSeconds: Int): JSONObject {
-        val future = CompletableFuture.supplyAsync {
-            python.getModule("pyrunner").callAttr("run_task", scriptDir.absolutePath, purgeRoot.absolutePath, entry, ctx).toString()
+        check(initialized) { "Python 运行时未初始化" }
+        if (!busy.compareAndSet(false, true)) {
+            return JSONObject().put("ok", false).put("error", "上一个 Python 脚本仍在运行")
+        }
+        val future = try {
+            worker.submit<String> {
+                try {
+                    python.getModule("pyrunner")
+                        .callAttr("run_task", scriptDir.absolutePath, purgeRoot.absolutePath, entry, ctx)
+                        .toString()
+                } finally {
+                    ctx.expire()
+                    busy.set(false)
+                }
+            }
+        } catch (e: Exception) {
+            ctx.expire()
+            busy.set(false)
+            throw e
         }
         return try {
             JSONObject(future.get(timeoutSeconds.toLong(), TimeUnit.SECONDS))
         } catch (e: TimeoutException) {
-            future.cancel(true)
+            ctx.expire()
             JSONObject()
                 .put("ok", false)
-                .put("error", "执行超时（${timeoutSeconds}s）：脚本未在期限内结束（脚本内应用 timeout_reached() 自查让出）")
+                .put("error", "执行超时（${timeoutSeconds}s）：等待脚本自行结束后才会领取下一任务")
+        } catch (e: InterruptedException) {
+            ctx.expire()
+            JSONObject().put("ok", false).put("error", "执行器已停止，任务中断")
         } catch (e: Exception) {
             val cause = (e.cause ?: e).message ?: e.toString()
             JSONObject().put("ok", false).put("error", cause)

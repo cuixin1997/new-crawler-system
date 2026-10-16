@@ -5,10 +5,11 @@
 日志/结果回报。**脚本在 /ui/ 脚本管理发布，设备下次领任务自动生效，无需碰设备。**
 
 ```bat
-:: 构建（两个产物）
+:: 构建（三个产物，含联调测试 App）
 gradlew.bat assembleDebug
 ::  app/build/outputs/apk/debug/app-debug.apk      执行器 APP
-::  xposed/build/outputs/apk/debug/xposed-debug.apk  HOOK 伴生模块（LSPosed 用）
+::  xposed/build/outputs/apk/debug/xposed-debug.apk  HOOK 伴生模块（Vector 等现代 libxposed 框架用）
+::  hook-fixture/build/outputs/apk/debug/hook-fixture-debug.apk  联调测试 App
 ```
 
 构建前置：JDK 17 + Android SDK（`local.properties` 配 sdk.dir，已 gitignore）+
@@ -30,7 +31,7 @@ gradlew.bat assembleDebug
 |---|---|---|---|
 | （空） | 纯 HTTP | 无 | `requests`（已内置 pip 包） |
 | `accessibility` | 无障碍 UI 自动化 | 在系统设置开启本 APP 无障碍服务 | `self.ui.click_text("登录")` 等 |
-| `hook` | OkHttp 流量镜像 | root + LSPosed 装伴生模块（见下） | `json.loads(self.hook.wait("api.xxx.com", "/login", 30))` |
+| `hook` | OkHttp 流量镜像 | root + Zygisk + Vector，安装伴生模块并勾选目标 App（见下） | `json.loads(self.hook.wait("api.xxx.com", "/login", 30))` |
 
 脚本包声明了能力而设备不就绪 → 任务判失败并写明原因；脚本内访问未就绪能力对象会抛可读错误。
 
@@ -42,29 +43,61 @@ gradlew.bat assembleDebug
 `latest()`（只看不清）、`clear()`（任务开始丢弃旧流量）、`stats()`。
 镜像 JSON：`{app, ts, request:{method,url,headers,body}, response:{status,headers,body}}`。
 
+**派生下级任务**：跟任务或一级任务的脚本中调用
+`self.spawn_child("详情页", params={"url": url})`，返回云端新任务 id；可用
+`biz_code="other"` 选择其他业务，`interval_seconds=10` 设置周期。执行器会继续轮询
+一级和二级子任务；二级任务不能再派生。`params` 必须是 Python `dict`。
+
+脚本超时后执行器会回报失败，并等待旧 Python 线程自行退出才领取下一任务。
+Chaquopy 线程不能安全强杀，长循环应定期检查 `self.timeout_reached()` 并及时结束。
+
 ## HOOK 伴生模块（:xposed）部署
 
-模块用 libxposed v100 API（Maven Central `io.github.libxposed:api` 同源），LSPosed 兼容；
+模块用 libxposed API 102（编译依赖 `io.github.libxposed:api:102.0.0`），需支持该 API 的框架（如 Vector）；旧版 LSPosed 1.x 不作为兼容目标。
 hook 点为目标 App 的 `okhttp3.OkHttpClient$Builder.build()`——注入镜像拦截器，
-把该 App 全部 OkHttp3/4 请求/响应镜像到执行器回环通道（127.0.0.1:9517）。
+把经此构建器发出的 OkHttp3/4 请求/响应镜像到执行器回环通道（127.0.0.1:9517）。
 
-1. 目标设备 root 并装 LSPosed
-2. 安装 `xposed-debug.apk` → LSPosed 管理器启用本模块 → 作用域勾选目标 App → 重启目标 App
-3. 执行器 APP 保持运行（HOOK 通道随之启动）；目标 App 发起 OkHttp 请求即在脚本 `self.hook` 可见
+1. 目标设备安装 Magisk 或 KernelSU，启用 Zygisk 环境，并从 [Vector 官方仓库](https://github.com/JingMatrix/Vector)安装系统模块后重启
+2. 安装 `xposed-debug.apk` → Vector 管理器启用本模块 → 作用域勾选目标 App → 重启目标 App
+3. 执行器 APP 保持运行（HOOK 通道随之启动）；目标 App 发起 OkHttp 请求后，在脚本 `self.hook` 验证是否收到镜像
 
-限制（如实说明）：Cronet/裸 socket/混淆改名后的 OkHttp 不在覆盖范围；需要 root。
+限制：Cronet、裸 socket、混淆改名后的 OkHttp 不在覆盖范围；仅镜像长度已知且不超过 64 KiB 的响应体，请求体也只读取确认可重复使用的内存类型，其余保留请求/响应元数据；需要 root。镜像处理运行在目标 App 的请求链路中，使用前应先在测试 App 验证目标版本。
 
 ### 没有 root 环境时怎么调试脚本？
 
 用 adb 反向端口模拟模块推流量（执行器 APP 运行中）：
 
 ```bash
-adb forward tcp:19517 tcp:9517
+adb -s <设备序列号> forward tcp:19517 tcp:9517
 curl -X POST http://127.0.0.1:19517/hook -H "Content-Type: application/json" \
   --data-raw '{"type":"req","app":"com.demo","ts":1,\
 "request":{"method":"POST","url":"https://api.example.com/v1/login","headers":{},"body":"{}"},\
 "response":{"status":200,"message":"OK","headers":{},"body":"{\"token\":\"abc\"}"}}'
 ```
+
+### 测试 App 联调真实注入
+
+`hook-fixture` 是独立测试 APK，包名 `com.crawler.hookfixture`。它通过 OkHttp 4.12.0
+请求电脑上的本地服务，并完整读取响应体，方便验证从 Vector 注入到执行器收到镜像的
+全链路。该 APK 不需要云端账号。
+
+1. 在电脑运行 `python hook-fixture/tools/probe_server.py`，提供只监听 `127.0.0.1:8099` 的测试响应。
+2. 对 **MuMu 实例 `127.0.0.1:16384`** 建立端口映射：
+   `adb -s 127.0.0.1:16384 reverse tcp:8099 tcp:8099`；可用
+   `adb -s 127.0.0.1:16384 reverse --list` 确认。设备重连后要重新检查映射。
+3. 在 `client-android` 目录执行 `gradlew.bat :hook-fixture:assembleDebug`，再用
+   `adb -s 127.0.0.1:16384 install -r hook-fixture/build/outputs/apk/debug/hook-fixture-debug.apk`
+   只向该实例安装。
+4. 安装执行器和 `xposed-debug.apk`，启动执行器的 HOOK 通道；在 Vector 管理器
+   给 HOOK 伴生模块勾选 `com.crawler.hookfixture` 作用域，随后强制停止并重新打开测试 App。
+5. 点“发送 GET（adb reverse）”，访问 `http://127.0.0.1:8099/probe`。若 MuMu
+   的 reverse 不可用，再点“备用：发送 GET（10.0.2.2）”；本机 MuMu 也已验证该宿主机别名可达。
+   测试 App 应显示 `HTTP 200` 和 `你好 Vector`；
+   `adb -s 127.0.0.1:16384 logcat -s CxHook HookFixture` 应显示注入/请求日志，执行器的 HOOK 统计或
+   `self.hook.latest()` 应出现 `app=com.crawler.hookfixture`、`/probe` 的镜像。
+
+只看到测试 App 的 `HTTP 200` 证明网络和 OkHttp 可用；只有执行器收到同一次请求
+的镜像，才证明 Vector 注入和本模块转发成功。
 
 ## 目录
 
@@ -77,5 +110,5 @@ curl -X POST http://127.0.0.1:19517/hook -H "Content-Type: application/json" \
 ## 已知问题与排错
 
 - 构建报 "not a valid Python 3.x command"：buildPython 与 `chaquopy.version` 大版本必须一致
-- HOOK 通道未运行：确认执行器已「启动」（通道随前台服务启动）；模拟器验证可用上面的反向端口法
+- HOOK 通道未运行：确认执行器已「启动」（通道随前台服务启动）；上面的端口法只验证接收通道，不能证明 Vector 已注入目标 App
 - 无障碍已开启但任务报未就绪：开关一次服务或重启 APP（`enabledInSettings` 与进程内连接状态不同步时）

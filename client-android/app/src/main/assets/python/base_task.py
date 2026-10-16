@@ -15,7 +15,6 @@
 """
 
 import json
-import time
 
 
 class BaseTask:
@@ -32,7 +31,6 @@ class BaseTask:
         except ValueError:
             self.params = {}
         self.timeout_seconds = ctx.getTimeoutSeconds()
-        self._deadline = time.time() + self.timeout_seconds
 
     # ---- 日志（批量上报云端任务日志） ----
 
@@ -42,10 +40,23 @@ class BaseTask:
     # ---- 超时自查（长循环里主动检查并让出，执行器无法强杀脚本线程） ----
 
     def timeout_reached(self):
-        return time.time() >= self._deadline
+        return self.ctx.timeoutReached()
 
     def remaining_seconds(self):
-        return max(0, int(self._deadline - time.time()))
+        return self.ctx.remainingSeconds()
+
+    # ---- 下级任务 ----
+
+    def spawn_child(self, name="", params=None, biz_code="", interval_seconds=0):
+        """申报下一级任务，返回云端 taskId。跟任务可派生一级，一级可派生二级。"""
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            raise TypeError("子任务 params 必须是 dict")
+        return self.ctx.spawnChild(
+            str(name), str(biz_code), json.dumps(params, ensure_ascii=False),
+            int(interval_seconds),
+        )
 
     # ---- 能力对象 ----
 

@@ -63,8 +63,32 @@ class CloudClient(private val baseUrl: String) {
     fun pull(taskId: Long, device: String): JSONObject =
         call("Task.Pull", mapOf("taskId" to taskId.toString(), "device" to device)).getJSONObject("data")
 
+    // 递归遍历需要看到已完成的一级父节点，否则其二级待办会永远不可达。
     fun children(parentTaskId: Long): JSONArray =
-        call("Task.Children", mapOf("parentTaskId" to parentTaskId.toString())).getJSONArray("data")
+        call("Task.Children", mapOf(
+            "parentTaskId" to parentTaskId.toString(),
+            "includeAncestors" to "1",
+        )).getJSONArray("data")
+
+    /** 父任务执行期间申报下级任务；服务端会校验级别、设备归属与数量上限。 */
+    fun spawn(parentTaskId: Long, device: String, name: String, bizCode: String,
+              paramsJson: String, intervalSeconds: Long): Long {
+        val result = call(
+            "Task.Spawn",
+            mapOf(
+                "parentTaskId" to parentTaskId.toString(),
+                "device" to device,
+                "name" to name,
+                "bizCode" to bizCode,
+                "params" to paramsJson,
+                "intervalSeconds" to intervalSeconds.toString(),
+            ),
+            post = true,
+        ).getJSONObject("data")
+        val id = result.optLong("taskId")
+        check(id > 0) { result.optString("message", "派生子任务被拒绝") }
+        return id
+    }
 
     fun report(taskId: Long, status: String, message: String, device: String) {
         call(
@@ -85,6 +109,10 @@ class CloudClient(private val baseUrl: String) {
     }
 
     /** 比对版本拉脚本包：updated=true 时 data.script 含全量文件与能力声明 */
-    fun scriptPull(bizCode: String, version: Int): JSONObject =
-        call("Script.Pull", mapOf("bizCode" to bizCode, "version" to version.toString())).getJSONObject("data")
+    fun scriptPull(bizCode: String, version: Int, scriptId: Long): JSONObject =
+        call("Script.Pull", mapOf(
+            "bizCode" to bizCode,
+            "version" to version.toString(),
+            "scriptId" to scriptId.toString(),
+        )).getJSONObject("data")
 }

@@ -433,19 +433,23 @@ public final class ScriptManager {
     }
 
     /**
-     * 执行器拉取：按业务码比对版本号。有新版返回 {updated:true, script:{...含 files 全量}};
+     * 执行器拉取：比对包 id 与版本号。删除重建同业务包时，即使版本号相同也全量下发。
+     * 旧执行器不传 scriptId（-1）时只按版本号比较，以兼容已有调用。
+     * 有新版返回 {updated:true, script:{...含 files 全量}};
      * 无新版返回 {updated:false, version:latest}；未配置/已停用直接报错（执行器据此把任务判失败）。
      */
-    public static Map<String, Object> scriptPull(String bizCode, long clientVersion) {
+    public static Map<String, Object> scriptPull(String bizCode, long clientVersion, long clientScriptId) {
         bizCode = cut(bizCode, 64).trim();
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_script WHERE biz_code = ?", bizCode);
         if (rows.isEmpty()) throw new ApiException("业务「" + bizCode + "」没有配置脚本包");
         Map<String, Object> s = rows.get(0);
         if (asInt(s.get("enabled")) == 0) throw new ApiException("业务「" + bizCode + "」的脚本包已停用");
+        long scriptId = asLong(s.get("id"));
         long latest = asLong(s.get("latest_version"));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("bizCode", bizCode);
-        if (clientVersion == latest) {
+        out.put("scriptId", scriptId);
+        if (clientVersion == latest && (clientScriptId < 0 || clientScriptId == scriptId)) {
             // 版本相等才跳过（用 >= 的话，包被删建后版本号重置，设备端残留的更高本地版本会永远收不到新包）
             // 无新版也带 meta：管理页 meta-only 修改（能力声明/入口等）要能推到设备
             out.put("updated", false);
@@ -456,7 +460,7 @@ public final class ScriptManager {
             return out;
         }
         List<Map<String, Object>> vrows = Db.query(
-                "SELECT * FROM crawler_script_version WHERE script_id = ? AND version = ?", asLong(s.get("id")), latest);
+                "SELECT * FROM crawler_script_version WHERE script_id = ? AND version = ?", scriptId, latest);
         if (vrows.isEmpty()) throw new ApiException("脚本包版本数据缺失：" + bizCode + " v" + latest);
         Map<String, Object> v = vrows.get(0);
         List<Map<String, Object>> files = new ArrayList<>();

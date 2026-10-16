@@ -17,6 +17,9 @@ class ScriptStore(context: Context) {
     /** 本地当前版本（没有包返回 0，用于 Script.Pull 比对） */
     fun versionOf(bizCode: String): Int = meta(bizCode)?.optInt("version") ?: 0
 
+    /** 脚本包身份；旧缓存没有 id 时返回 0，促使云端重新下发完整快照。 */
+    fun scriptIdOf(bizCode: String): Long = meta(bizCode)?.optLong("id") ?: 0L
+
     fun meta(bizCode: String): JSONObject? {
         val f = metaFile(bizCode)
         if (!f.isFile) return null
@@ -49,6 +52,7 @@ class ScriptStore(context: Context) {
         require(stage.renameTo(dir)) { "脚本包切换失败：$bizCode v$version" }
         metaFile(bizCode).writeText(
             JSONObject().apply {
+                put("id", script.getLong("id"))
                 put("version", version)
                 put("entry", script.optString("entry", "main.py"))
                 put("language", script.optString("language", "python"))
@@ -77,6 +81,7 @@ class ScriptStore(context: Context) {
     fun refreshMeta(bizCode: String, resp: JSONObject) {
         val cur = meta(bizCode) ?: return
         val patched = JSONObject().apply {
+            put("id", cur.optLong("id"))
             put("version", cur.optInt("version"))
             put("entry", resp.optString("entry", cur.optString("entry", "main.py")))
             put("language", resp.optString("language", cur.optString("language", "python")))

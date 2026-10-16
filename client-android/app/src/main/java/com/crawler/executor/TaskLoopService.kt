@@ -39,6 +39,7 @@ class TaskLoopService : Service() {
 
     private lateinit var store: ScriptStore
     private val loopFlag = AtomicBoolean(false)
+    @Volatile private var loopThread: Thread? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -54,7 +55,9 @@ class TaskLoopService : Service() {
             ACTION_STOP -> {
                 loopFlag.set(false)
                 running = false
+                loopThread?.interrupt()
                 HookReceiver.stop()
+                ExecutorState.update { it.copy(running = false, status = "已停止") }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -62,7 +65,8 @@ class TaskLoopService : Service() {
             else -> {
                 startForeground(NOTIF_ID, notify("执行器运行中"))
                 if (loopFlag.compareAndSet(false, true)) {
-                    thread(name = "task-loop") { loop() }
+                    loopThread = thread(start = false, name = "task-loop") { loop() }
+                    loopThread?.start()
                 }
             }
         }
@@ -72,7 +76,11 @@ class TaskLoopService : Service() {
     override fun onDestroy() {
         loopFlag.set(false)
         running = false
+        loopThread?.interrupt()
         HookReceiver.stop()
+        ExecutorState.update {
+            it.copy(running = false, status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
+        }
         super.onDestroy()
     }
 
@@ -80,55 +88,82 @@ class TaskLoopService : Service() {
 
     private fun loop() {
         running = true
-        val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
-        val device = cfg.deviceName.ifBlank { cfg.username }
-        val client = CloudClient(cfg.serverUrl)
-        ExecutorState.update { it.copy(running = true, status = "登录中…") }
-        var failStreak = 0
-        while (loopFlag.get()) {
-            try {
-                if (client.token.isEmpty()) {
-                    client.login(cfg.username, cfg.password)
-                    ExecutorState.log("已登录：${cfg.username}（设备 $device）")
-                    ExecutorState.update { it.copy(status = "已连接，等待任务") }
+        try {
+            val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
+            require(cfg.serverUrl.isNotBlank() && cfg.username.isNotBlank() && cfg.taskIdList().isNotEmpty()) {
+                "请先填写服务器、账号和跟任务编号"
+            }
+            val device = cfg.deviceName.ifBlank { cfg.username }
+            val client = CloudClient(cfg.serverUrl)
+            ExecutorState.update { it.copy(running = true, status = "初始化 Python…") }
+            var failStreak = 0
+            while (loopFlag.get()) {
+                try {
+                    // 前台服务可在 Activity 从未打开时由系统冷重启，必须在工作线程自行初始化。
+                    PyRunner.init(applicationContext)
+                    if (PyRunner.isBusy()) {
+                        ExecutorState.update { it.copy(status = "超时脚本仍在运行，等待退出") }
+                        Thread.sleep(1000L)
+                        continue
+                    }
+                    if (client.token.isEmpty()) {
+                        client.login(cfg.username, cfg.password)
+                        ExecutorState.log("已登录：${cfg.username}（设备 $device）")
+                        ExecutorState.update { it.copy(status = "已连接，等待任务") }
+                    }
+                    var didWork = false
+                    for (id in cfg.taskIdList()) {
+                        if (!loopFlag.get() || PyRunner.isBusy()) break
+                        didWork = pullTree(client, device, id, 0, mutableSetOf()) || didWork
+                    }
+                    failStreak = 0
+                    if (loopFlag.get()) Thread.sleep(if (didWork) 200L else cfg.pollSeconds * 1000L)
+                } catch (_: InterruptedException) {
+                    break
+                } catch (e: Exception) {
+                    failStreak++
+                    val wait = minOf(30_000L, 1000L * (1L shl minOf(failStreak, 5)))
+                    ExecutorState.log("出错：${e.message}，${wait / 1000}s 后重试")
+                    ExecutorState.update { it.copy(status = "出错：${e.message}") }
+                    client.resetToken() // token 过期/服务重启时重新登录
+                    if (loopFlag.get()) try {
+                        Thread.sleep(wait)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                 }
-                var didWork = false
-                for (id in cfg.taskIdList()) {
-                    if (!loopFlag.get()) break
-                    didWork = didWork or pullAndRun(client, device, id)
-                }
-                failStreak = 0
-                if (loopFlag.get()) {
-                    Thread.sleep(if (didWork) 200L else cfg.pollSeconds * 1000L)
-                }
-            } catch (e: Exception) {
-                failStreak++
-                val wait = minOf(30_000L, 1000L * (1L shl minOf(failStreak, 5)))
-                ExecutorState.log("出错：${e.message}，${wait / 1000}s 后重试")
-                ExecutorState.update { it.copy(status = "出错：${e.message}") }
-                client.resetToken() // 触发重新登录（token 过期/服务重启都会走这里）
-                if (loopFlag.get()) Thread.sleep(wait)
+            }
+        } catch (e: Exception) {
+            ExecutorState.log("执行器无法启动：${e.message}")
+            ExecutorState.update { it.copy(running = false, status = "无法启动：${e.message}") }
+            stopSelf()
+        } finally {
+            loopFlag.set(false)
+            running = false
+            loopThread = null
+            ExecutorState.update {
+                it.copy(running = false, currentTask = "",
+                    status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
             }
         }
     }
 
-    /** 认领一个任务并执行；跟任务跑完顺带轮询它名下可执行的下级任务。返回是否干了活 */
-    private fun pullAndRun(client: CloudClient, device: String, taskId: Long): Boolean {
+    /** 递归轮询跟任务 → 一级 → 二级；即使上级本轮未到期，也要寻找已登记的下级。 */
+    private fun pullTree(client: CloudClient, device: String, taskId: Long, depth: Int,
+                         visited: MutableSet<Long>): Boolean {
+        if (!loopFlag.get() || PyRunner.isBusy() || !visited.add(taskId)) return false
         val resp = client.pull(taskId, device)
         var worked = false
         if (resp.optBoolean("claimed")) {
             runTask(client, device, resp.getJSONObject("task"))
             worked = true
         }
-        val kids = runCatching { client.children(taskId) }.getOrNull() ?: return worked
+        if (depth >= 2 || !loopFlag.get() || PyRunner.isBusy()) return worked
+        val kids = client.children(taskId)
         for (i in 0 until kids.length()) {
-            if (!loopFlag.get()) break
+            if (!loopFlag.get() || PyRunner.isBusy()) break
             val childTaskId = kids.getJSONObject(i).getLong("taskId")
-            val r2 = client.pull(childTaskId, device)
-            if (r2.optBoolean("claimed")) {
-                runTask(client, device, r2.getJSONObject("task"))
-                worked = true
-            }
+            worked = pullTree(client, device, childTaskId, depth + 1, visited) || worked
         }
         return worked
     }
@@ -142,7 +177,7 @@ class TaskLoopService : Service() {
         val timeout = task.optInt("timeoutSeconds", 600)
         ExecutorState.update { it.copy(currentTask = "#$taskId $name", status = "执行中") }
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
-        val buffer = LogBuffer { lines -> runCatching { client.addLog(taskId, lines, device) } }
+        val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device) }
         var status = "fail"
         var message = ""
         try {
@@ -159,10 +194,16 @@ class TaskLoopService : Service() {
                 if (!ready) error("能力「${Capability.label(cap)}」未就绪：$reason（脚本包声明：$caps）")
             }
             val paramsJson = task.optJSONObject("params")?.toString() ?: "{}"
-            val ctx = RunContext(taskId, bizCode, paramsJson, timeout, caps) { line ->
-                ExecutorState.log(line)
-                buffer.add(line)
-            }
+            val ctx = RunContext(
+                taskId, bizCode, paramsJson, timeout, caps,
+                onLog = { line ->
+                    ExecutorState.log(line)
+                    buffer.add(line)
+                },
+                onSpawn = { childName, childBiz, childParams, interval ->
+                    client.spawn(taskId, device, childName, childBiz, childParams, interval)
+                },
+            )
             val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout)
             if (r.optBoolean("ok")) {
                 status = "success"
@@ -175,12 +216,16 @@ class TaskLoopService : Service() {
         } finally {
             buffer.flush()
         }
-        runCatching { client.report(taskId, status, message, device) }
+        val report = runCatching { client.report(taskId, status, message, device) }
+        report.onFailure {
+            ExecutorState.log("任务 #$taskId 结果上报失败：${it.message}（云端可能按超时处理）")
+            client.resetToken()
+        }
         ExecutorState.log("任务结束：#$taskId $status${if (message.isNotEmpty()) " — ${message.take(150)}" else ""}")
         ExecutorState.update {
             it.copy(
                 currentTask = "",
-                status = "空闲，等待任务",
+                status = if (loopFlag.get()) "空闲，等待任务" else "已停止",
                 taskOk = it.taskOk + if (status == "success") 1 else 0,
                 taskFail = it.taskFail + if (status != "success") 1 else 0,
             )
@@ -189,7 +234,7 @@ class TaskLoopService : Service() {
 
     /** 确保脚本包为云端最新（热更新），meta 变更（能力声明等）无版本也刷新；返回本地 meta */
     private fun ensureScript(client: CloudClient, bizCode: String): JSONObject? {
-        val resp = client.scriptPull(bizCode, store.versionOf(bizCode))
+        val resp = client.scriptPull(bizCode, store.versionOf(bizCode), store.scriptIdOf(bizCode))
         if (resp.optBoolean("updated")) store.save(bizCode, resp.getJSONObject("script"))
         else store.refreshMeta(bizCode, resp)
         return store.meta(bizCode)
@@ -238,8 +283,8 @@ class LogBuffer(private val flusher: (List<String>) -> Unit) {
         lastFlush = System.currentTimeMillis()
         try {
             flusher(lines)
-        } catch (_: Exception) {
-            // 云端日志失败不影响任务执行
+        } catch (e: Exception) {
+            ExecutorState.log("${lines.size} 条任务日志上报失败：${e.message}")
         }
     }
 }

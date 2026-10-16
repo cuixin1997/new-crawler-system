@@ -795,17 +795,29 @@ public final class TaskManager {
         return out;
     }
 
-    /** HTTP 拉取：列出父任务下可执行的子任务（enabled、非 running、pending 一次性或间隔任务），客户端逐个 Pull */
+    /** HTTP 拉取：默认只列可执行子任务；递归模式额外返回有可执行后代的一级节点。 */
     public static List<Map<String, Object>> childTasks(String username, long parentTaskId) {
+        return childTasks(username, parentTaskId, false);
+    }
+
+    public static List<Map<String, Object>> childTasks(String username, long parentTaskId,
+                                                       boolean includeAncestors) {
         List<Map<String, Object>> parents = Db.query("SELECT * FROM crawler_task WHERE id = ?", parentTaskId);
         if (parents.isEmpty()) throw new ApiException("任务不存在：" + parentTaskId);
         requireExecutor(parents.get(0), username);
+        String eligible = "(t.enabled = 1 AND t.status <> 'running'"
+                + " AND (t.interval_seconds > 0 OR t.status = 'pending'))";
+        String descendants = includeAncestors
+                ? " OR (t.level = 1 AND t.enabled = 1 AND EXISTS (SELECT 1 FROM crawler_task c"
+                    + " WHERE c.parent_id = t.id AND c.enabled = 1 AND c.status <> 'running'"
+                    + " AND (c.interval_seconds > 0 OR c.status = 'pending')))"
+                : "";
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : Db.query(
-                "SELECT id, name, biz_code, level, parent_id, params, submitter, status,"
-                        + " next_run_at, timeout_seconds, interval_seconds"
-                        + " FROM crawler_task WHERE parent_id = ? AND enabled = 1 AND status <> 'running'"
-                        + " AND (interval_seconds > 0 OR status = 'pending') ORDER BY id", parentTaskId)) {
+                "SELECT t.id, t.name, t.biz_code, t.level, t.parent_id, t.params, t.submitter, t.status,"
+                        + " t.next_run_at, t.timeout_seconds, t.interval_seconds"
+                        + " FROM crawler_task t WHERE t.parent_id = ? AND (" + eligible + descendants
+                        + ") ORDER BY t.id", parentTaskId)) {
             if (!canExecute(r, username)) continue;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("taskId", asLong(r.get("id")));

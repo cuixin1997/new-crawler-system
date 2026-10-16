@@ -33,6 +33,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -59,7 +61,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        PyRunner.init(this)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -86,7 +87,7 @@ fun ExecutorApp() {
                     Text(
                         when {
                             state.running && state.currentTask.isNotEmpty() -> "执行中"
-                            state.running -> "在线"
+                            state.running -> "运行中"
                             else -> "已停止"
                         },
                         color = if (state.running) Color(0xFF2E7D32) else Color.Gray,
@@ -141,19 +142,28 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
 @Composable
 fun CapabilityCard() {
     val context = LocalContext.current
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            refresh++
+        }
+    }
     Card {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("能力服务", style = MaterialTheme.typography.titleMedium)
-            val a11y = AccessibilityBridge.enabledInSettings(context)
+            val (a11y, a11yReason) = remember(refresh) { AccessibilityBridge.ready(context) }
             Text(
-                if (a11y) "无障碍：已开启"
-                else "无障碍：未开启（脚本包声明 accessibility 时必需）",
+                if (a11y) "无障碍：已连接，可供声明 accessibility 的脚本使用"
+                else "无障碍：未就绪（$a11yReason）",
                 color = if (a11y) Color(0xFF2E7D32) else Color(0xFFB36B00),
             )
-            val hook = HookReceiver.started
+            val hook = remember(refresh) { HookReceiver.started }
+            val recentHook = remember(refresh) { HookReceiver.lastApp }
+            val buffered = remember(refresh) { HookReceiver.bufferedCount() }
             Text(
-                if (hook) "HOOK 通道：运行中（缓冲 ${HookReceiver.bufferedCount()} 条，最近活跃 ${HookReceiver.lastApp.ifEmpty { "无" }}）"
-                else "HOOK 通道：未运行（启动执行器后开启）",
+                if (hook) "HOOK 接收通道：已监听（缓冲 $buffered 条；${if (recentHook.isEmpty()) "尚未收到流量" else "最近收到 $recentHook 的流量"}；需在目标 App 验证注入）"
+                else "HOOK 接收通道：未运行（启动执行器后开启）",
                 color = if (hook) Color(0xFF2E7D32) else Color(0xFFB36B00),
             )
             OutlinedButton(onClick = {

@@ -2,11 +2,11 @@ package com.crawler.executor
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.Semaphore
 import kotlin.concurrent.thread
 
 /**
@@ -23,9 +23,15 @@ object HookReceiver {
     const val PORT = 9517
     private const val BACKLOG = 50
     private const val MAX_BODY = 4_000_000
+    private const val MAX_HEADERS = 16_384
     private const val MAX_BUFFER = 500
+    private const val MAX_BUFFER_BYTES = 16_000_000
+    private const val MAX_CONNECTIONS = 16
 
-    private val buffer = ArrayDeque<JSONObject>()
+    private data class Mirror(val json: JSONObject, val bytes: Int)
+    private val buffer = ArrayDeque<Mirror>()
+    private val connectionSlots = Semaphore(MAX_CONNECTIONS)
+    private var bufferedBytes = 0
 
     @Volatile
     var started = false
@@ -44,28 +50,37 @@ object HookReceiver {
 
     @Synchronized
     fun start() {
-        if (started || server != null) return
+        if (started) return
+        val ss = try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), BACKLOG)
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("CxHook", "HOOK 通道启动失败", e)
+            ExecutorState.log("HOOK 通道启动失败：${e.message}（端口被占？）")
+            return
+        }
+        server = ss
+        started = true
+        lastPingAt = 0L
+        lastApp = ""
+        android.util.Log.i("CxHook", "HOOK 通道监听 127.0.0.1:$PORT")
+        ExecutorState.log("HOOK 数据通道已就绪：127.0.0.1:$PORT（等待伴生模块镜像流量）")
         thread(name = "hook-receiver", isDaemon = true) {
             try {
-                val ss = ServerSocket(PORT, BACKLOG, InetAddress.getByName("127.0.0.1"))
-                server = ss
-                started = true
-                android.util.Log.i("CxHook", "HOOK 通道监听 127.0.0.1:$PORT")
-                ExecutorState.log("HOOK 数据通道已就绪：127.0.0.1:$PORT（等待伴生模块镜像流量）")
                 while (!ss.isClosed) {
-                    val socket = try {
-                        ss.accept()
-                    } catch (_: Exception) {
-                        break
-                    }
-                    android.util.Log.i("CxHook", "收到连接：${socket.remoteSocketAddress}")
+                    val socket = try { ss.accept() } catch (_: Exception) { break }
                     handle(socket)
                 }
-            } catch (e: Exception) {
-                android.util.Log.e("CxHook", "HOOK 通道启动失败", e)
-                ExecutorState.log("HOOK 通道启动失败：${e.message}（端口被占？）")
             } finally {
-                started = false
+                synchronized(this) {
+                    if (server === ss) {
+                        server = null
+                        started = false
+                    }
+                }
+                runCatching { ss.close() }
             }
         }
     }
@@ -78,36 +93,57 @@ object HookReceiver {
     }
 
     private fun handle(socket: Socket) {
-        // 模块侧并发镜像：每连接独立线程（数据量小、生命周期短）
+        if (!connectionSlots.tryAcquire()) {
+            runCatching { socket.close() }
+            return
+        }
         thread(name = "hook-conn", isDaemon = true) {
             try {
                 socket.use { s ->
                     s.soTimeout = 5000
-                    val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
-                    var contentLength = 0
-                    while (true) {
-                        val line = reader.readLine() ?: return@use
-                        if (line.isEmpty()) break
-                        if (line.startsWith("Content-Length", ignoreCase = true)) {
-                            contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
-                        }
+                    val input = s.getInputStream()
+                    val headers = ByteArray(MAX_HEADERS)
+                    var headerSize = 0
+                    // HTTP Content-Length counts bytes, including multibyte UTF-8 characters.
+                    while (headerSize < headers.size) {
+                        val byte = input.read()
+                        if (byte < 0) return@use
+                        headers[headerSize++] = byte.toByte()
+                        if (headerSize >= 4 && headers[headerSize - 4] == 13.toByte()
+                            && headers[headerSize - 3] == 10.toByte()
+                            && headers[headerSize - 2] == 13.toByte()
+                            && headers[headerSize - 1] == 10.toByte()
+                        ) break
                     }
+                    if (headerSize >= headers.size && !(headers[headerSize - 4] == 13.toByte()
+                        && headers[headerSize - 3] == 10.toByte()
+                        && headers[headerSize - 2] == 13.toByte()
+                        && headers[headerSize - 1] == 10.toByte())) return@use
+                    val headerText = String(headers, 0, headerSize, Charsets.ISO_8859_1)
+                    val lines = headerText.split("\r\n")
+                    if (!lines.first().startsWith("POST /hook HTTP/")) return@use
+                    val lengths = lines.drop(1).filter { it.startsWith("Content-Length:", ignoreCase = true) }
+                    if (lengths.size != 1) return@use
+                    val contentLength = lengths.first().substringAfter(':').trim().toIntOrNull() ?: return@use
                     if (contentLength !in 1..MAX_BODY) return@use
-                    val chars = CharArray(contentLength)
+                    val body = ByteArray(contentLength)
                     var read = 0
                     while (read < contentLength) {
-                        val n = reader.read(chars, read, contentLength - read)
-                        if (n < 0) return@use
+                        val n = input.read(body, read, contentLength - read)
+                        if (n <= 0) return@use
                         read += n
                     }
-                    val json = JSONObject(String(chars, 0, read))
+                    val json = JSONObject(String(body, Charsets.UTF_8))
                     if (json.optString("type") == "ping") {
                         lastPingAt = System.currentTimeMillis()
-                        lastApp = json.optString("app", lastApp)
                     } else {
+                        lastApp = json.optString("app", lastApp)
                         synchronized(buffer) {
-                            buffer.addLast(json)
-                            while (buffer.size > MAX_BUFFER) buffer.removeFirst()
+                            buffer.addLast(Mirror(json, contentLength))
+                            bufferedBytes += contentLength
+                            while (buffer.size > MAX_BUFFER || bufferedBytes > MAX_BUFFER_BYTES) {
+                                bufferedBytes -= buffer.removeFirst().bytes
+                            }
                         }
                     }
                     s.getOutputStream().use {
@@ -116,6 +152,8 @@ object HookReceiver {
                 }
             } catch (_: Exception) {
                 // 模块侧连接中断等：忽略
+            } finally {
+                connectionSlots.release()
             }
         }
     }
@@ -126,13 +164,15 @@ object HookReceiver {
     fun take(host: String, path: String): JSONObject? {
         synchronized(buffer) {
             val it = buffer.iterator()
-            for (item in buffer) {
-                val url = item.optJSONObject("request")?.optString("url") ?: continue
+            while (it.hasNext()) {
+                val item = it.next()
+                val url = item.json.optJSONObject("request")?.optString("url") ?: continue
                 if ((host.isEmpty() || url.contains(host, ignoreCase = true))
                     && (path.isEmpty() || url.contains(path, ignoreCase = true))
                 ) {
-                    buffer.remove(item)
-                    return item
+                    it.remove()
+                    bufferedBytes -= item.bytes
+                    return item.json
                 }
             }
             return null
@@ -143,17 +183,20 @@ object HookReceiver {
     fun peekLatest(host: String, path: String): JSONObject? {
         synchronized(buffer) {
             for (item in buffer.reversed()) {
-                val url = item.optJSONObject("request")?.optString("url") ?: continue
+                val url = item.json.optJSONObject("request")?.optString("url") ?: continue
                 if ((host.isEmpty() || url.contains(host, ignoreCase = true))
                     && (path.isEmpty() || url.contains(path, ignoreCase = true))
-                ) return item
+                ) return item.json
             }
             return null
         }
     }
 
     fun clearBuffer() {
-        synchronized(buffer) { buffer.clear() }
+        synchronized(buffer) {
+            buffer.clear()
+            bufferedBytes = 0
+        }
     }
 
     fun bufferedCount(): Int = synchronized(buffer) { buffer.size }
