@@ -144,8 +144,17 @@ object HookReceiver {
                     val response: String
                     if (json.optString("type") == "sync") {
                         HookRegistry.acknowledge(json, connectionGeneration)
+                        RequestLimiter.noteMeter(json)
                         lastPingAt = System.currentTimeMillis()
                         response = HookRegistry.responseFor(json.optString("app")).toString()
+                    } else if (json.optString("type") == "request_count") {
+                        val accepted = RequestLimiter.onRequest(json.optString("app"), json.optString("id"),
+                            json.optString("binding"), json.optLong("ts"))
+                        response = JSONObject().put("accepted", accepted).toString()
+                    } else if (json.optString("type") == "request_loss") {
+                        val accepted = RequestLimiter.onLoss(json.optString("app"), json.optString("id"),
+                            json.optString("binding"), json.optLong("ts"))
+                        response = JSONObject().put("accepted", accepted).toString()
                     } else if (json.optString("type") == "ping") {
                         lastPingAt = System.currentTimeMillis()
                         response = "ok"

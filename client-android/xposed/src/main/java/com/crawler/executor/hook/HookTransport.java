@@ -27,6 +27,14 @@ final class HookTransport {
 
     // The port overload lets regression tests use an ephemeral local server.
     static byte[] post(byte[] body, int maxResponse, int port) throws IOException {
+        return post(body, maxResponse, port, 1800);
+    }
+
+    static byte[] postCounter(byte[] body) throws IOException {
+        return post(body, 4096, 9517, 350);
+    }
+
+    private static byte[] post(byte[] body, int maxResponse, int port, int timeoutMillis) throws IOException {
         if (body.length > 3_500_000 || maxResponse < 0 || maxResponse > HookRules.MAX_CONFIG_BYTES) {
             throw new IOException("HTTP size limit");
         }
@@ -34,10 +42,10 @@ final class HookTransport {
             // Also closes blocked writes and slow-drip reads; SO_TIMEOUT alone cannot bound them.
             java.util.concurrent.ScheduledFuture<?> deadline = DEADLINES.schedule(() -> {
                 try { socket.close(); } catch (IOException ignored) { }
-            }, 1800, TimeUnit.MILLISECONDS);
+            }, timeoutMillis, TimeUnit.MILLISECONDS);
             try {
-                socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
-                socket.setSoTimeout(1000);
+                socket.connect(new InetSocketAddress("127.0.0.1", port), Math.min(500, timeoutMillis));
+                socket.setSoTimeout(Math.min(1000, timeoutMillis));
                 OutputStream output = socket.getOutputStream();
                 String headers = "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n"
                         + "Content-Type: application/json; charset=utf-8\r\n"

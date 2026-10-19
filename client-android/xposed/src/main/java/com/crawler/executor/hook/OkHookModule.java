@@ -34,6 +34,7 @@ public class OkHookModule extends XposedModule {
     private volatile HostIdentity.Resolver hostResolver;
     private final Set<Method> hookedMethods = new HashSet<>();
     private final HookRules rules = new HookRules();
+    private volatile RequestCounter requestCounter;
 
     public OkHookModule() {
         // v102：框架自动 attachFramework，初始化放到 onModuleLoaded
@@ -60,6 +61,7 @@ public class OkHookModule extends XposedModule {
         }
         if (info != null && host.packageName.equals(info.packageName) && info.dataDir != null) {
             rules.restore(info.dataDir, host.packageName);
+            if (requestCounter == null) requestCounter = new RequestCounter(info.dataDir, host);
         }
         try {
             Class<?> builder = param.getDefaultClassLoader().loadClass("okhttp3.OkHttpClient$Builder");
@@ -83,6 +85,16 @@ public class OkHookModule extends XposedModule {
                             }
                         }
                         if (!exists) interceptors.add(MirrorInterceptor.create(b.getClass().getClassLoader(), host, rules));
+                        RequestCounter counter = requestCounter;
+                        if (counter != null) {
+                            Field network = findField(b.getClass(), "networkInterceptors");
+                            network.setAccessible(true);
+                            @SuppressWarnings("unchecked")
+                            List<Object> networkInterceptors = (List<Object>) network.get(b);
+                            boolean counted = false;
+                            for (Object interceptor : networkInterceptors) if (RequestCounter.owns(interceptor)) counted = true;
+                            if (!counted) networkInterceptors.add(0, counter.interceptor(b.getClass().getClassLoader()));
+                        }
                     } catch (Throwable t) {
                         Log.d(TAG, "inject failed: " + t.getClass().getSimpleName());
                     }
@@ -108,9 +120,13 @@ public class OkHookModule extends XposedModule {
                     JSONObject request = host.envelope("sync").put("process", host.processName)
                             .put("pid", Process.myPid()).put("mounted", true)
                             .put("ruleVersion", rules.current().version).put("dropped", MirrorInterceptor.dropped());
+                    RequestCounter counter = requestCounter;
+                    if (counter != null) { counter.flush(); counter.addStatus(request); }
                     byte[] response = HookTransport.post(request.toString().getBytes(StandardCharsets.UTF_8),
                             HookRules.MAX_CONFIG_BYTES);
-                    rules.apply(new JSONObject(new String(response, StandardCharsets.UTF_8)));
+                    JSONObject configuration = new JSONObject(new String(response, StandardCharsets.UTF_8));
+                    rules.apply(configuration);
+                    if (counter != null) counter.configure(configuration.optJSONObject("counter"));
                 } catch (Throwable ignored) {
                 }
                 try {

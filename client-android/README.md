@@ -125,6 +125,50 @@ ROOT 命令还会在写设置前检查请求有效期，超时后才放行的授
 `biz_code="other"` 选择其他业务，`interval_seconds=10` 设置周期。执行器会继续轮询
 一级和二级子任务；二级任务不能再派生。`params` 必须是 Python `dict`。
 
+### 任务查询、详情任务与消息队列（`self.tasks`）
+
+这些内置接口只在任务有效期间提供，不需要额外 capabilities。账号、设备、当前任务编号和执行轮次由原生执行器固定，
+业务脚本不会获得平台 token 或 HTTP 客户端。`init.py` 仍没有任务云接口；页面类可使用 `self.task.tasks`。
+
+```python
+# 按业务查询当前账号有权执行的任务；level=None 为全部级别，0/1/2 分别筛选。
+page = self.tasks.list(biz_code="xhs_sofa", level=1, status="pending", cursor=0, limit=100)
+for row in self.tasks.iter(biz_code="xhs_sofa", level=2):
+    self.log("任务编号：" + str(row.get("taskId", row.get("id"))))
+
+# 当前任务为一级时，可直接创建其二级详情任务；后端自动写入 params.detail_id。
+detail = self.tasks.create_detail("note-123", params={"url": "https://example.com/note-123"}, source_word="沙发")
+
+# 所有层级都能上传；record_key 必须由业务生成并在重试时保持稳定。
+receipt = self.tasks.upload({"id": "note-123", "title": "示例"},
+    resource_id="note-123", record_key="note-123:revision-1", source_word="沙发")
+```
+
+| 方法 | 返回值与约束 |
+|---|---|
+| `list(biz_code="", level=None, status="", cursor=0, limit=100)` | 一页 `{items,nextCursor,hasMore}`；空业务编码使用当前业务，`status` 支持空/pending/running/success/fail；每页 1~100 条 |
+| `iter(...)` | 使用与 `list` 相同的筛选参数，逐页 yield 各任务；检测游标停滞，不能用“空列表成功”掩盖接口错误 |
+| `create_detail(detail_id, parent_id=None, biz_code="", name="", params=None, source_word="")` | 返回 `taskId/created/duplicate/detailId/level/requestedLevel/parentTaskId/collected/scheduled`；空业务编码继承上级业务，当前一级任务默认以自己为父，跟任务须明确选择其一级下级，二级任务不能再创建；业务资源去重开启时复用已登记资源并增加来源关联，关闭时同父级/业务/详情 ID 幂等 |
+| `upload(data, *, record_key, resource_id="", source_word="")` | 向后端提交 `dict/list`，由后端发布到 RabbitMQ 并确认；业务的资源去重策略决定是否要求 `resource_id`。`record_key` 必填且用于稳定关联本次记录，不能每次重试换随机值 |
+
+`params` 必须是字典，与后端自动写入的 `detail_id` 合并后的 JSON 不超过 4000 字；`params.detail_id` 若显式提供必须与方法参数一致。
+`requestedLevel` 固定为 2；新建任务的 `level` 为 2。若资源已由根任务或一级任务采集，返回原任务的实际 `level=0/1`，
+以及 `collected=True/duplicate=True/scheduled=False`，不会重新创建详情任务。原任务已删除时，采集标记仍保留，返回的历史 `taskId` 不保证仍可查询。
+上传 JSON 的 UTF-8 大小最多 256 KiB，拒绝 NaN/Infinity 和不可 JSON 序列化的对象。`source_word` 是业务传入的来源词，
+不会由执行器猜测或从账号配置中提取。`BaseTask` 同时提供初始元数据 `run_count/level/parent_task_id`；改变 Python 属性不会改变原生绑定的执行身份。
+旧后端缺少 `runCount` 时新写接口会明确失败，不会猜测执行轮次为 1。
+
+RabbitMQ 未配置、连接失败或未获确认时上传抛错，执行器不会把未确认的数据报告为成功，也不会自动重试创建/上传。
+超时或断连不能证明后端没有完成副作用，业务重试应保留同一个 `record_key` 并遵循后端去重策略。
+生产者收到 broker 确认不代表消费者已经处理完成；这些方法不承诺端到端恰好一次。
+返回 `confirmed=True` 表示该记录已确认；资源已采集时可能返回 `duplicate=True/skipped=True/reason="already_collected"`，
+这表示只关联来源，没有发布新消息，不能当成本次产生了新的 MQ 确认。
+
+任务云请求使用当前任务剩余时间限制连接/读取，取消时断开连接，并在返回前再次检查任务生命周期。
+任务运行中原生命令遇到请求冷却时，脚本工作线程分片等待后继续检查；休息计入原任务总超时，停止或超时会退出等待。
+Android 主线程回调仅拒绝当前受限动作，不在主线程休息。日额度用尽、未选择真实账号或计数未可靠同步会结束本轮任务。
+任务列表只返回后端核验授权后的任务。原有 `spawn_child` 契约继续兼容。
+
 脚本超时后执行器会回报失败，并等待旧 Python 线程自行退出才领取下一任务。
 Chaquopy 线程不能安全强杀，长循环应定期检查 `self.timeout_reached()` 并及时结束。
 
@@ -366,6 +410,8 @@ curl -X POST http://127.0.0.1:19517/hook -H "Content-Type: application/json" \
 
 ```powershell
 python -X utf8 -m unittest discover -s app/tests -p test_script_init.py -v
+python -X utf8 -m unittest discover -s app/tests -p test_native_tasks.py -v
+python -X utf8 app/tests/run_task_cloud.py
 python -X utf8 app/tests/run_hook_channel.py
 python -X utf8 app/tests/run_script_bootstrap.py
 python -X utf8 app/tests/run_startup.py
@@ -373,3 +419,15 @@ python -X utf8 xposed/tests/run_host_identity.py
 ```
 
 测试使用生产 Python/Kotlin/Java 加载与通道代码、临时目录及本机回环 socket，不接设备或真实账号；JVM 桩不模拟 Vector 注入、Android 服务/文件系统全部语义或实际界面。真实 UI、冷启动目标接口和执行器重启窗口仍须真机验证。
+
+### 目标账号与本地请求计量
+
+后台按目标 APP 包名配置唯一策略：每 N 次请求休息 T 秒、单账号每日 Q 次及统计时区（默认 `Asia/Shanghai`）；0 关闭相应限制。不同业务共用本机 SQLite 中的 APP/账号计数，重启不清零。执行器状态页仅记录用户手动选择的稳定账号 ID，不替用户登录或切换目标账号；换回原账号保留原账号当天计数。修改记录前应先停止任务，并自行确认目标 APP 当前实际登录的账号。
+
+计数在已接入的 OkHttp 网络拦截器派发原请求前记录，与正文 URL 过滤规则独立；网络重试、重定向各次实际交换分别计数，纯缓存命中不产生网络计数。目标 UID 只持久化事件 ID、时间及不含账号凭据的绑定标记，收到执行器持久化确认后删除待发事件。离线、待发队列未清空、计数通道未同步时，执行器保守暂停新自动化动作和任务领取。首次启用需手动打开目标 APP，待已接入进程同步；计量同步由独立 HOOK 通道完成，不依赖领取任务。
+
+如果目标侧发现计量事件丢失，会保存原绑定及丢失发生时间，待连接恢复后把原账号的对应统计日永久标记为不可靠；重新同步、重启或 A→B→A 切回都不会解除原账号当日停抓。用户可手动换到另一个真实账号，或等待统计时区进入次日并完成同步后继续；已知计数保留，没有清零入口。迟到的上日丢失报告不会把今日误标为丢失日。
+
+计量只覆盖成功注入并已同步的活跃进程和已接入 OkHttp 客户端。各目标进程每次记录前读取共享绑定，减少休眠进程沿用旧账号标记；仍不能自动识别目标 APP 实际账号、未报活进程或未接入协议。Cronet、裸 socket、漏挂载/混淆客户端、挂载前创建的客户端不在完整覆盖承诺内。这里限制自动化的新动作和领取任务，不阻止用户手动流量，也不撤销已经发出的请求；并发在途请求仍可能越过阈值，不能用此计数证明目标 APP 全部协议的严格网络限额。
+
+无设备回归：`python -X utf8 app/tests/run_request_limiter.py` 和 `python -X utf8 xposed/tests/run_request_counter.py`。它们验证生产代码的账号/日期隔离、计数去重、丢失状态持久化、目标侧元数据 outbox 与派发顺序；不替代 Android SQLite、多进程或 Vector 真机验证。

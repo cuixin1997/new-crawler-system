@@ -24,6 +24,19 @@ class RunContext(
     private val capabilities: Set<String>,
     private val onLog: (String) -> Unit,
     private val onSpawn: (String, String, String, Long) -> Long,
+    val runCount: Long = 0,
+    val level: Int = -1,
+    val parentTaskId: Long = 0,
+    private val onTaskList: (String, Int, String, Long, Int, TaskCallGuard) -> String = { _, _, _, _, _, _ ->
+        error("当前上下文未配置任务云桥")
+    },
+    private val onDetailCreate: (String, Long, String, String, String, String, TaskCallGuard) -> String = { _, _, _, _, _, _, _ ->
+        error("当前上下文未配置任务云桥")
+    },
+    private val onDataUpload: (String, String, String, String, TaskCallGuard) -> String = { _, _, _, _, _ ->
+        error("当前上下文未配置任务云桥")
+    },
+    private val beforeAction: () -> Unit = {},
 ) {
     private val active = AtomicBoolean(true)
     @Volatile private var scriptDirectory: File? = null
@@ -44,6 +57,79 @@ class RunContext(
 
     fun expire() {
         active.set(false)
+    }
+
+    /** Used by cached action bridges too, so a quota change cannot be bypassed by caching self.ui. */
+    fun actionAllowed(): Boolean {
+        if (timeoutReached() || Thread.currentThread().isInterrupted) return false
+        while (true) {
+            requireActive()
+            try {
+                beforeAction()
+                return !timeoutReached()
+            } catch (limit: RequestLimitException) {
+                if (limit.reason != "COOLDOWN") throw limit
+                // The same supplier can be checked by an Android callback: never sleep on its main thread.
+                if (Looper.myLooper() == Looper.getMainLooper()) return false
+                // Rest belongs to the current task's original budget; it never creates a new deadline.
+                val retryAt = maxOf(System.currentTimeMillis() + 1L, limit.retryAt)
+                do {
+                    requireActive()
+                    val remaining = retryAt - System.currentTimeMillis()
+                    if (remaining <= 0) break
+                    try { Thread.sleep(minOf(100L, remaining)) }
+                    catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw CancellationException("请求冷却等待已中断")
+                    }
+                } while (true)
+            }
+        }
+    }
+
+    private fun cloudGuard(): TaskCallGuard = TaskCallGuard({ !timeoutReached() }, deadlineNanos)
+
+    fun listTasks(bizCode: String, level: Int, status: String, cursor: Long, limit: Int): String {
+        requireActive()
+        require(level in -1..2 && cursor >= 0 && limit in 1..100) { "任务筛选范围无效" }
+        require(status in setOf("", "pending", "running", "success", "fail")) { "任务状态无效" }
+        val business = bizCode.ifBlank { this.bizCode }
+        require(business.length in 2..64) { "业务编码长度无效" }
+        val result = onTaskList(business, level, status, cursor, limit, cloudGuard())
+        requireActive()
+        return result
+    }
+
+    fun createDetailTask(detailId: String, parentTaskId: Long, bizCode: String, name: String,
+                         paramsJson: String, sourceWord: String): String {
+        requireCloudWrite()
+        require(detailId.isNotBlank() && detailId.length <= 256 && parentTaskId >= 0) { "详情 ID 或上级任务无效" }
+        require(name.length <= 128 && sourceWord.length <= 256 && paramsJson.length <= 4000) { "详情参数超过限制" }
+        val business = bizCode.trim()
+        require(business.isEmpty() || business.length in 2..64) { "业务编码长度无效" }
+        val params = JSONObject(paramsJson)
+        require(!params.has("detail_id") || params.opt("detail_id") == detailId) { "params.detail_id 与 detail_id 冲突" }
+        val result = onDetailCreate(detailId, parentTaskId, business, name, paramsJson, sourceWord, cloudGuard())
+        requireActive()
+        return result
+    }
+
+    fun uploadTaskData(dataJson: String, resourceId: String, recordKey: String, sourceWord: String): String {
+        requireCloudWrite()
+        require(resourceId.length <= 256 && recordKey.isNotBlank() && recordKey.length <= 128 && sourceWord.length <= 256) {
+            "resource_id/source_word 过长或缺少稳定 record_key"
+        }
+        require(dataJson.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "上传 JSON 超过 256 KiB" }
+        val trimmed = dataJson.trim()
+        require(trimmed.startsWith("{") || trimmed.startsWith("[")) { "上传 data 必须是 JSON 对象或数组" }
+        val result = onDataUpload(dataJson, resourceId, recordKey, sourceWord, cloudGuard())
+        requireActive()
+        return result
+    }
+
+    private fun requireCloudWrite() {
+        requireActive()
+        check(taskId > 0 && runCount > 0) { "后端未提供当前任务 runCount，无法安全创建详情任务或上传；请更新后端" }
     }
 
     internal fun bindScriptDirectory(directory: File) {
@@ -76,7 +162,8 @@ class RunContext(
     }
 
     private fun requireActive() {
-        check(!timeoutReached()) { "任务已停止或超时，不能继续派生子任务或获取能力对象" }
+        if (timeoutReached() || Thread.currentThread().isInterrupted)
+            throw CancellationException("任务已停止或超时，不能继续调用任务接口或能力对象")
     }
 
     /** 在父任务仍处于执行期内时，向云端申报一个一级或二级子任务。 */
@@ -141,20 +228,20 @@ object Capability {
     /** @return null=该版本尚未提供此能力 */
     fun ui(ctx: RunContext): Any? =
         if (ctx.hasCapability("accessibility") && AccessibilityBridge.instance() != null)
-            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }) } else null
+            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode), { ctx.actionAllowed() }) } else null
 
     fun hook(ctx: RunContext): Any? =
         if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge(HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }) else null
 
     fun app(ctx: RunContext): AppCommands? = appContext?.let {
-        AppCommands(it, { !ctx.timeoutReached() }, { line -> ctx.log(line) }, HookRegistry.targetFor(ctx.bizCode))
+        AppCommands(it, { ctx.actionAllowed() }, { line -> ctx.log(line) }, HookRegistry.targetFor(ctx.bizCode))
     }
 
     fun vision(ctx: RunContext): NativeVision? = appContext?.let { context ->
-        NativeVision(context, { !ctx.timeoutReached() }, {
+        NativeVision(context, { ctx.actionAllowed() }, {
             check(ctx.hasCapability("accessibility")) { "屏幕识别需声明 accessibility 能力" }
             check(!ctx.timeoutReached()) { "任务已停止或超时" }
-            UiBridge(context, HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }).screenshot()
+            UiBridge(context, HookRegistry.targetFor(ctx.bizCode), { ctx.actionAllowed() }).screenshot()
         })
     }
 
@@ -184,7 +271,7 @@ object PyRunner {
         if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
         python = Python.getInstance()
         val dir = File(context.filesDir, "runtime").apply { mkdirs() }
-        val builtins = listOf("native_app", "native_ui", "native_hook", "native_vision", "base_task")
+        val builtins = listOf("native_app", "native_ui", "native_hook", "native_vision", "native_tasks", "base_task")
         for (name in builtins.map { "$it.py" } + "pyrunner.py") {
             File(dir, name).outputStream().use { out ->
                 context.assets.open("python/$name").use { it.copyTo(out) }

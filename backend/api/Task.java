@@ -99,6 +99,47 @@ public class Task extends Api {
                 new ApiParam("id").type("int").require(true).desc("任务 id（仅 admin 可设置）"),
                 new ApiParam("usernames").max(2000).desc("获授权的执行器账号，逗号分隔；留空撤销直接授权")
         ));
+        rules.put("querybybiz", List.of(
+                new ApiParam("bizCode").require(true).min(2).max(64).desc("执行业务或已关联来源业务编码"),
+                new ApiParam("level").type("int").def("-1").min(-1).max(2),
+                new ApiParam("status").max(16),
+                new ApiParam("afterId").type("int").def("0").min(0),
+                new ApiParam("limit").type("int").def("100").min(1).max(500)
+        ));
+        rules.put("createdetail", List.of(
+                new ApiParam("sourceTaskId").type("int").require(true).min(1),
+                new ApiParam("runCount").type("int").require(true).min(1).max(Integer.MAX_VALUE),
+                new ApiParam("device").max(64),
+                new ApiParam("detailId").require(true).min(1).max(256),
+                new ApiParam("bizCode").max(64),
+                new ApiParam("parentTaskId").type("int").def("0").min(0),
+                new ApiParam("sourceWord").max(256),
+                new ApiParam("params").max(4000),
+                new ApiParam("name").max(128)
+        ));
+        rules.put("uploaddata", List.of(
+                new ApiParam("taskId").type("int").require(true).min(1),
+                new ApiParam("runCount").type("int").require(true).min(1).max(Integer.MAX_VALUE),
+                new ApiParam("device").max(64),
+                new ApiParam("resourceId").max(256),
+                new ApiParam("recordKey").require(true).min(1).max(128),
+                new ApiParam("data").require(true).max(262144).desc("JSON 对象/数组，UTF-8最多256KiB"),
+                new ApiParam("sourceWord").max(256)
+        ));
+        rules.put("runtimeconfig", List.of(new ApiParam("taskId").type("int").require(true).min(1)));
+        rules.put("sources", List.of(
+                new ApiParam("taskId").type("int").require(true).min(1),
+                new ApiParam("afterId").type("int").def("0").min(0),
+                new ApiParam("limit").type("int").def("100").min(1).max(500)
+        ));
+        rules.put("notifyevent", List.of(
+                new ApiParam("taskId").type("int").require(true).min(1),
+                new ApiParam("runCount").type("int").require(true).min(1).max(Integer.MAX_VALUE),
+                new ApiParam("device").max(64),
+                new ApiParam("event").require(true).max(32),
+                new ApiParam("targetApp").max(255),
+                new ApiParam("account").max(128)
+        ));
         return rules;
     }
 
@@ -132,7 +173,21 @@ public class Task extends Api {
     @Desc("把任务置为待执行并立刻入队（暂停中的任务会一并恢复；不影响间隔配置）")
     @ReturnNote("ok 已入队")
     public Object run() {
-        TaskManager.taskRun(getLong("id"), getUsername(), isAdmin());
+        CollectionStore.ensure();
+        synchronized (AuthManager.class) {
+            CollectionStore.requireSession(getUsername(), getToken());
+            synchronized (Db.class) {
+                Db.txBegin();
+                try {
+                    TaskManager.taskRun(getLong("id"), getUsername(), isAdmin());
+                    CollectionStore.allowReplay(getLong("id"));
+                    Db.txCommit();
+                } catch (RuntimeException | Error failure) {
+                    try { Db.txRollback(); } catch (RuntimeException ignored) { }
+                    throw failure;
+                }
+            }
+        }
         return ok();
     }
 
@@ -179,7 +234,59 @@ public class Task extends Api {
     @ReturnNote("claimed 是否认领成功; task 认领到的任务(taskId/name/bizCode/level/parentTaskId/timeoutSeconds/params); "
             + "未认领时返回 status/nextRunAt/intervalSeconds/reason")
     public Object pull() {
-        return TaskManager.pullTask(getUsername(), getLong("taskId"), getString("device"));
+        CollectionStore.ensure();
+        synchronized (AuthManager.class) {
+            CollectionStore.requireSession(getUsername(), getToken());
+            synchronized (Db.class) {
+                Map<String, Object> reused = CollectionStore.reuseCollected(getUsername(), getLong("taskId"));
+                if (reused != null) return reused;
+                Map<String, Object> claimed = TaskManager.pullTask(getUsername(), getLong("taskId"), getString("device"));
+                if (Boolean.TRUE.equals(claimed.get("claimed")) && claimed.get("task") instanceof Map<?, ?> value) {
+                    @SuppressWarnings("unchecked") Map<String, Object> task = (Map<String, Object>) value;
+                    task.put("runCount", taskNumber(Db.cell("SELECT run_count FROM crawler_task WHERE id = ?", getLong("taskId"))));
+                }
+                return claimed;
+            }
+        }
+    }
+
+    @Title("按业务查询可执行任务")
+    @Desc("游标分页，匹配执行业务或来源业务；只返回当前账号仍获执行授权的任务，不因来源关联自动授予共享任务权限")
+    @ReturnNote("items/nextCursor/hasMore；items含taskId、params对象、sourceBizCodes、level、parentTaskId、runCount")
+    public Object queryByBiz() {
+        return CollectionStore.queryByBiz(getUsername(), getToken(), getString("bizCode"), getInt("level"),
+                getString("status"), getLong("afterId"), getInt("limit"));
+    }
+
+    @Title("创建详情任务")
+    @Desc("当前执行轮次创建二级任务。按业务策略全局资源去重或同父任务幂等；已成功资源只增加来源关联，不重新采集")
+    @ReturnNote("taskId/created/duplicate/detailId/level/parentTaskId/collected/scheduled")
+    public Object createDetail() {
+        return CollectionStore.createDetail(getUsername(), getToken(), getString("device"), getLong("sourceTaskId"), getInt("runCount"),
+                getString("detailId"), getString("bizCode"), getLong("parentTaskId"), getString("sourceWord"), getString("params"), getString("name"));
+    }
+
+    @Title("上传采集结果")
+    @Desc("0/1/2级任务都可上传；去重按业务配置，MQ明确确认后才标记成功。不保存正文，失败需携原数据和recordKey重试；消费者按messageId幂等")
+    @ReturnNote("messageId/confirmed/published/duplicate/skipped/reason；skipped=已采资源仅补来源，未发送新消息")
+    public Object uploadData() {
+        return CollectionStore.upload(getUsername(), getToken(), getString("device"), getLong("taskId"), getInt("runCount"),
+                getString("resourceId"), getString("recordKey"), getString("data"), getString("sourceWord"));
+    }
+
+    @Title("任务运行配置")
+    @Desc("任务可执行授权校验；领任务前可查目标APP、资源去重策略和APP统一限流配置，不认领任务")
+    public Object runtimeConfig() { return CollectionStore.runtimeConfig(getUsername(), getToken(), getLong("taskId")); }
+
+    @Title("任务来源关联")
+    @Desc("当前任务和来源均按执行授权过滤，仅返回业务/关联词/根父任务等元数据，不返回其他来源参数")
+    public Object sources() { return CollectionStore.sources(getUsername(), getToken(), getLong("taskId"), getLong("afterId"), getInt("limit")); }
+
+    @Title("报告运行事件")
+    @Desc("仅当前执行轮次可报告quota/cooldown/upload_failure/task_failure，通知仅携任务和APP等元数据")
+    public Object notifyEvent() {
+        return CollectionStore.notifyEvent(getUsername(), getToken(), getString("device"), getLong("taskId"), getInt("runCount"),
+                getString("event"), getString("targetApp"), getString("account"));
     }
 
     @Title("子任务列表")

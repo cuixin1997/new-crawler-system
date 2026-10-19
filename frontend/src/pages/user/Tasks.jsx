@@ -15,6 +15,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import ContentCutIcon from '@mui/icons-material/ContentCut';
+import LinkIcon from '@mui/icons-material/Link';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, getLoginUser } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
@@ -22,9 +23,9 @@ import { useToast, useConfirm } from '../../feedback.jsx';
 
 /** 任务级别文案与配色 */
 const LEVELS = [
-  { value: 0, label: '跟任务', hint: '周期抓「列表」，可设间隔重复', color: 'primary' },
-  { value: 1, label: '1级任务', hint: '抓跟任务发现的目标（如「详情」）', color: 'info' },
-  { value: 2, label: '2级任务', hint: '再下一层', color: 'warning' },
+  { value: 0, label: '跟任务', hint: '入口任务，可直接采集或按页面规则创建一级任务', color: 'primary' },
+  { value: 1, label: '1级任务', hint: '可直接采集或按页面规则创建二级任务', color: 'info' },
+  { value: 2, label: '2级任务', hint: '最深任务层级，不再派生下级', color: 'warning' },
 ];
 const levelOf = (v) => LEVELS[v] || { label: `级别${v}`, color: 'default' };
 
@@ -59,7 +60,7 @@ const intervalToSeconds = (val, unitIdx) => Math.max(1, Math.round(Number(val) |
 
 /** 参数 JSON → 「参数名=值」多行文本（每行一个；对象/数组的值仍以 JSON 表示），用户不直接接触 JSON 语法 */
 const paramsToText = (json) => {
-  const s = (json || '').trim();
+  const s = (json && typeof json === 'object' ? JSON.stringify(json) : String(json || '')).trim();
   if (!s) return '';
   let obj;
   try { obj = JSON.parse(s); } catch { return s; }
@@ -130,7 +131,9 @@ function NoMatchOverlay() {
 export default function Tasks() {
   const toast = useToast();
   const confirm = useConfirm();
-  const isAdmin = getLoginUser().group === 'admin';
+  const currentUser = getLoginUser();
+  const isAdmin = currentUser.group === 'admin';
+  const canManage = (row) => isAdmin || row.submitter === currentUser.username;
   const [tab, setTab] = useState(0); // 0 跟 / 1 一级 / 2 二级 / -1 全部
   const [rows, setRows] = useState(null);
   const [devices, setDevices] = useState([]);
@@ -139,6 +142,17 @@ export default function Tasks() {
   const [bizErr, setBizErr] = useState('');
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
+  const [bizFilter, setBizFilter] = useState('');
+  const [pageCursors, setPageCursors] = useState([0]);
+  const [pageNext, setPageNext] = useState(0);
+  const [pageMore, setPageMore] = useState(false);
+  const [sourcesFor, setSourcesFor] = useState(null);
+  const [sources, setSources] = useState([]);
+  const [sourcesCursor, setSourcesCursor] = useState(0);
+  const [sourcesMore, setSourcesMore] = useState(false);
+  const [sourcesBusy, setSourcesBusy] = useState(false);
+  const [sourcesError, setSourcesError] = useState('');
+  const sourceGeneration = useRef(0);
   const [childOf, setChildOf] = useState(null); // {id, name} 正在下钻查看某任务的子任务
   const [lastAt, setLastAt] = useState(0);
   const [tick, setTick] = useState(0); // 操作成功后 +1 立即刷新，不等轮询
@@ -172,8 +186,13 @@ export default function Tasks() {
   useEffect(() => {
     let stop = false;
     const load = () => {
-      api('Task.List', tab === -1 ? {} : { level: tab })
-        .then((r) => { if (!stop) { setRows(r); setLastAt(Date.now()); } })
+      const request = bizFilter
+        ? api('Task.QueryByBiz', { bizCode: bizFilter, level: tab, afterId: pageCursors.at(-1), limit: 100 })
+        : api('Task.List', { ...(tab === -1 ? {} : { level: tab }), ...(childOf ? { parentId: childOf.id } : {}) });
+      request.then((r) => { if (!stop) {
+        setRows(bizFilter ? r.items.map((item) => ({ ...item, parentId: item.parentTaskId })) : r);
+        setPageNext(bizFilter ? r.nextCursor : 0); setPageMore(bizFilter ? r.hasMore : false); setLastAt(Date.now());
+      } })
         .catch((e) => !stop && setErr(e.message));
       api('Device.List')
         .then((r) => { if (!stop) { setDevices(r); setDeviceErr(''); } })
@@ -182,7 +201,20 @@ export default function Tasks() {
     load();
     const timer = setInterval(load, 5000);
     return () => { stop = true; clearInterval(timer); };
-  }, [tab, tick]);
+  }, [tab, tick, bizFilter, pageCursors, childOf]);
+
+  const loadSources = async (row, cursor = 0) => {
+    const generation = cursor === 0 ? ++sourceGeneration.current : sourceGeneration.current;
+    if (cursor === 0) { setSourcesFor(row); setSources([]); setSourcesCursor(0); setSourcesMore(false); }
+    setSourcesBusy(true); setSourcesError('');
+    try {
+      const result = await api('Task.Sources', { taskId: row.id, afterId: cursor, limit: 100 });
+      if (generation !== sourceGeneration.current) return;
+      setSources((old) => cursor ? [...old, ...result.items] : result.items);
+      setSourcesCursor(result.nextCursor); setSourcesMore(result.hasMore);
+    } catch (e) { if (generation === sourceGeneration.current) setSourcesError(e.message); }
+    finally { if (generation === sourceGeneration.current) setSourcesBusy(false); }
+  };
 
   // 业务目录装载一次
   useEffect(() => {
@@ -417,11 +449,13 @@ export default function Tasks() {
   const filtering = !!qTrim || !!childOf;
 
   const drillChildren = (row) => {
+    setBizFilter(''); setPageCursors([0]);
     setTab(row.level + 1);
     setChildOf({ id: row.id, name: row.name });
     setQ('');
   };
   const locateParent = (row) => {
+    setBizFilter(''); setPageCursors([0]);
     setTab(-1);
     setChildOf(null);
     setQ(String(row.parentId));
@@ -438,13 +472,13 @@ export default function Tasks() {
     { field: 'childCount', headerName: '子任务', width: 90, renderCell: (p) => (p.value > 0 ? (
       <Tooltip title={`查看 ${p.value} 个子任务`}>
         <Chip label={`${p.value} 子`} variant="outlined"
-          onClick={() => drillChildren(p.row)} sx={{ cursor: 'pointer' }} />
+          disabled={!canManage(p.row)} onClick={() => drillChildren(p.row)} sx={{ cursor: 'pointer' }} />
       </Tooltip>
     ) : <Typography variant="body2" component="span">-</Typography>) },
     { field: 'parentId', headerName: '上级', width: 80, renderCell: (p) => (p.value > 0 ? (
       <Tooltip title="定位上级任务">
-        <Typography variant="body2" component="span" onClick={() => locateParent(p.row)}
-          sx={{ cursor: 'pointer', color: 'primary.main', '&:hover': { textDecoration: 'underline' } }}>
+        <Typography variant="body2" component="span" onClick={canManage(p.row) ? () => locateParent(p.row) : undefined}
+          sx={{ cursor: canManage(p.row) ? 'pointer' : 'default', color: canManage(p.row) ? 'primary.main' : 'text.secondary', '&:hover': { textDecoration: canManage(p.row) ? 'underline' : 'none' } }}>
           #{p.value}
         </Typography>
       </Tooltip>
@@ -457,24 +491,25 @@ export default function Tasks() {
     ) },
     { field: 'runCount', headerName: '次数', width: 70 },
     { field: 'nextRunAt', headerName: '下次执行', width: 160, renderCell: (p) => <Typography variant="body2" component="span">{p.row.enabled && p.row.status !== 'running' ? fmtTime(p.value) : '-'}</Typography> },
-    { field: 'op', headerName: '操作', width: isAdmin ? 240 : 200, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: isAdmin ? 270 : 230, sortable: false, renderCell: (p) => (
       <Stack direction="row">
         <Tooltip title="立即执行一次"><span>
-          <IconButton size="small" disabled={p.row.status === 'running'}
+          <IconButton size="small" disabled={p.row.status === 'running' || !canManage(p.row)}
             onClick={act('Task.Run', p.row.id, { success: '已加入执行队列' })}>
             <PlayArrowIcon fontSize="small" />
           </IconButton>
         </span></Tooltip>
         {p.row.enabled ? (
-          <Tooltip title="暂停调度"><IconButton size="small" onClick={act('Task.Pause', p.row.id, { success: '已暂停调度' })}><PauseIcon fontSize="small" /></IconButton></Tooltip>
+          <Tooltip title="暂停调度"><span><IconButton size="small" disabled={!canManage(p.row)} onClick={act('Task.Pause', p.row.id, { success: '已暂停调度' })}><PauseIcon fontSize="small" /></IconButton></span></Tooltip>
         ) : (
-          <Tooltip title="恢复调度"><IconButton size="small" onClick={act('Task.Resume', p.row.id, { success: '已恢复调度' })}><PlayArrowIcon fontSize="small" /></IconButton></Tooltip>
+          <Tooltip title="恢复调度"><span><IconButton size="small" disabled={!canManage(p.row)} onClick={act('Task.Resume', p.row.id, { success: '已恢复调度' })}><PlayArrowIcon fontSize="small" /></IconButton></span></Tooltip>
         )}
-        <Tooltip title="编辑任务（名称/参数/抓取方式）"><IconButton size="small" onClick={() => openEdit(p.row)}><EditIcon fontSize="small" /></IconButton></Tooltip>
+        <Tooltip title="编辑任务（名称/参数/抓取方式）"><span><IconButton size="small" disabled={!canManage(p.row)} onClick={() => openEdit(p.row)}><EditIcon fontSize="small" /></IconButton></span></Tooltip>
         {isAdmin && <Tooltip title="授权执行器账号"><IconButton size="small" onClick={() => openGrant(p.row)}><AdminPanelSettingsIcon fontSize="small" /></IconButton></Tooltip>}
-        <Tooltip title="运行日志"><IconButton size="small" onClick={() => openLog(p.row)}><ReceiptLongIcon fontSize="small" /></IconButton></Tooltip>
+        <Tooltip title="运行日志"><span><IconButton size="small" disabled={!canManage(p.row)} onClick={() => openLog(p.row)}><ReceiptLongIcon fontSize="small" /></IconButton></span></Tooltip>
+        <Tooltip title="资源与来源关联"><IconButton size="small" onClick={() => loadSources(p.row)}><LinkIcon fontSize="small" /></IconButton></Tooltip>
         <Tooltip title={p.row.childCount > 0 ? '有子任务，需先删除子任务' : '删除任务'}><span>
-          <IconButton size="small" color="error" disabled={p.row.childCount > 0}
+          <IconButton size="small" color="error" disabled={p.row.childCount > 0 || !canManage(p.row)}
             onClick={act('Task.Delete', p.row.id, { confirm: `确定删除任务「${p.row.name}」及其全部日志？删除后不可恢复`, success: '任务已删除' })}>
             <DeleteIcon fontSize="small" />
           </IconButton>
@@ -487,7 +522,7 @@ export default function Tasks() {
     <Stack spacing={2}>
       <PageHeader
         title="任务管理"
-        subtitle="跟任务（周期抓列表）→ 1级任务 → 2级任务；执行器跑完上级任务会自动申报下级任务。系统只记录状态与日志"
+        subtitle="最多三级，按页面规则派生；每一层都能上传数据，开启资源去重时重复内容只补来源标识"
         action={
           <Button variant="contained" startIcon={<AddTaskIcon />} onClick={openSubmit}>提交任务</Button>
         }
@@ -516,10 +551,14 @@ export default function Tasks() {
       </Stack>
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <Tabs value={tab} onChange={(_, v) => { setTab(v); setRows(null); setChildOf(null); }}>
+        <Tabs value={tab} onChange={(_, v) => { setTab(v); setRows(null); setChildOf(null); setPageCursors([0]); }}>
           {LEVELS.map((l) => <Tab key={l.value} label={l.label} value={l.value} />)}
           <Tab label="全部" value={-1} />
         </Tabs>
+        <TextField select label="按业务查询" value={bizFilter} sx={{ minWidth: 180 }} onChange={(e) => { setBizFilter(e.target.value); setRows(null); setPageCursors([0]); setChildOf(null); }}>
+          <MenuItem value="">全部业务</MenuItem>
+          {bizs.map((b) => <MenuItem key={b.code} value={b.code}>{b.name} · {b.code}</MenuItem>)}
+        </TextField>
         <TextField
           placeholder="搜索：名称 / 业务 / ID" sx={{ width: 230 }} value={q}
           onChange={(e) => setQ(e.target.value)}
@@ -558,6 +597,29 @@ export default function Tasks() {
           )}
         </CardContent>
       </Card>
+
+      {bizFilter && <Stack direction="row" spacing={1} alignItems="center" justifyContent="flex-end">
+        <Typography variant="caption" color="text.secondary">第 {pageCursors.length} 页 · 每页最多100条，含有权限的来源关联任务</Typography>
+        <Button disabled={pageCursors.length <= 1} onClick={() => { setRows(null); setPageCursors((v) => v.slice(0, -1)); }}>上一页</Button>
+        <Button disabled={!pageMore} onClick={() => { setRows(null); setPageCursors((v) => [...v, pageNext]); }}>下一页</Button>
+      </Stack>}
+
+      <Dialog open={!!sourcesFor} onClose={() => { ++sourceGeneration.current; setSourcesFor(null); }} maxWidth="md" fullWidth>
+        <DialogTitle>资源与来源关联 · #{sourcesFor?.id} {sourcesFor?.name}</DialogTitle>
+        <DialogContent><Stack spacing={1.5}>
+          <Typography variant="body2" color="text.secondary">展示已采标识与有权查看的来源，多个业务、关联词可共用同一资源。</Typography>
+          {sourcesError && <Alert severity="error">{sourcesError}</Alert>}
+          {!sources.length && !sourcesBusy && !sourcesError && <Alert severity="info">暂无资源关联。开启资源去重后上传，或创建详情任务时记录关联；不去重的直接上传不会创建永久资源标识。</Alert>}
+          {sources.map((s) => <Box key={s.id} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1.5 }}>
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap"><Chip size="small" color={s.collected ? 'success' : 'default'} label={s.collected ? '已采集' : '未记录已采标识'} /><Typography variant="subtitle2">{s.resourceId || '资源'}</Typography><Chip size="small" variant="outlined" label={s.sourceBizCode} /></Stack>
+            <Typography variant="body2" sx={{ mt: 1 }}>关联词：{s.sourceWord || '—'}</Typography>
+            <Typography variant="caption" color="text.secondary">来源任务 #{s.sourceTaskId} · 跟任务 #{s.rootTaskId} · 上级 #{s.parentTaskId || '—'} · {levelOf(s.level).label}</Typography>
+          </Box>)}
+          {sourcesBusy && <CircularProgress size={24} />}
+          {sourcesMore && <Button disabled={sourcesBusy} onClick={() => loadSources(sourcesFor, sourcesCursor)}>加载更多来源</Button>}
+        </Stack></DialogContent>
+        <DialogActions><Button onClick={() => { ++sourceGeneration.current; setSourcesFor(null); }}>关闭</Button></DialogActions>
+      </Dialog>
 
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm">
         <DialogTitle>提交任务</DialogTitle>

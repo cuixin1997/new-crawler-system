@@ -31,6 +31,9 @@ public class Biz extends Api {
                 new ApiParam("name").require(true).min(1).max(64).desc("业务名称"),
                 new ApiParam("descr").max(255).desc("业务说明"),
                 new ApiParam("defaultParams").max(4000).desc("默认参数 JSON 对象串，可空"),
+                new ApiParam("targetApp").max(255).desc("目标APP包名，resource去重必填"),
+                new ApiParam("resourceType").max(64).desc("资源类型，新增缺省detail"),
+                new ApiParam("dedupeMode").max(16).desc("none/resource，新增缺省none；编辑不传保留"),
                 new ApiParam("enabled").type("int").def("1").min(0).max(1).desc("1=启用 0=停用（停用后不可提交该业务任务）")
         ));
         rules.put("del", List.of(
@@ -43,7 +46,7 @@ public class Biz extends Api {
     @Desc("全部业务与在用任务数（taskCount）")
     @ReturnNote("数组：id/code/name/descr/defaultParams/enabled/createdAt/taskCount")
     public Object list() {
-        return TaskManager.bizList();
+        return CollectionStore.businesses();
     }
 
     @Title("保存业务")
@@ -51,8 +54,8 @@ public class Biz extends Api {
     @ReturnNote("ok 保存成功")
     public Object save() {
         requireAdmin();
-        TaskManager.bizSave(getLong("id"), getString("code"), getString("name"), getString("descr"),
-                getString("defaultParams"), getInt("enabled") == 1);
+        CollectionStore.saveBusiness(getUsername(), getToken(), getLong("id"), getString("code"), getString("name"), getString("descr"),
+                getString("defaultParams"), getInt("enabled") == 1, getString("targetApp"), getString("resourceType"), getString("dedupeMode"));
         return ok();
     }
 
@@ -61,7 +64,7 @@ public class Biz extends Api {
     @ReturnNote("ok 删除成功")
     public Object del() {
         requireAdmin();
-        TaskManager.bizDelete(getLong("id"));
+        CollectionStore.deleteBusiness(getUsername(), getToken(), getLong("id"));
         return ok();
     }
 

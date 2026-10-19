@@ -141,6 +141,9 @@ class NativeControlsTests(unittest.TestCase):
     def test_base_task_caches_facades_and_sleep_uses_native_lifecycle(self):
         ctx = Mock()
         ctx.getParamsJson.return_value = "{}"
+        ctx.getRunCount.return_value = 0
+        ctx.getLevel.return_value = -1
+        ctx.getParentTaskId.return_value = 0
         task = BaseTask(ctx)
         self.assertIs(task.ui, task.ui)
         self.assertIs(task.hook, task.hook)

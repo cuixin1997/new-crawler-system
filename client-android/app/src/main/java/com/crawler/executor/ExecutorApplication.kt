@@ -6,6 +6,7 @@ import android.app.Application
 class ExecutorApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        RequestLimiter.init(this)
         RootMode.start(this)
     }
 }

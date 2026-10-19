@@ -140,6 +140,7 @@ object HookRegistry {
     @Synchronized
     fun responseFor(app: String): JSONObject {
         if (app !in knownApps) return JSONObject().put("version", "legacy").put("rules", JSONObject.NULL)
+            .put("counter", RequestLimiter.counterConfig(app))
         val merged = sortedMapOf<String, JSONObject>()
         for (declaration in declarations.values) {
             if (declaration.getString("package") != app) continue
@@ -154,6 +155,7 @@ object HookRegistry {
         val rules = JSONArray()
         for (rule in merged.values) rules.put(rule)
         return JSONObject().put("version", digest(rules.toString())).put("rules", rules)
+            .put("counter", RequestLimiter.counterConfig(app))
     }
 
     @Synchronized

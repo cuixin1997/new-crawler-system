@@ -18,7 +18,8 @@ export default function Bizs() {
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ id: 0, code: '', name: '', descr: '', defaultParams: '', enabled: 1 });
+  const emptyForm = { id: 0, code: '', name: '', descr: '', defaultParams: '', enabled: 1, targetApp: '', resourceType: 'detail', dedupeMode: 'none' };
+  const [form, setForm] = useState(emptyForm);
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -27,13 +28,13 @@ export default function Bizs() {
   useEffect(() => { reload(); }, []);
 
   const openAdd = () => {
-    setForm({ id: 0, code: '', name: '', descr: '', defaultParams: '', enabled: 1 });
+    setForm(emptyForm);
     setFormErr('');
     setOpen(true);
   };
 
   const openEdit = (row) => {
-    setForm({ id: row.id, code: row.code, name: row.name, descr: row.descr, defaultParams: row.defaultParams, enabled: row.enabled ? 1 : 0 });
+    setForm({ ...emptyForm, id: row.id, code: row.code, name: row.name, descr: row.descr, defaultParams: row.defaultParams, enabled: row.enabled ? 1 : 0, targetApp: row.targetApp || '', resourceType: row.resourceType || 'detail', dedupeMode: row.dedupeMode || 'none' });
     setFormErr('');
     setOpen(true);
   };
@@ -52,7 +53,7 @@ export default function Bizs() {
     }
     setSaving(true);
     try {
-      await api('Biz.Save', { ...form, code: form.code.trim(), name: form.name.trim(), defaultParams: params });
+      await api('Biz.Save', { ...form, code: form.code.trim(), name: form.name.trim(), targetApp: form.targetApp.trim(), resourceType: form.resourceType.trim(), defaultParams: params }, { post: true });
       setOpen(false);
       toast(form.id ? `业务「${form.name.trim()}」已更新` : `业务「${form.name.trim()}」已创建`);
       reload();
@@ -85,6 +86,7 @@ export default function Bizs() {
     { field: 'id', headerName: 'ID', width: 70 },
     { field: 'code', headerName: '编码', width: 160 },
     { field: 'name', headerName: '名称', width: 180 },
+    { field: 'dedupeMode', headerName: '上传去重', width: 120, renderCell: (p) => <Chip size="small" label={p.value === 'resource' ? '资源永久去重' : '保留每次结果'} color={p.value === 'resource' ? 'primary' : 'default'} variant="outlined" /> },
     { field: 'descr', headerName: '说明', flex: 1 },
     { field: 'taskCount', headerName: '关联任务', width: 90 },
     { field: 'enabled', headerName: '状态', width: 90, renderCell: (p) => (
@@ -146,6 +148,15 @@ export default function Bizs() {
             onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <TextField label="说明" value={form.descr}
             onChange={(e) => setForm({ ...form, descr: e.target.value })} />
+          <TextField label="目标 APP 包名" value={form.targetApp} placeholder="com.example.app"
+            helperText="同一 APP 共用限流；开启资源去重时必填" onChange={(e) => setForm({ ...form, targetApp: e.target.value })} />
+          <TextField label="资源类型" value={form.resourceType} helperText="例如 post、product；相同APP+类型+ID共用已采标识"
+            onChange={(e) => setForm({ ...form, resourceType: e.target.value })} />
+          <TextField select label="上传数据去重" value={form.dedupeMode} onChange={(e) => setForm({ ...form, dedupeMode: e.target.value })}>
+            <MenuItem value="none">不按资源去重，保留每次结果</MenuItem>
+            <MenuItem value="resource">按资源 ID 永久去重，只补来源关联</MenuItem>
+          </TextField>
+          <Alert severity="info">任意任务层级都能上传数据；只抓一层也适用。开启去重需上传稳定资源 ID，人工重跑原任务可更新。</Alert>
           <TextField label="默认参数（JSON 对象，可空）" multiline minRows={2}
             value={form.defaultParams} placeholder='{"url":"https://example.com/"}'
             onChange={(e) => setForm({ ...form, defaultParams: e.target.value })} />

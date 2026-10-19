@@ -1,0 +1,358 @@
+"""Exercise production collection APIs against isolated in-memory SQLite and fake MQ.
+
+No service, production database, network publisher, credentials or third party
+packages are used. SQLite executes the real bound SELECT/INSERT/UPDATE statements;
+the fixture translates only MySQL DDL/UPSERT/FOR UPDATE syntax. This is not a
+substitute for MySQL/real RabbitMQ integration validation.
+
+Run from the repository root: python -X utf8 backend/tests/collection_builtins.py
+"""
+from pathlib import Path
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+
+SCHEMAS = {
+    "crawler_collection_policy": "biz_code TEXT PRIMARY KEY,target_app TEXT NOT NULL DEFAULT '',resource_type TEXT NOT NULL DEFAULT 'detail',dedupe_mode TEXT NOT NULL DEFAULT 'none',updated_at INTEGER NOT NULL",
+    "crawler_collection_resource": "resource_key TEXT PRIMARY KEY,target_app TEXT NOT NULL,resource_type TEXT NOT NULL,resource_id TEXT NOT NULL,task_id INTEGER NOT NULL DEFAULT 0,collected INTEGER NOT NULL DEFAULT 0,managed_detail INTEGER NOT NULL DEFAULT 0,last_delivery_id INTEGER NOT NULL DEFAULT 0,success_task_id INTEGER NOT NULL DEFAULT 0,success_run_count INTEGER NOT NULL DEFAULT 0,collected_at INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL",
+    "crawler_collection_source": "id INTEGER PRIMARY KEY AUTOINCREMENT,source_key TEXT NOT NULL UNIQUE,resource_key TEXT NOT NULL,detail_task_id INTEGER NOT NULL,source_task_id INTEGER NOT NULL,source_run_count INTEGER NOT NULL,source_level INTEGER NOT NULL,source_biz_code TEXT NOT NULL,source_submitter TEXT NOT NULL,root_task_id INTEGER NOT NULL,parent_task_id INTEGER NOT NULL,source_word TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL",
+    "crawler_collection_delivery": "id INTEGER PRIMARY KEY AUTOINCREMENT,message_id TEXT NOT NULL UNIQUE,task_id INTEGER NOT NULL,run_count INTEGER NOT NULL,record_key TEXT NOT NULL,data_hash TEXT NOT NULL,resource_key TEXT NOT NULL DEFAULT '',metadata TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',lease_token TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0,confirmed_at INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL",
+    "crawler_collection_replay": "task_id INTEGER PRIMARY KEY,next_run_count INTEGER NOT NULL,created_at INTEGER NOT NULL",
+}
+
+
+def serve():
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+    CREATE TABLE crawler_business(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT UNIQUE,name TEXT,descr TEXT DEFAULT '',default_params TEXT DEFAULT '',enabled INTEGER DEFAULT 1,created_at INTEGER DEFAULT 0);
+    CREATE TABLE crawler_task(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,biz_code TEXT NOT NULL,level INTEGER DEFAULT 0,parent_id INTEGER DEFAULT 0,params TEXT DEFAULT '',submitter TEXT NOT NULL,interval_seconds INTEGER DEFAULT 0,timeout_seconds INTEGER DEFAULT 600,enabled INTEGER DEFAULT 1,status TEXT DEFAULT 'pending',device_name TEXT DEFAULT '',last_status TEXT DEFAULT '',last_message TEXT DEFAULT '',run_count INTEGER DEFAULT 0,created_at INTEGER DEFAULT 0,next_run_at INTEGER DEFAULT 0,last_run_at INTEGER DEFAULT 0,last_finish_at INTEGER DEFAULT 0);
+    CREATE TABLE crawler_device(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,username TEXT,enabled INTEGER DEFAULT 1,types TEXT DEFAULT '',ip TEXT DEFAULT '',online INTEGER DEFAULT 0,registered_at INTEGER DEFAULT 0,last_online_at INTEGER DEFAULT 0);
+    CREATE TABLE crawler_task_executor(task_id INTEGER,username TEXT,PRIMARY KEY(task_id,username));
+    CREATE TABLE crawler_task_log(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER,line TEXT,created_at INTEGER);
+    """)
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+            sql, params = request["sql"], request.get("params", [])
+            if sql.startswith("CREATE TABLE IF NOT EXISTS crawler_collection_"):
+                table = re.search(r"EXISTS (\w+)", sql)[1]
+                sql = f"CREATE TABLE IF NOT EXISTS {table} ({SCHEMAS[table]})"
+            sql = sql.replace(" FOR UPDATE", "")
+            if " ON DUPLICATE KEY UPDATE" in sql:
+                table = re.search(r"INSERT INTO (\w+)", sql)[1]
+                key = {"crawler_collection_policy": "biz_code", "crawler_collection_source": "source_key", "crawler_collection_replay": "task_id", "crawler_device": "name"}[table]
+                sql = sql.replace(" ON DUPLICATE KEY UPDATE", f" ON CONFLICT({key}) DO UPDATE SET")
+                sql = sql.replace("IF(username = VALUES(username), 1, online)", "CASE WHEN username = excluded.username THEN 1 ELSE online END")
+                sql = sql.replace("IF(username = VALUES(username), VALUES(last_online_at), last_online_at)", "CASE WHEN username = excluded.username THEN excluded.last_online_at ELSE last_online_at END")
+                sql = re.sub(r"VALUES\((\w+)\)", r"excluded.\1", sql)
+            cursor = db.execute(sql, params)
+            rows = [dict(row) for row in cursor.fetchall()] if cursor.description else []
+            print(json.dumps({"rows": rows, "affectedRows": max(0, cursor.rowcount), "insertId": cursor.lastrowid or 0}, ensure_ascii=True), flush=True)
+        except Exception as error:
+            print(json.dumps({"error": f"{type(error).__name__}: {error}"}), flush=True)
+
+
+DB_FIXTURE = r'''
+package framework;
+import java.util.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+public final class Db {
+    private static final Process database;
+    private static final BufferedWriter input;
+    private static final BufferedReader output;
+    public static int statements;
+    public static boolean transaction;
+    public static String failSql = "";
+    public static Map<String,Object> info(){return Map.of("database","isolated-fixture");}
+    static {
+        try {
+            database = new ProcessBuilder(System.getProperty("fixture.python"), "-X", "utf8", System.getProperty("fixture.script"), "--serve").redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            input = new BufferedWriter(new OutputStreamWriter(database.getOutputStream(), StandardCharsets.UTF_8));
+            output = new BufferedReader(new InputStreamReader(database.getInputStream(), StandardCharsets.UTF_8));
+            Runtime.getRuntime().addShutdownHook(new Thread(database::destroy));
+        } catch (IOException e) { throw new ExceptionInInitializerError(e); }
+    }
+    private static synchronized Map<String,Object> call(String sql,Object... params) {
+        statements++;
+        if (!failSql.isEmpty() && sql.startsWith(failSql)) { failSql=""; throw new ApiException(500,"Synthetic DB failure"); }
+        if (sql.chars().filter(c->c=='?').count()!=params.length) throw new AssertionError("SQL binding mismatch: "+sql);
+        if (transaction && sql.startsWith("CREATE TABLE")) throw new AssertionError("DDL inside transaction");
+        try {
+            input.write(Json.write(Map.of("sql",sql,"params",Arrays.asList(params))));input.newLine();input.flush();
+            String line=output.readLine();if(line==null)throw new AssertionError("SQLite fixture stopped");
+            Map<String,Object> reply=Json.readMap(line);
+            if(reply.containsKey("error"))throw new AssertionError(reply.get("error")+" SQL="+sql);
+            return reply;
+        }catch(IOException e){throw new UncheckedIOException(e);}
+    }
+    @SuppressWarnings("unchecked") public static List<Map<String,Object>> query(String sql,Object... p){return (List<Map<String,Object>>)call(sql,p).get("rows");}
+    public static Map<String,Object> execute(String sql,Object... p){return call(sql,p);}
+    public static Object cell(String sql,Object... p){List<Map<String,Object>> r=query(sql,p);return r.isEmpty()?null:r.get(0).values().iterator().next();}
+    public static void txBegin(){call("BEGIN");transaction=true;}
+    public static void txCommit(){call("COMMIT");transaction=false;}
+    public static void txRollback(){call("ROLLBACK");transaction=false;}
+}
+'''
+
+DELIVERY_FIXTURE = r'''
+package api;
+import framework.*;
+import java.util.*;
+final class CollectorDelivery {
+    static int publishes, notices;
+    static boolean fail;
+    static Runnable duringPublish;
+    static Map<String,Object> last;
+    static Map<String,Object> publish(Map<String,Object> envelope) {
+        if(Thread.holdsLock(Db.class)||Thread.holdsLock(AuthManager.class)||Db.transaction)throw new AssertionError("Network under authorization/database lock");
+        publishes++;last=Json.readMap(Json.write(envelope));
+        if(duringPublish!=null){Runnable action=duringPublish;duringPublish=null;action.run();}
+        if(fail)throw new ApiException(503,"Synthetic unknown MQ outcome");
+        return Map.of("confirmed",true,"messageId",envelope.get("messageId"));
+    }
+    static Map<String,Object> notifyEvent(String event,Map<String,Object> context){
+        if(Thread.holdsLock(Db.class)||Thread.holdsLock(AuthManager.class))throw new AssertionError("Notify under lock");
+        notices++;last=context;return Map.of("queued",true);
+    }
+}
+'''
+
+SETTINGS_FIXTURE = r'''
+package api;
+import java.util.*;
+final class CollectorSettings {
+    static Map<String,Object> runtimePolicy(String app){return Map.of("requestLimit",20,"restSeconds",30,"dailyLimit",500,"timezone","Asia/Shanghai");}
+}
+'''
+
+TEST_SOURCE = r'''
+package api;
+import framework.*;
+import java.util.*;
+import java.lang.reflect.*;
+public final class CollectionTest {
+    static int checks;
+    static final long NOW=System.currentTimeMillis()/1000;
+    static class Request extends Task {
+        Request(String user,Object... pairs){token=user+"-token";session=AuthManager.session(token);for(int i=0;i<pairs.length;i+=2)params.put((String)pairs[i],pairs[i+1]);}
+    }
+    static void check(boolean ok,String name){checks++;if(!ok)throw new AssertionError(name);}
+    static long n(Object value){return value==null?0:((Number)value).longValue();}
+    static void denied(int ret,Runnable action){try{action.run();throw new AssertionError("Expected "+ret);}catch(ApiException e){check(e.ret==ret,"Wrong error: "+e.ret+" "+e.getMessage());}}
+    static void task(long id,long parent,int level,String biz,String owner,String device,int run,String status){
+        Db.execute("INSERT INTO crawler_task(id,name,biz_code,level,parent_id,params,submitter,device_name,run_count,status,last_run_at,timeout_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?,600)",id,"Task-"+id,biz,level,parent,"{}",owner,device,run,status,NOW);
+    }
+    static void policy(String biz,String app,String type,String mode){
+        Db.execute("INSERT INTO crawler_business(code,name) VALUES (?,?)",biz,biz);
+        Db.execute("INSERT INTO crawler_collection_policy(biz_code,target_app,resource_type,dedupe_mode,updated_at) VALUES (?,?,?,?,?)",biz,app,type,mode,NOW);
+    }
+    static void running(long id,int run){Db.execute("UPDATE crawler_task SET status='running',enabled=1,device_name='phone',run_count=?,last_run_at=? WHERE id=?",run,NOW,id);}
+    static Map<String,Object> detail(long source,int run,String id,String biz,long parent,String word){return CollectionStore.createDetail("worker","worker-token","phone",source,run,id,biz,parent,word,"{\"action\":\"detail\"}","");}
+    static Map<String,Object> upload(long id,int run,String resource,String key,String data,String word){return CollectionStore.upload("worker","worker-token","phone",id,run,resource,key,data,word);}
+    @SuppressWarnings("unchecked") static List<Map<String,Object>> items(Map<String,Object> result){return (List<Map<String,Object>>)result.get("items");}
+    @SuppressWarnings("unchecked") public static void main(String[] args)throws Exception{
+        Field uf=AuthManager.class.getDeclaredField("users");uf.setAccessible(true);
+        List<AuthManager.User> users=(List<AuthManager.User>)uf.get(null);
+        Field sf=AuthManager.class.getDeclaredField("sessions");sf.setAccessible(true);
+        Map<String,AuthManager.Session> sessions=(Map<String,AuthManager.Session>)sf.get(null);
+        for(String name:List.of("alice","worker","bob","admin")){
+            AuthManager.User u=new AuthManager.User();u.username=name;u.group=name.equals("admin")?"admin":"worker";users.add(u);
+            AuthManager.Session s=new AuthManager.Session();s.username=name;s.token=name+"-token";s.expireAt=NOW+3600;sessions.put(s.token,s);
+        }
+        CollectionStore.ensure();
+        policy("rootbiz","app.one","post","none");policy("detailbiz","app.one","post","resource");policy("otherbiz","app.one","post","resource");
+        policy("otherapp","app.two","post","resource");policy("othertype","app.one","user","resource");policy("plain","","detail","none");
+        Db.execute("INSERT INTO crawler_device(name,username,enabled) VALUES ('phone','worker',1)");
+        Db.execute("INSERT INTO crawler_device(name,username,enabled) VALUES ('foreign','bob',1)");
+        task(1,0,0,"rootbiz","alice","phone",1,"running");task(2,1,1,"rootbiz","alice","phone",1,"running");
+        task(3,0,0,"otherbiz","bob","phone",1,"running");task(4,3,1,"otherbiz","bob","phone",1,"running");
+        task(5,0,0,"plain","bob","foreign",1,"running");
+        Db.execute("INSERT INTO crawler_task_executor(task_id,username) VALUES (1,'worker')");
+        Db.execute("INSERT INTO crawler_task_executor(task_id,username) VALUES (3,'worker')");
+        denied(401,()->CollectionStore.queryByBiz("worker","bad","rootbiz",-1,"",0,100));
+        denied(403,()->upload(5,1,"","x","{}",""));
+        denied(409,()->upload(2,2,"","x","{}",""));
+        denied(403,()->CollectionStore.upload("worker","worker-token","foreign",2,1,"","x","{}",""));
+        Db.execute("UPDATE crawler_device SET enabled=0 WHERE name='phone'");denied(403,()->upload(2,1,"","x","{}",""));Db.execute("UPDATE crawler_device SET enabled=1 WHERE name='phone'");
+        Db.execute("UPDATE crawler_task SET last_run_at=1 WHERE id=2");denied(409,()->upload(2,1,"","x","{}",""));running(2,1);
+        Db.execute("DELETE FROM crawler_task_executor WHERE task_id=1");denied(403,()->detail(2,1,"P","detailbiz",0,"a"));Db.execute("INSERT INTO crawler_task_executor(task_id,username) VALUES(1,'worker')");
+        Map<String,Object> first=detail(2,1,"P","detailbiz",0,"a");long canonical=n(first.get("taskId"));
+        check(Boolean.TRUE.equals(first.get("created")),"First detail not created");
+        check("P".equals(Json.readMap((String)Db.cell("SELECT params FROM crawler_task WHERE id=?",canonical)).get("detail_id")),"detail_id absent");
+        Map<String,Object> repeat=detail(4,1,"P","otherbiz",0,"b");check(n(repeat.get("taskId"))==canonical&&!Boolean.TRUE.equals(repeat.get("created")),"Cross business failed to share");
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_collection_source"))==2,"Many-to-many source lost");
+        check(n(detail(4,1,"P","otherapp",0,"b").get("taskId"))!=canonical,"APP namespaces collide");
+        check(n(detail(4,1,"P","othertype",0,"b").get("taskId"))!=canonical,"Resource types collide");
+        denied(400,()->detail(1,1,"R","detailbiz",0,"a"));
+        check(Boolean.TRUE.equals(detail(1,1,"R","detailbiz",2,"a").get("created")),"Root explicit level1 parent rejected");
+        denied(400,()->detail(1,1,"bad-parent","detailbiz",4,"a"));
+        denied(400,()->CollectionStore.createDetail("worker","worker-token","phone",2,1,"P","detailbiz",0,"a","{\"detail_id\":\"Q\"}",""));
+        running(canonical,1);denied(400,()->detail(canonical,1,"no-level3","detailbiz",0,"a"));
+        Map<String,Object> sent=upload(canonical,1,"P","body","{\"n\":1,\"s\":\"test\"}","a");
+        check(Boolean.TRUE.equals(sent.get("confirmed"))&&CollectorDelivery.publishes==1,"First publish not confirmed");
+        check(!CollectorDelivery.last.containsKey("submitter")&&n(CollectorDelivery.last.get("taskId"))==canonical,"Source identity must be server generated");
+        check(n(Db.cell("SELECT collected FROM crawler_collection_resource WHERE task_id=?",canonical))==1,"Success marker absent");
+        upload(canonical,1,"P","body","{\"s\":\"test\",\"n\":1}","a");check(CollectorDelivery.publishes==1,"Retry changed JSON key order republished");
+        denied(409,()->upload(canonical,1,"P","body","{\"n\":2}","a"));
+        denied(409,()->upload(canonical,1,"Q","body","{\"n\":1,\"s\":\"test\"}","a"));
+        denied(409,()->upload(canonical,1,"P","body","{\"n\":1,\"s\":\"test\"}","changed"));
+        Map<String,Object> already=detail(4,1,"P","otherbiz",0,"late");check(Boolean.TRUE.equals(already.get("collected"))&&n(already.get("taskId"))==canonical,"Successful rediscovery recreated task");
+        check(CollectorDelivery.publishes==1,"Source association published MQ update");
+        Map<String,Object> skip=upload(4,1,"P","other-record","{\"n\":3}","late");check(Boolean.TRUE.equals(skip.get("skipped"))&&CollectorDelivery.publishes==1,"Global successful upload did not skip");
+        Db.execute("UPDATE crawler_task SET status='success' WHERE id=?",canonical);
+        Map<String,Object> reuse=(Map<String,Object>)new Request("worker","taskId",canonical,"device","phone").pull();check(Boolean.TRUE.equals(reuse.get("reused")),"Already collected generated task not reused");
+        new Request("alice","id",canonical).run();running(canonical,2);
+        upload(canonical,2,"P","refresh","{\"n\":4}","a");check(CollectorDelivery.publishes==2,"Manual original task rerun did not refresh");
+        upload(canonical,2,"P","second-body","{\"n\":5}","a");check(CollectorDelivery.publishes==2,"One refresh round published twice for same resource");
+        check(n(Db.cell("SELECT collected FROM crawler_collection_resource WHERE task_id=?",canonical))==1,"Manual rerun erased permanent marker");
+        // Any level may publish, and none mode never deduplicates across tasks.
+        task(10,1,1,"plain","alice","phone",1,"running");task(11,10,2,"plain","alice","phone",1,"running");
+        for(long id:List.of(1L,10L,11L))upload(id,1,"same-optional-id","one","{\"v\":1}","");
+        check(CollectorDelivery.publishes==5,"0/1/2 upload or none mode failed");
+        check(CollectionStore.reuseCollected("worker",1)==null,"Discovery task incorrectly skipped");
+        // Unknown MQ outcome preserves stable messageId and does not mark success.
+        long failed=n(detail(2,1,"FAIL","detailbiz",0,"a").get("taskId"));running(failed,1);
+        CollectorDelivery.fail=true;denied(503,()->upload(failed,1,"FAIL","one","{}","a"));String unknown=(String)CollectorDelivery.last.get("messageId");
+        String frozen=(String)Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE message_id=?",unknown);
+        check(n(Db.cell("SELECT collected FROM crawler_collection_resource WHERE task_id=?",failed))==0,"Failed MQ marked collected");
+        check(!String.valueOf(Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE message_id=?",unknown)).contains("\"data\""),"Payload persisted in DB metadata");
+        detail(4,1,"FAIL","otherbiz",0,"later-source");
+        CollectorDelivery.fail=false;upload(failed,1,"FAIL","one","{}","a");check(unknown.equals(CollectorDelivery.last.get("messageId")),"Unknown retry changed messageId");
+        Map<String,Object> retryMetadata=new LinkedHashMap<>(CollectorDelivery.last);retryMetadata.remove("data");
+        check(frozen.equals(Json.write(retryMetadata)),"Retry changed the frozen source/identity metadata");
+        // A concurrent retry sees a live lease; publisher is never called under Db/Auth locks.
+        long concurrent=n(detail(2,1,"CONCURRENT","detailbiz",0,"a").get("taskId"));running(concurrent,1);
+        CollectorDelivery.duringPublish=()->denied(409,()->upload(concurrent,1,"CONCURRENT","one","{}","a"));
+        upload(concurrent,1,"CONCURRENT","one","{}","a");
+        // Publish success + database ack failure must remain retryable, never a false success.
+        long ackFail=n(detail(2,1,"ACKFAIL","detailbiz",0,"a").get("taskId"));running(ackFail,1);
+        CollectorDelivery.duringPublish=()->Db.failSql="UPDATE crawler_collection_delivery SET state='confirmed'";
+        denied(500,()->upload(ackFail,1,"ACKFAIL","one","{}","a"));
+        check(n(Db.cell("SELECT collected FROM crawler_collection_resource WHERE task_id=?",ackFail))==0,"DB ack failure marked resource success");
+        upload(ackFail,1,"ACKFAIL","one","{}","a");
+        // An old acknowledgement may confirm its own ID, but cannot overwrite a newer resource round.
+        long late=n(detail(2,1,"LATE","detailbiz",0,"a").get("taskId"));running(late,1);
+        CollectorDelivery.duringPublish=()->{
+            Db.execute("UPDATE crawler_collection_delivery SET lease_until=0 WHERE task_id=?",late);
+            Db.execute("UPDATE crawler_task SET status='success' WHERE id=?",late);
+            new Request("alice","id",late).run();running(late,2);
+            upload(late,2,"LATE","new","{\"round\":2}","a");
+        };
+        upload(late,1,"LATE","old","{\"round\":1}","a");
+        check(n(Db.cell("SELECT success_run_count FROM crawler_collection_resource WHERE task_id=?",late))==2,"Late old ack overwrote newer round marker");
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_collection_delivery WHERE task_id=? AND state='confirmed'",late))==2,"Ack fact lost across lease change");
+        // Source snapshots are bounded; all source relations remain available via cursor pagination.
+        long many=n(detail(2,1,"MANY","detailbiz",0,"first").get("taskId"));
+        for(int i=0;i<205;i++)detail(2,1,"MANY","detailbiz",0,"word-"+i);
+        running(many,1);upload(many,1,"MANY","body","{}","");
+        check(((List<?>)CollectorDelivery.last.get("sources")).size()==200&&Boolean.TRUE.equals(CollectorDelivery.last.get("sourcesTruncated")),"Unbounded MQ source snapshot");
+        int sourceTotal=0;long sourceCursor=0;boolean sourceMore=true;
+        while(sourceMore){Map<String,Object> batch=CollectionStore.sources("worker","worker-token",many,sourceCursor,100);sourceTotal+=items(batch).size();sourceCursor=n(batch.get("nextCursor"));sourceMore=Boolean.TRUE.equals(batch.get("hasMore"));}
+        check(sourceTotal==207,"Bounded envelope lost persisted source relations");
+        // A failed write rolls back child, resource and association together.
+        long countBefore=n(Db.cell("SELECT COUNT(*) FROM crawler_task"));Db.failSql="INSERT INTO crawler_collection_source";
+        denied(500,()->detail(2,1,"ROLLBACK","detailbiz",0,"a"));
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_task"))==countBefore&&n(Db.cell("SELECT COUNT(*) FROM crawler_collection_resource WHERE resource_id='ROLLBACK'"))==0,"CreateDetail leaked partial transaction");
+        // Pending detail is completed by reuse when another producing layer already sent its resource.
+        long pending=n(detail(2,1,"EARLY","detailbiz",0,"a").get("taskId"));
+        CollectorDelivery.duringPublish=()->{
+            Map<?,?> deferred=(Map<?,?>)new Request("worker","taskId",pending,"device","phone").pull();
+            check(!Boolean.TRUE.equals(deferred.get("claimed"))&&"resource_publishing".equals(deferred.get("reason")),"Pending detail ran concurrently with resource upload");
+        };
+        upload(4,1,"EARLY","early","{}","b");
+        Map<String,Object> pendingReuse=(Map<String,Object>)new Request("worker","taskId",pending,"device","phone").pull();
+        check(Boolean.TRUE.equals(pendingReuse.get("reused"))&&"success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=?",pending)),"Pending canonical task collected again");
+        new Request("alice","id",pending).run();
+        Map<String,Object> claimed=(Map<String,Object>)new Request("worker","taskId",pending,"device","phone").pull();
+        check(Boolean.TRUE.equals(claimed.get("claimed"))&&n(((Map<?,?>)claimed.get("task")).get("runCount"))==1,"Explicit rerun/Pull runCount lost");
+        // Source query cannot expose another owner's foreign params or unauthorized source relationships.
+        Map<String,Object> visible=CollectionStore.sources("alice","alice-token",canonical,0,100);
+        check(items(visible).stream().allMatch(s->n(s.get("rootTaskId"))==1),"Foreign source relationship leaked");
+        check(items(visible).stream().noneMatch(s->s.containsKey("params")),"Foreign parameters leaked");
+        Map<String,Object> shared=CollectionStore.sources("worker","worker-token",canonical,0,100);
+        check(items(shared).size()>=3&&items(shared).get(0).containsKey("resourceId"),"Authorized many-to-many source metadata missing");
+        denied(403,()->CollectionStore.sources("bob","bob-token",canonical,0,100));
+        // Query pagination executes the actual authorization EXISTS SQL and has no 500 row truncation.
+        for(int i=0;i<625;i++)task(1000+i,0,0,"pagebiz","alice","",0,"pending");
+        Db.execute("INSERT INTO crawler_business(code,name) VALUES ('pagebiz','pagebiz')");
+        int seen=0;long cursor=0;boolean more=true;while(more){Map<String,Object> page=CollectionStore.queryByBiz("alice","alice-token","pagebiz",-1,"",cursor,100);seen+=items(page).size();cursor=n(page.get("nextCursor"));more=Boolean.TRUE.equals(page.get("hasMore"));}
+        check(seen==625,"Query truncated at 500");
+        check(items(CollectionStore.queryByBiz("bob","bob-token","pagebiz",-1,"",0,500)).isEmpty(),"Query exposed unrelated tasks");
+        check(items(CollectionStore.queryByBiz("worker","worker-token","otherbiz",2,"",0,500)).stream().anyMatch(t->n(t.get("taskId"))==canonical),"Source business lookup missing authorized shared task");
+        check(items(CollectionStore.queryByBiz("bob","bob-token","otherbiz",2,"",0,500)).stream().noneMatch(t->n(t.get("taskId"))==canonical),"Source association granted foreign execution permission");
+        check(items(CollectionStore.queryByBiz("alice","alice-token","x' OR 1=1 --",-1,"",0,500)).isEmpty(),"SQL injection via bizCode");
+        Map<String,Object> parentView=items(CollectionStore.queryByBiz("worker","worker-token","rootbiz",1,"",0,100)).stream().filter(t->n(t.get("taskId"))==2).findFirst().orElseThrow();
+        check(n(parentView.get("childCount"))>0&&n(parentView.get("parentId"))==n(parentView.get("parentTaskId")),"Task list parent/child compatibility fields absent");
+        check("alice".equals(parentView.get("submitter"))&&"phone".equals(parentView.get("deviceName"))&&parentView.get("params") instanceof Map<?,?>,"Task metadata/params contract changed");
+        check(parentView.keySet().containsAll(List.of("lastStatus","lastMessage","lastFinishAt","createdAt","lastRunAt")),"Task lifecycle display fields absent");
+        long beforeHidden=n(parentView.get("childCount"));
+        task(1800,2,2,"hidden","bob","",0,"pending");
+        // Inherited grants authorize worker, but mere parent ownership does not authorize Alice to Bob's child.
+        Map<String,Object> ownerView=items(CollectionStore.queryByBiz("alice","alice-token","rootbiz",1,"",0,100)).stream().filter(t->n(t.get("taskId"))==2).findFirst().orElseThrow();
+        check(n(ownerView.get("childCount"))==beforeHidden,"Child count leaked a child outside the viewer's execution authorization");
+        Db.execute("DELETE FROM crawler_task WHERE id=1800");
+        denied(400,()->CollectionStore.queryByBiz("alice","alice-token","pagebiz",-1,"",0,501));
+        // Runtime config works before claim; notifications require a currently assigned run.
+        check("app.one".equals(CollectionStore.runtimeConfig("worker","worker-token",2).get("targetApp")),"Runtime policy absent");
+        CollectionStore.notifyEvent("worker","worker-token","phone",2,1,"cooldown","app.one","account");check(CollectorDelivery.notices==1,"Notification missing");
+        denied(400,()->CollectionStore.notifyEvent("worker","worker-token","phone",2,1,"cooldown","app.two","account"));
+        denied(400,()->CollectionStore.notifyEvent("worker","worker-token","phone",2,1,"arbitrary","app.one","account"));
+        denied(409,()->CollectionStore.notifyEvent("worker","worker-token","phone",2,99,"cooldown","app.one","account"));
+        denied(400,()->upload(2,1,"","k","\"scalar\"",""));
+        denied(400,()->upload(2,1,"","k","{\"v\":\""+"中".repeat(90000)+"\"}",""));
+        denied(400,()->upload(2,1,"","x".repeat(129),"{}",""));
+        // Old business clients omit new policy fields; editing the name must preserve dedupe policy.
+        long bizId=n(Db.cell("SELECT id FROM crawler_business WHERE code='detailbiz'"));
+        CollectionStore.saveBusiness("admin","admin-token",bizId,"detailbiz","renamed","","{}",true,null,null,null);
+        check("resource".equals(CollectionStore.policy("detailbiz").get("dedupeMode")),"Legacy business save reset dedupe policy");
+        denied(400,()->CollectionStore.saveBusiness("admin","admin-token",0,"badbiz","bad","","{}",true,"","post","resource"));
+        denied(403,()->CollectionStore.saveBusiness("worker","worker-token",0,"deny","bad","","{}",true,"app.one","post","none"));
+        // Once accepted, a real MQ ack still settles metadata after session cancellation.
+        long revoke=n(detail(2,1,"REVOKE","detailbiz",0,"a").get("taskId"));running(revoke,1);
+        AuthManager.Session workerSession=sessions.get("worker-token");CollectorDelivery.duringPublish=()->sessions.remove("worker-token");
+        check(Boolean.TRUE.equals(upload(revoke,1,"REVOKE","one","{}","a").get("confirmed")),"Revocation discarded acknowledged MQ fact");
+        denied(401,()->upload(revoke,1,"REVOKE","two","{}","a"));sessions.put("worker-token",workerSession);
+        // Task deletion leaves the permanent marker; rediscovery adds sources, without a replacement task.
+        Db.execute("UPDATE crawler_task SET status='success' WHERE id=?",canonical);
+        TaskManager.taskDelete(canonical,"alice",false);
+        check(Boolean.TRUE.equals(detail(4,1,"P","otherbiz",0,"after-delete").get("collected")),"Deleting task deleted permanent dedup marker");
+        check(Db.cell("SELECT id FROM crawler_task WHERE id=?",canonical)==null,"Deleted shared task recreated");
+        check(!Db.transaction,"Transaction leaked");
+        check("login".equals(AuthManager.effective("Task.UploadData").get("access")),"Upload is not login-only");
+        System.out.println("Collection builtins checks passed: "+checks+"; production APIs/TaskManager/AuthManager + real bound SQLite SQL + fake MQ; no live DB/network");
+    }
+}
+'''
+
+
+def main():
+    backend = Path(__file__).resolve().parents[1]
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        raise SystemExit("JDK17 javac/java must be available")
+    with tempfile.TemporaryDirectory(prefix="collection-builtins-") as folder:
+        work = Path(folder)
+        production, fixture = work / "production", work / "fixture"
+        production.mkdir()
+        (fixture / "framework").mkdir(parents=True)
+        (fixture / "api").mkdir()
+        for relative, source in {"framework/Db.java": DB_FIXTURE, "api/CollectorDelivery.java": DELIVERY_FIXTURE,
+                                 "api/CollectorSettings.java": SETTINGS_FIXTURE, "api/CollectionTest.java": TEST_SOURCE}.items():
+            (fixture / relative).write_text(source, encoding="utf-8")
+        sources = [backend / "App.java", *sorted((backend / "framework").glob("*.java")), *sorted((backend / "api").glob("*.java"))]
+        subprocess.run([javac, "-encoding", "UTF-8", "-d", str(production), *map(str, sources)], cwd=backend, check=True)
+        subprocess.run([javac, "-encoding", "UTF-8", "-cp", str(production), "-d", str(fixture), *map(str, fixture.rglob("*.java"))], check=True)
+        subprocess.run([java, "-Dfile.encoding=UTF-8", f"-Dfixture.python={sys.executable}", f"-Dfixture.script={Path(__file__).resolve()}",
+                        "-cp", os.pathsep.join((str(fixture), str(production))), "api.CollectionTest"], check=True)
+
+
+if __name__ == "__main__":
+    serve() if "--serve" in sys.argv else main()

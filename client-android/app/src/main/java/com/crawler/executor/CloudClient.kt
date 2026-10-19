@@ -5,11 +5,35 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** A task-bound transport guard; never contains session credentials or caller-controlled identity. */
+class TaskCallGuard(private val active: () -> Boolean, private val deadlineNanos: Long) {
+    fun isActive(): Boolean = active() && !Thread.currentThread().isInterrupted && System.nanoTime() - deadlineNanos < 0
+    fun check() {
+        if (!isActive()) throw CancellationException("任务已取消或超时，停止云端调用")
+    }
+    fun remainingMillis(): Int {
+        check()
+        return ((deadlineNanos - System.nanoTime()) / 1_000_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    }
+}
 
 class CloudApiException(val code: Int, message: String) : IllegalStateException(message)
 
 /** 云端 API 封装：?s=类名.方法 形式，{ret,data,msg} 解包；HttpURLConnection + org.json，零第三方依赖 */
 class CloudClient(private val baseUrl: String) {
+
+    companion object {
+        private const val MAX_TASK_RESPONSE_BYTES = 4 * 1024 * 1024
+        private const val MAX_TASK_REQUEST_BYTES = 2 * 1024 * 1024
+        private val taskCancellation = Executors.newScheduledThreadPool(1) { runnable ->
+            Thread(runnable, "task-http-cancellation").apply { isDaemon = true }
+        }
+    }
 
     var token: String = ""
         private set
@@ -53,6 +77,100 @@ class CloudClient(private val baseUrl: String) {
             conn.disconnect()
         }
     }
+
+    /** Task-only RPC. Writes are issued once: an interrupted response never proves the server did not commit. */
+    private fun callGuarded(service: String, params: Map<String, String>, guard: TaskCallGuard,
+                            post: Boolean = false): JSONObject {
+        guard.check()
+        val encoded = params.entries.joinToString("&") {
+            "${URLEncoder.encode(it.key, "UTF-8")}=${URLEncoder.encode(it.value, "UTF-8")}"
+        }
+        val body = if (post) encoded.toByteArray(Charsets.UTF_8) else null
+        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_TASK_REQUEST_BYTES) { "任务 API 请求超过 2 MiB" }
+        val query = "s=" + URLEncoder.encode(service, "UTF-8") + if (!post && encoded.isNotEmpty()) "&$encoded" else ""
+        val connection = URL("$baseUrl/?$query").openConnection() as HttpURLConnection
+        val watcher = taskCancellation.scheduleWithFixedDelay({
+            if (!guard.isActive()) runCatching { connection.disconnect() }
+        }, 100, 100, TimeUnit.MILLISECONDS)
+        try {
+            connection.connectTimeout = minOf(10_000, guard.remainingMillis())
+            connection.readTimeout = minOf(30_000, guard.remainingMillis())
+            connection.requestMethod = if (post) "POST" else "GET"
+            connection.instanceFollowRedirects = false // Never send the session header to a redirect target.
+            if (token.isNotEmpty()) connection.setRequestProperty("token", token)
+            if (body != null) {
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                guard.check()
+                connection.outputStream.use { stream ->
+                    var offset = 0
+                    while (offset < body.size) {
+                        guard.check()
+                        val count = minOf(8192, body.size - offset)
+                        stream.write(body, offset, count)
+                        offset += count
+                    }
+                }
+            }
+            guard.check()
+            val status = connection.responseCode
+            if (status !in 200..299) throw CloudApiException(status, "任务 API HTTP $status")
+            val output = ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    guard.check()
+                    connection.readTimeout = minOf(30_000, guard.remainingMillis())
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    check(output.size() + count <= MAX_TASK_RESPONSE_BYTES) { "任务 API 响应超过 4 MiB" }
+                    output.write(buffer, 0, count)
+                }
+            }
+            guard.check()
+            val json = JSONObject(output.toString("UTF-8"))
+            if (json.optInt("ret") != 200)
+                throw CloudApiException(json.optInt("ret"), json.optString("msg", "任务 API 调用失败"))
+            guard.check()
+            return json.getJSONObject("data")
+        } catch (failure: Exception) {
+            guard.check() // Translate a disconnect caused by cancellation into a lifecycle error.
+            throw failure
+        } finally {
+            watcher.cancel(false)
+            connection.disconnect()
+        }
+    }
+
+    fun queryTasks(bizCode: String, level: Int, status: String, afterId: Long, limit: Int,
+                   guard: TaskCallGuard): JSONObject = callGuarded("Task.QueryByBiz", mapOf(
+        "bizCode" to bizCode, "level" to level.toString(), "status" to status,
+        "afterId" to afterId.toString(), "limit" to limit.toString(),
+    ), guard)
+
+    fun createDetail(sourceTaskId: Long, runCount: Long, device: String, detailId: String,
+                     parentTaskId: Long, bizCode: String, name: String, paramsJson: String,
+                     sourceWord: String, guard: TaskCallGuard): JSONObject = callGuarded("Task.CreateDetail", mapOf(
+        "sourceTaskId" to sourceTaskId.toString(), "runCount" to runCount.toString(), "device" to device,
+        "detailId" to detailId, "parentTaskId" to parentTaskId.toString(), "bizCode" to bizCode,
+        "name" to name, "params" to paramsJson, "sourceWord" to sourceWord,
+    ), guard, post = true)
+
+    fun uploadData(taskId: Long, runCount: Long, device: String, resourceId: String,
+                   recordKey: String, dataJson: String, sourceWord: String,
+                   guard: TaskCallGuard): JSONObject = callGuarded("Task.UploadData", mapOf(
+        "taskId" to taskId.toString(), "runCount" to runCount.toString(), "device" to device,
+        "resourceId" to resourceId, "recordKey" to recordKey, "data" to dataJson, "sourceWord" to sourceWord,
+    ), guard, post = true)
+
+    fun runtimeConfig(taskId: Long, guard: TaskCallGuard): JSONObject =
+        callGuarded("Task.RuntimeConfig", mapOf("taskId" to taskId.toString()), guard)
+
+    fun notifyTask(taskId: Long, runCount: Long, device: String, event: String,
+                   targetApp: String, account: String, guard: TaskCallGuard): JSONObject =
+        callGuarded("Task.NotifyEvent", mapOf("taskId" to taskId.toString(), "runCount" to runCount.toString(),
+            "device" to device, "event" to event, "targetApp" to targetApp, "account" to account), guard, post = true)
 
     fun login(username: String, password: String): String {
         val data = call("Auth.Login", mapOf("username" to username, "password" to password), post = true)

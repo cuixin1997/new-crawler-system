@@ -1,0 +1,196 @@
+package com.crawler.executor
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/** Exercises real production HttpURLConnection and the exact RunContext body against a loopback fixture. */
+object TaskCloudRegression {
+    private var checks = 0
+    private fun verify(ok: Boolean, message: String) { checks++; check(ok) { message } }
+    private inline fun <reified T : Throwable> fails(block: () -> Unit) {
+        try { block() } catch (error: Throwable) { verify(error is T, "Expected ${T::class.java.simpleName}, got $error"); return }
+        error("Expected ${T::class.java.simpleName}")
+    }
+    private fun guard(seconds: Long = 5, active: AtomicBoolean = AtomicBoolean(true)) =
+        TaskCallGuard({ active.get() }, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds))
+    private fun params(raw: String): Map<String, String> = raw.split('&').filter { it.isNotEmpty() }.associate {
+        val pieces = it.split('=', limit = 2)
+        URLDecoder.decode(pieces[0], "UTF-8") to URLDecoder.decode(pieces.getOrElse(1) { "" }, "UTF-8")
+    }
+    private fun reply(exchange: HttpExchange, data: String) {
+        val body = data.toByteArray(Charsets.UTF_8)
+        exchange.sendResponseHeaders(200, body.size.toLong())
+        exchange.responseBody.use { it.write(body) }
+    }
+    @JvmStatic fun main(args: Array<String>) {
+        val handlers = ConcurrentHashMap<String, (HttpExchange, Map<String, String>) -> Unit>()
+        val counts = ConcurrentHashMap<String, AtomicInteger>()
+        val httpThreads = Executors.newCachedThreadPool { runnable -> Thread(runnable, "task-http-fixture").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = httpThreads
+        server.createContext("/") { exchange ->
+            try {
+                val query = params(exchange.requestURI.rawQuery.orEmpty())
+                val service = query.getValue("s")
+                counts.computeIfAbsent(service) { AtomicInteger() }.incrementAndGet()
+                val body = if (exchange.requestMethod == "POST") params(exchange.requestBody.readBytes().toString(Charsets.UTF_8)) else emptyMap()
+                handlers.getValue(service)(exchange, query + body)
+            } catch (_: Exception) { exchange.close() }
+        }
+        server.start()
+        try {
+            val client = CloudClient("http://127.0.0.1:${server.address.port}")
+            handlers["Auth.Login"] = { exchange, _ -> reply(exchange, """{"ret":200,"data":{"token":"fixture-session"},"msg":""}""") }
+            client.login("fixture", "not-a-live-password")
+            handlers["Task.QueryByBiz"] = { exchange, input ->
+                verify(exchange.requestMethod == "GET", "query must be read-only GET")
+                verify(exchange.requestHeaders.getFirst("token") == "fixture-session", "session stays in the native header")
+                verify(input["bizCode"] == "测试业务" && input["level"] == "0" && input["afterId"] == "7", "query UTF-8/level/cursor mapping")
+                reply(exchange, """{"ret":200,"data":{"items":[{"taskId":9}],"nextCursor":9,"hasMore":false},"msg":""}""")
+            }
+            verify(client.queryTasks("测试业务", 0, "", 7, 100, guard()).getJSONArray("items").length() == 1, "query parses real HTTP response")
+            handlers["Task.CreateDetail"] = { exchange, input ->
+                verify(exchange.requestMethod == "POST", "detail creation uses POST")
+                verify(input["sourceTaskId"] == "23" && input["runCount"] == "4" && input["device"] == "fixture-device", "write identity mapped once")
+                verify(input["detailId"] == "note-1" && input["sourceWord"] == "沙发", "detail fields preserve Unicode")
+                reply(exchange, """{"ret":409,"data":null,"msg":"stale run"}""")
+            }
+            fails<CloudApiException> { client.createDetail(23, 4, "fixture-device", "note-1", 11, "", "", "{}", "沙发", guard()) }
+            verify(counts["Task.CreateDetail"]!!.get() == 1, "a failed write is not retried")
+            handlers["Task.UploadData"] = { exchange, input ->
+                verify(input["taskId"] == "23" && input["recordKey"] == "stable-key" && input["resourceId"] == "resource-1", "upload identity/key mapping")
+                verify(JSONObject(input.getValue("data")).getString("标题") == "中文", "upload data is JSON, not a token/client object")
+                reply(exchange, """{"ret":200,"data":{"confirmed":true,"messageId":"fixture-message"},"msg":""}""")
+            }
+            verify(client.uploadData(23, 4, "fixture-device", "resource-1", "stable-key", """{"标题":"中文"}""", "沙发", guard()).getBoolean("confirmed"), "queue result unwrapped only after successful API response")
+
+            val active = AtomicBoolean(false)
+            val before = counts["Task.UploadData"]!!.get()
+            fails<CancellationException> { client.uploadData(23, 4, "fixture-device", "", "stable-key", "{}", "", guard(active = active)) }
+            verify(counts["Task.UploadData"]!!.get() == before, "cancelled request never reaches the server")
+
+            handlers["Task.QueryByBiz"] = { exchange, _ ->
+                reply(exchange, """{"ret":200,"data":{"blob":"""" + "x".repeat(4 * 1024 * 1024) + """"},"msg":""}""")
+            }
+            fails<IllegalStateException> { client.queryTasks("demo", -1, "", 0, 1, guard()) }
+
+            val entered = CountDownLatch(1)
+            handlers["Task.QueryByBiz"] = { exchange, _ ->
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.write("{".toByteArray()); exchange.responseBody.flush()
+                entered.countDown()
+                Thread.sleep(10_000)
+                exchange.close()
+            }
+            val requestWorker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "guarded-client-fixture").apply { isDaemon = true } }
+            try {
+                val live = AtomicBoolean(true)
+                val request = requestWorker.submit<Boolean> {
+                    try { client.queryTasks("demo", -1, "", 0, 1, guard(15, live)); false }
+                    catch (_: CancellationException) { true }
+                }
+                verify(entered.await(2, TimeUnit.SECONDS), "stalled response started")
+                live.set(false)
+                verify(request.get(3, TimeUnit.SECONDS), "cancellation disconnects an in-flight read")
+            } finally { requestWorker.shutdownNow() }
+            val deadlineStarted = System.nanoTime()
+            var deadlineFailed = false
+            try {
+                client.queryTasks("demo", -1, "", 0, 1,
+                    TaskCallGuard({ true }, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(250)))
+            } catch (_: CancellationException) { deadlineFailed = true }
+            catch (_: java.net.SocketTimeoutException) { deadlineFailed = true }
+            verify(deadlineFailed && System.nanoTime() - deadlineStarted < TimeUnit.SECONDS.toNanos(2),
+                "remaining task budget bounds a stalled HTTP response")
+
+            var queryCalls = 0
+            val ctx = RunContext(23, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L },
+                runCount = 4, level = 1, parentTaskId = 10,
+                onTaskList = { biz, level, _, _, _, guard ->
+                    guard.check(); queryCalls++; verify(biz == "demo" && level == 0, "RunContext resolves fixed current business and preserves level zero")
+                    "{}"
+                })
+            ctx.listTasks("", 0, "", 0, 100)
+            verify(queryCalls == 1 && ctx.runCount == 4L && ctx.parentTaskId == 10L, "context metadata")
+            ctx.expire()
+            fails<CancellationException> { ctx.listTasks("demo", 0, "", 0, 1) }
+            verify(queryCalls == 1, "cached context cannot run after expiry")
+            val legacy = RunContext(1, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L })
+            fails<IllegalStateException> { legacy.createDetailTask("detail", 0, "", "", "{}", "") }
+            fails<IllegalStateException> { legacy.uploadTaskData("{}", "", "stable", "") }
+            fails<IllegalStateException> { legacy.listTasks("demo", 0, "", 0, 1) }
+            lateinit var expiring: RunContext
+            expiring = RunContext(2, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L }, runCount = 2,
+                onDataUpload = { _, _, _, _, _ -> expiring.expire(); "{}" })
+            fails<CancellationException> { expiring.uploadTaskData("{}", "", "stable", "") }
+            val paused = RunContext(3, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAction = { throw IllegalStateException("quota reached") })
+            fails<IllegalStateException> { paused.actionAllowed() }
+            val cooldownChecks = AtomicInteger()
+            val retryAt = System.currentTimeMillis() + 160
+            val cooling = RunContext(3, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAction = {
+                    if (cooldownChecks.incrementAndGet() == 1)
+                        throw RequestLimitException("com.example.app", "COOLDOWN", retryAt)
+                })
+            var started = System.nanoTime()
+            verify(cooling.actionAllowed() && cooldownChecks.get() == 2, "cooldown rechecks and continues the same action")
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) in 100..1500,
+                "cooldown waits until retryAt without a busy loop")
+            val expiringRest = RunContext(3, "demo", "{}", 10, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAction = { throw RequestLimitException("com.example.app", "COOLDOWN", System.currentTimeMillis() + 5000) })
+            val expiry = Thread { Thread.sleep(150); expiringRest.expire() }.apply { start() }
+            started = System.nanoTime()
+            fails<CancellationException> { expiringRest.actionAllowed() }
+            expiry.join()
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1000, "expiry cancels cooldown promptly")
+            val originalBudget = RunContext(3, "demo", "{}", 1, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAction = { throw RequestLimitException("com.example.app", "COOLDOWN", System.currentTimeMillis() + 5000) })
+            started = System.nanoTime()
+            fails<CancellationException> { originalBudget.actionAllowed() }
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) in 800..1800,
+                "cooldown uses the original task deadline")
+            val enteredRest = CountDownLatch(1)
+            val interruptedFailure = AtomicReference<Throwable?>()
+            val restWorker = Thread {
+                val interruptible = RunContext(3, "demo", "{}", 10, emptySet(), {}, { _, _, _, _ -> 1L },
+                    beforeAction = {
+                        enteredRest.countDown()
+                        throw RequestLimitException("com.example.app", "COOLDOWN", System.currentTimeMillis() + 5000)
+                    })
+                try { interruptible.actionAllowed() } catch (error: Throwable) { interruptedFailure.set(error) }
+            }.apply { start() }
+            check(enteredRest.await(1, TimeUnit.SECONDS))
+            restWorker.interrupt()
+            restWorker.join(1000)
+            verify(!restWorker.isAlive && interruptedFailure.get() is CancellationException && restWorker.isInterrupted,
+                "thread interruption exits cooldown and preserves interrupt status")
+            val daily = RunContext(3, "demo", "{}", 10, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAction = { throw RequestLimitException("com.example.app", "DAILY_LIMIT") })
+            started = System.nanoTime()
+            fails<RequestLimitException> { daily.actionAllowed() }
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 200, "daily quota fails without waiting")
+            android.os.Looper.setMainForTest(true)
+            try {
+                val mainCallback = RunContext(3, "demo", "{}", 10, emptySet(), {}, { _, _, _, _ -> 1L },
+                    beforeAction = { throw RequestLimitException("com.example.app", "COOLDOWN", System.currentTimeMillis() + 5000) })
+                started = System.nanoTime()
+                verify(!mainCallback.actionAllowed(), "main-thread callback rejects cooldown action")
+                verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 200,
+                    "main-thread callback never waits for cooldown")
+            } finally { android.os.Looper.setMainForTest(false) }
+            println("Task cloud regression: $checks checks passed")
+        } finally { server.stop(0); httpThreads.shutdownNow() }
+    }
+}

@@ -15,6 +15,7 @@
 
 任务内置命令（无需额外 capabilities，由执行器的 Java 实现）：
     self.app   打开/停止/重启应用与应用信息查询，仅在当前任务有效期内可用
+    self.tasks 授权任务查询、二级详情任务创建、JSON 上传到后端消息队列
 """
 
 import json
@@ -34,10 +35,14 @@ class BaseTask:
         except ValueError:
             self.params = {}
         self.timeout_seconds = ctx.getTimeoutSeconds()
+        self.run_count = int(ctx.getRunCount()) if hasattr(ctx, "getRunCount") else 0
+        self.level = int(ctx.getLevel()) if hasattr(ctx, "getLevel") else -1
+        self.parent_task_id = int(ctx.getParentTaskId()) if hasattr(ctx, "getParentTaskId") else 0
         self._native_app = None
         self._native_ui = None
         self._native_hook = None
         self._native_vision = None
+        self._native_tasks = None
 
     # ---- 日志（批量上报云端任务日志） ----
 
@@ -70,6 +75,14 @@ class BaseTask:
         )
 
     # ---- 能力对象 ----
+
+    @property
+    def tasks(self):
+        """当前任务的云端门面；设备、账号与执行轮次由原生回调固定，不向脚本暴露 token。"""
+        if self._native_tasks is None:
+            from native_tasks import NativeTasks
+            self._native_tasks = NativeTasks(self.ctx)
+        return self._native_tasks
 
     @property
     def app(self):

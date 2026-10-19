@@ -15,6 +15,8 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
@@ -22,6 +24,9 @@ import kotlin.concurrent.thread
  * 确保脚本包最新（Script.Pull 热更新）→ 能力就绪检查 → Python 执行 → 日志/结果回报。
  */
 class TaskLoopService : Service() {
+
+    private val gateLogKeys = mutableMapOf<Long, String>()
+    private val notificationKeys = ConcurrentHashMap.newKeySet<String>()
 
     companion object {
         private const val CHANNEL_ID = "executor"
@@ -263,6 +268,7 @@ class TaskLoopService : Service() {
             RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
             val device = cfg.deviceName.ifBlank { cfg.username }
             val client = CloudClient(cfg.serverUrl)
+            RequestLimiter.init(applicationContext)
             ExecutorState.update { it.copy(running = true, status = "初始化 Python…") }
             var failStreak = 0
             while (loopFlag.get()) {
@@ -319,11 +325,30 @@ class TaskLoopService : Service() {
     private fun pullTree(client: CloudClient, device: String, taskId: Long, depth: Int,
                          visited: MutableSet<Long>): Boolean {
         if (!loopFlag.get() || PyRunner.isBusy() || !visited.add(taskId)) return false
-        val resp = client.pull(taskId, device)
+        val runtime = client.runtimeConfig(taskId,
+            TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
+        if (!loopFlag.get()) return false
+        RequestLimiter.applyPolicy(runtime)
+        val targetApp = runtime.optString("targetApp")
+        var mayPull = true
+        try {
+            RequestLimiter.gateTask(targetApp) { loopFlag.get() }
+            gateLogKeys.remove(taskId)
+        } catch (limit: RequestLimitException) {
+            val key = limit.notifyKey.ifBlank { "${limit.app}:${limit.reason}:${limit.retryAt}" }
+            if (gateLogKeys.put(taskId, key) != key)
+                ExecutorState.log("任务 #$taskId 暂缓领取：${limit.message}")
+            ExecutorState.update { it.copy(status = "任务受限：${limit.reason}，继续检查其他订阅") }
+            mayPull = false
+        }
+        if (!loopFlag.get()) return false
         var worked = false
-        if (resp.optBoolean("claimed")) {
-            runTask(client, device, resp.getJSONObject("task"))
-            worked = true
+        if (mayPull) {
+            val resp = client.pull(taskId, device)
+            if (resp.optBoolean("claimed")) {
+                runTask(client, device, resp.getJSONObject("task"), targetApp)
+                worked = true
+            }
         }
         if (depth >= 2 || !loopFlag.get() || PyRunner.isBusy()) return worked
         val kids = client.children(taskId)
@@ -337,11 +362,16 @@ class TaskLoopService : Service() {
 
     // ---------------- 单任务执行 ----------------
 
-    private fun runTask(client: CloudClient, device: String, task: JSONObject) {
+    private fun runTask(client: CloudClient, device: String, task: JSONObject, targetApp: String) {
         val taskId = task.getLong("taskId")
         val bizCode = task.optString("bizCode")
         val name = task.optString("name", "")
         val timeout = task.optInt("timeoutSeconds", 600)
+        val runCount = task.optLong("runCount", 0)
+        val taskLevel = task.optInt("level", -1)
+        val parentTaskId = task.optLong("parentTaskId", 0)
+        val limitFailure = AtomicReference<RequestLimitException?>(null)
+        val resting = AtomicBoolean(false)
         ExecutorState.update { it.copy(currentTask = "#$taskId $name", status = "执行中") }
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
         val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device) }
@@ -371,6 +401,44 @@ class TaskLoopService : Service() {
                 onSpawn = { childName, childBiz, childParams, interval ->
                     client.spawn(taskId, device, childName, childBiz, childParams, interval)
                 },
+                runCount = runCount,
+                level = taskLevel,
+                parentTaskId = parentTaskId,
+                onTaskList = { business, level, state, cursor, limit, guard ->
+                    client.queryTasks(business, level, state, cursor, limit, guard).toString()
+                },
+                onDetailCreate = { detailId, parent, business, childName, params, sourceWord, guard ->
+                    client.createDetail(taskId, runCount, device, detailId, parent, business,
+                        childName, params, sourceWord, guard).toString()
+                },
+                onDataUpload = { data, resourceId, recordKey, sourceWord, guard ->
+                    try {
+                        client.uploadData(taskId, runCount, device, resourceId, recordKey, data, sourceWord, guard).toString()
+                    } catch (failure: Exception) {
+                        if (guard.isActive()) notifyFailure(client, taskId, runCount, device, "upload_failure", targetApp, "")
+                        throw failure
+                    }
+                },
+                beforeAction = {
+                    try {
+                        RequestLimiter.checkAllowed(targetApp)
+                        if (resting.getAndSet(false))
+                            ExecutorState.update { it.copy(status = "执行中") }
+                    }
+                    catch (failure: RequestLimitException) {
+                        if (failure.reason == "COOLDOWN") {
+                            if (!resting.getAndSet(true)) {
+                                ExecutorState.log("任务 #$taskId 请求冷却，休息后继续；休息计入任务超时")
+                                ExecutorState.update { it.copy(status = "请求冷却，休息后继续") }
+                            }
+                            val key = failure.notifyKey.ifBlank { "${failure.app}:COOLDOWN:${failure.retryAt}" }
+                            if (notificationKeys.add(key)) thread(name = "task-cooldown-notify", isDaemon = true) {
+                                notifyFailure(client, taskId, runCount, device, "cooldown", failure.app, failure.account)
+                            }
+                        } else limitFailure.set(failure)
+                        throw failure
+                    }
+                },
             )
             val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout)
             if (r.optBoolean("ok")) {
@@ -383,6 +451,18 @@ class TaskLoopService : Service() {
             message = (e.message ?: e.toString()).take(900)
         } finally {
             buffer.flush()
+        }
+        val limited = limitFailure.get()
+        if (limited != null) {
+            // A script may catch a bridge exception; that cannot turn a quota-stopped run into success.
+            status = "fail"
+            message = (limited.message ?: "任务受限：${limited.reason}").take(900)
+            val event = if (limited.reason == "DAILY_LIMIT") "quota" else "task_failure"
+            val key = limited.notifyKey.ifBlank { "${limited.app}:${limited.reason}:${limited.retryAt}" }
+            if (notificationKeys.add(key))
+                notifyFailure(client, taskId, runCount, device, event, limited.app, limited.account)
+        } else if (status == "fail") {
+            notifyFailure(client, taskId, runCount, device, "task_failure", targetApp, "")
         }
         val report = runCatching { client.report(taskId, status, message, device) }
         report.onFailure {
@@ -398,6 +478,16 @@ class TaskLoopService : Service() {
                 taskFail = it.taskFail + if (status != "success") 1 else 0,
             )
         }
+    }
+
+    /** Notification delivery failure never replaces the task result or prevents its terminal report. */
+    private fun notifyFailure(client: CloudClient, taskId: Long, runCount: Long, device: String,
+                              event: String, targetApp: String, account: String) {
+        if (runCount <= 0 || !loopFlag.get()) return
+        runCatching {
+            client.notifyTask(taskId, runCount, device, event, targetApp, account.ifBlank { RequestLimiter.accountFor(targetApp) },
+                TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 3_000_000_000L))
+        }.onFailure { ExecutorState.log("任务 #$taskId 的 $event 通知未送达") }
     }
 
     /** 确保脚本包为云端最新（热更新），meta 变更（能力声明等）无版本也刷新；返回本地 meta */

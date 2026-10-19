@@ -253,9 +253,69 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
             MetricCard("失败任务", state.taskFail.toString(), ConsoleColors.Error, IconKind.Alert, Modifier.weight(1f))
             MetricCard("镜像缓冲", buffered.toString(), ConsoleColors.Primary, IconKind.Layers, Modifier.weight(1f))
         }
+        TargetAccountCards(state.currentTask.isNotEmpty())
         CapabilityCard(state)
         Text("执行器保持后台运行时，将自动领取已关注的到期任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted, modifier = Modifier.padding(horizontal = 3.dp))
         Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun TargetAccountCards(taskRunning: Boolean) {
+    var entries by remember { mutableStateOf(emptyList<org.json.JSONObject>()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            entries = withContext(Dispatchers.IO) {
+                runCatching { RequestLimiter.snapshot().let { rows -> (0 until rows.length()).map(rows::getJSONObject) } }
+                    .getOrDefault(emptyList())
+            }
+            delay(1000)
+        }
+    }
+    SectionHeading("目标账号与请求额度", "本机持久保存")
+    if (entries.isEmpty()) {
+        ConsoleCard { Text("读取后台业务策略后显示目标 APP。额度默认关闭；不会自动切换目标账号。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted) }
+    }
+    for (entry in entries) {
+        val app = entry.optString("app")
+        val selected = entry.optString("account")
+        var account by remember(app, selected) { mutableStateOf(selected) }
+        var message by remember(app) { mutableStateOf("") }
+        var saving by remember(app) { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val reason = entry.optString("reason")
+        ConsoleCard {
+            Text(app, style = MaterialTheme.typography.titleSmall)
+            Text(when (reason) {
+                "ACCOUNT_REQUIRED" -> "待选择真实目标账号"
+                "DAILY_LIMIT" -> "今日额度已用完，请人工换号"
+                "COOLDOWN" -> "冷却中 · 剩余 ${((entry.optLong("cooldownUntil") - System.currentTimeMillis()) / 1000).coerceAtLeast(0)} 秒"
+                "COUNTER_NOT_READY" -> if (entry.optBoolean("uncertain")) "当日计量有丢失，请人工换号或等待次日" else "请手动打开目标 APP，等待 HOOK 计数同步"
+                else -> if (entry.optBoolean("enabled")) "可继续自动化" else "请求额度未启用"
+            }, color = if (reason.isEmpty()) ConsoleColors.Success else ConsoleColors.Warning,
+                style = MaterialTheme.typography.bodyMedium)
+            val maximum = entry.optLong("dailyLimit")
+            Text("${entry.optString("day")} · 今日 ${entry.optLong("used")} / ${if (maximum > 0) maximum.toString() else "不限"} · ${entry.optString("timezone")}",
+                style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            Text("每 ${entry.optLong("requestLimit")} 次 / 休息 ${entry.optLong("restSeconds")} 秒 · 待同步 ${entry.optLong("pending")} 条",
+                style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            OutlinedTextField(account, { account = it }, label = { Text("目标 APP 账号 ID") },
+                placeholder = { Text("填写当前已手动登录的目标账号标识") }, singleLine = true,
+                enabled = !taskRunning && !saving, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            OutlinedButton(enabled = !taskRunning && !saving && account.isNotBlank(), onClick = {
+                saving = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { runCatching { RequestLimiter.selectAccount(app, account) } }
+                    message = result.fold({ "已记录账号，等待计数通道同步；不会替你登录或切号。" }, { it.message.orEmpty() })
+                    saving = false
+                }
+            }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Text(if (taskRunning) "请先停止当前任务再确认账号" else "确认当前手动登录的账号")
+            }
+            if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            Text("仅统计已接入的 OkHttp 网络请求，独立于正文 URL 筛选。换业务、重启或切回旧账号不会清零；不拦截用户手动流量。",
+                style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+        }
     }
 }
 
