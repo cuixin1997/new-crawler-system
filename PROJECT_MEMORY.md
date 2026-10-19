@@ -171,3 +171,11 @@ python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
 2026-10-19 10:46（北京时间），用户要求启动后端。重新 UTF-8 编译通过后，以隐藏后台 Java 进程启动默认 HTTP 8080 / WS 8081，两个端口均监听，`/docs` 与 `/ui/` 返回 HTTP 200。默认接口在当前权限配置下未登录返回 `ret=401`，不将此记作服务故障。启动日志保存在已忽略的 `backend/out/service-20261019-104612.*.log`，后续仍须核对进程与端口，不把记录当常驻保证。
 
 手机当前日志确认重新登录，并下载、初始化云端现有 `xhs_sofa v8`（9 个文件），证明手机到本机后端及脚本预加载链路当次已连通。未改写云端发布版本，未验证含新 `init.py` 的 URL 规则或真实采集；日志里出现的会话失效后已重新登录，不据此承诺长期在线。真机截图仅存本地 `backend/out/backend-start-20261019-phone.png`。
+
+### 用户授权后的 xhs_sofa v9 发布
+
+2026-10-19，用户要求更新 `xhs_sofa`。通过平台 API 核对包 id=12、当前 v8、已启用、入口 app.py、能力 accessibility/hook，且没有未发布草稿；原 9 个文件与本地一致。使用 DraftSave/DraftPublish 发布 v9，仅新增 `init.py`，保留原业务文件、元信息和 v8 回滚版本；新包共 10 个 Python 文件，SHA256 为 `d06cb66be6bbdf021cf93e985fc01104d88f61645cac5905d322b7f0cb1fcae1`。
+
+手机自动热更新到 v9，私有 meta 中的包指纹与云端一致，初始化日志显示 URL 规则已恢复，执行器规则缓存包含 com.xingin.xhs 的六条路径。确认当时没有运行中的该业务任务后冷启动小红书，目标进程日志确认模块加载与 OkHttp3 镜像挂载；目标 APP 私有模块缓存中的六条路径、2 MiB 正文上限与脚本一致，规则版本为 `2030b6af816e6359446fc8bd53a7f54d4cdc8b500408693f8c7171b8dbca8631`。
+
+本次未主动创建或运行新采集任务，不把手机上先前 v8 的任务成功记录当作 v9 真实采集验证。发布、手机指纹、模块规则与真机日志截图证据仅留在已忽略的 `backend/out/xhs-sofa-publication-20261019/`，不保存登录令牌或口令。
