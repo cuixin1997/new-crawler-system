@@ -308,3 +308,11 @@ Python门面40项、真实回环HTTP与RunContext38项、限流持久存储seam�
 验证：后端合成113项、真实MySQL随机前缀独立表＋6个受控AMQP确认30项、Bootstrap27项、协议/命名/配置22例均通过，临时表已清理。覆盖两个APP交换机绑定同接口队列、交换机/绑定拒绝时不发布、原默认路线不迁移和实际回执。前端production build及diff检查通过，独立只读复核未发现阻断。
 
 确认没有运行任务后重启后端，最终PID35320监听8080/8081，/docs、/ui/ HTTP200，未登录PreviewQueue返回401；运行任务和测试残留表均0。这些仅为本次核验快照。没有真实RabbitMQ地址/凭据，未声明真实交换机/队列、发送业务采集或钉钉；受控协议和真实MySQL验证不替代真实RabbitMQ联调。手机恢复证据仅留backend/out/app-exchange-20261019/。用户既有wrapper修改和PNG继续保留，不提交。
+
+## 17. 2026-10-19 采集调度表单排版修复
+
+用户截图反馈标题说明和表单浮动标签重叠。真实浏览器确认本地MUI 9的Stack不再将mb/mt/alignItems/justifyContent/flexWrap等system props转换为样式，旧写法成为DOM属性，标题行实际margin-bottom为0。Collector页面相关布局全部迁入sx；保留Stack自身direction/spacing接口，不修改全局主题或其它页面。
+
+卡片标题/开关及按钮说明支持折行，标题下方保留24px间距；表单采用按实际容器宽度自动增减列数的grid，设置最小列宽、提示文字行高及长词换行。APP额度策略改为独立标题/删除按钮，钉钉字段采用flex gap避免标签margin覆盖spacing。配置保存、测试、开关和凭据行为未变。
+
+验证：production build及diff检查通过；真实浏览器720/876/1440px宽度下均无页面横向溢出，876px标题行至首个浮动标签实际间隔15px，旧布局DOM属性为0；最终钉钉字段gap=24px，控制台无error。测试额度策略仅在临时标签页添加并随关闭丢弃，未保存配置或发起队列/通知测试。布局截图仅留忽略目录backend/out/collector-css-20261019/。未改Android或重启后端；既有wrapper修改和用户PNG继续保留、不提交。
