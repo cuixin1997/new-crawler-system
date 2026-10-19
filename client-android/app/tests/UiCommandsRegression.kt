@@ -21,6 +21,50 @@ fun main(args: Array<String>) {
     service.directory = File(args[0]).apply { mkdirs() }
     service.onServiceConnected()
     val ui = UiBridge(service)
+    val launchActive = AtomicBoolean(true)
+    val launcher = UiBridge(service, "com.xingin.xhs") { launchActive.get() }
+    val activitiesBefore = service.starts
+    check(launcher.launch_app("com.example.target"))
+    val appCall = AppCommands.calls.last()
+    check(appCall.method == "openApp" && appCall.pkg == "com.example.target" && appCall.url == null)
+    check(appCall.context === service && appCall.hookTarget == "com.xingin.xhs" && appCall.active())
+    val link = "xhsdiscover://user/abc_123-ef"
+    check(launcher.open_xhs_deeplink(link))
+    val urlCall = AppCommands.calls.last()
+    check(urlCall.method == "openUrl" && urlCall.pkg == "com.xingin.xhs" && urlCall.url == link)
+    check(urlCall.context === service && urlCall.hookTarget == "com.xingin.xhs")
+    check(service.starts == activitiesBefore) // Both legacy entries must use the shared launch policy.
+    AppCommands.result = "{\"ok\":false,\"code\":\"LAUNCH_FAILED\"}"
+    check(!launcher.launch_app("com.example.target") && !launcher.open_xhs_deeplink(link))
+    AppCommands.result = "{\"ok\":true}"
+    AppCommands.failure = CancellationException("cancel from command")
+    rejected<CancellationException> { launcher.launch_app("com.example.target") }
+    rejected<CancellationException> { launcher.open_xhs_deeplink(link) }
+    AppCommands.failure = null
+    val callsBeforeExpired = AppCommands.calls.size
+    launchActive.set(false)
+    check(!appCall.active() && !urlCall.active()) // Forward a live supplier, never a captured Boolean.
+    rejected<CancellationException> { launcher.launch_app("com.example.target") }
+    rejected<CancellationException> { launcher.open_xhs_deeplink(link) }
+    check(AppCommands.calls.size == callsBeforeExpired)
+    launchActive.set(true)
+    AppCommands.beforeResult = { launchActive.set(false) }
+    rejected<CancellationException> { launcher.launch_app("com.example.target") }
+    launchActive.set(true)
+    rejected<CancellationException> { launcher.open_xhs_deeplink(link) }
+    AppCommands.beforeResult = null
+    launchActive.set(true)
+    val callsBeforeInvalid = AppCommands.calls.size
+    rejected<IllegalArgumentException> { launcher.launch_app("com.example;id") }
+    rejected<IllegalArgumentException> { launcher.open_xhs_deeplink("xhsdiscover://item/demo?extra=1") }
+    rejected<IllegalArgumentException> { launcher.open_xhs_deeplink("https://example.com/item/demo") }
+    check(AppCommands.calls.size == callsBeforeInvalid)
+    Looper.main = true
+    try {
+        rejected<IllegalStateException> { launcher.launch_app("com.example.target") }
+        rejected<IllegalStateException> { launcher.open_xhs_deeplink(link) }
+    } finally { Looper.main = false }
+    check(AppCommands.calls.size == callsBeforeInvalid)
     val label = NodeData(text="Name", id="fixture:id/label", bounds=Rect(10,10,100,40))
     val input = NodeData(text="Name", id="fixture:id/input", editable=true, className="android.widget.EditText", bounds=Rect(200,100,500,180))
     val clipped = NodeData(id="fixture:id/clipped", desc="clipped", bounds=Rect(-20,2195,60,2300))
@@ -124,5 +168,9 @@ fun main(args: Array<String>) {
     check(service.screenshotCalls == callsBeforeFailure + 1)
     noHandles()
     service.onDestroy()
+    val callsBeforeDisconnected = AppCommands.calls.size
+    rejected<IllegalStateException> { launcher.launch_app("com.example.target") }
+    rejected<IllegalStateException> { launcher.open_xhs_deeplink(link) }
+    check(AppCommands.calls.size == callsBeforeDisconnected)
     println("PASS: production UiBridge selectors, editable targeting, gesture dispatch, clipping, cancellation, node recycling and screenshot retry")
 }

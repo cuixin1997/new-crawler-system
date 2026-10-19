@@ -158,22 +158,48 @@ public final class AppCommands {
         checkActive();
         if (System.nanoTime() >= deadline) return openResult(false, "COMMAND_TIMEOUT", "启动应用等待时间已用尽", pkg, false, false, null);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-        AccessibilityBridge service = AccessibilityBridge.Companion.instance();
+        // Keep enough of the shared budget for an ordinary launch when ROOT is absent.
+        long now = System.nanoTime();
+        long rootDeadline = now + Math.min(1_500_000_000L, Math.max(0L, (deadline - now) / 4L));
+        NativeCommandRunner.Result root = runner.probeRoot(rootDeadline);
         checkActive();
-        try {
-            if (service != null) service.startActivity(intent);
-            else context.startActivity(intent);
-        } catch (RuntimeException denied) {
-            return openResult(false, "LAUNCH_REJECTED", "系统拒绝启动应用，请检查启动入口或后台启动限制", pkg, false, false, null);
+        String method = root.success ? "ROOT" : "INTENT";
+        AccessibilityBridge service = AccessibilityBridge.Companion.instance();
+        JSONObject out = null;
+        if (System.nanoTime() >= deadline) {
+            out = openResult(false, "COMMAND_TIMEOUT", "启动应用等待时间已用尽", pkg, false, false, null);
+        } else if (root.success) {
+            int user = android.os.Process.myUid() / 100000;
+            NativeCommandRunner.Result command = runner.startActivity(intent, user, deadline);
+            checkActive();
+            // Once a ROOT launch may have been dispatched, never send a second Intent.
+            if (!command.success) out = openResult(false, command.code, command.message, pkg, false, false, null);
+        } else {
+            checkActive();
+            try {
+                if (service != null) service.startActivity(intent);
+                else context.startActivity(intent);
+            } catch (CancellationException cancelled) {
+                throw cancelled;
+            } catch (RuntimeException denied) {
+                out = openResult(false, "LAUNCH_REJECTED", "系统拒绝启动应用，请检查启动入口或后台启动限制", pkg, false, false, null);
+            }
         }
-        boolean confirmed = service != null && awaitForeground(pkg, deadline);
+        if (out == null) out = confirmLaunch(pkg, service != null, deadline);
+        put(out, "launchMethod", method);
+        if (!root.success) put(out, "rootFallbackReason", root.code);
+        return out;
+    }
+
+    private JSONObject confirmLaunch(String pkg, boolean accessibilityConnected, long deadline) {
+        boolean confirmed = accessibilityConnected && awaitForeground(pkg, deadline);
         checkActive();
         Boolean hookReady = null;
         if (pkg.equals(hookTarget)) {
             hookReady = awaitHook(pkg, deadline);
             if (!hookReady) return openResult(false, "HOOK_NOT_READY", "启动请求已发出，目标应用尚未确认 HOOK 注入或初始化规则", pkg, true, confirmed, false);
         }
-        if (service != null && !confirmed) return openResult(false, "FOREGROUND_TIMEOUT", "启动请求已发出，但未在等待时间内确认目标应用进入前台", pkg, true, false, hookReady);
+        if (accessibilityConnected && !confirmed) return openResult(false, "FOREGROUND_TIMEOUT", "启动请求已发出，但未在等待时间内确认目标应用进入前台", pkg, true, false, hookReady);
         return openResult(true, confirmed ? "OPENED" : "REQUESTED", confirmed ? "已确认应用进入前台" : "启动请求已发出；无障碍未连接，尚未确认前台状态", pkg, true, confirmed, hookReady);
     }
 

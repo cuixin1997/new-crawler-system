@@ -15,12 +15,26 @@ public abstract class Context {
  public abstract void startActivity(Intent intent);
 }""",
     "android/content/Intent.java": """package android.content;
-public class Intent {public static final int FLAG_ACTIVITY_NEW_TASK=1,FLAG_ACTIVITY_RESET_TASK_IF_NEEDED=2;
- public static final String ACTION_VIEW="android.intent.action.VIEW";
- public String action,packageName;public android.net.Uri data;
- public Intent(){}public Intent(String action,android.net.Uri data){this.action=action;this.data=data;}
+public class Intent {
+ public static final int FLAG_ACTIVITY_NEW_TASK=0x10000000,FLAG_ACTIVITY_RESET_TASK_IF_NEEDED=0x00200000,URI_INTENT_SCHEME=1;
+ public static final String ACTION_VIEW="android.intent.action.VIEW",ACTION_MAIN="android.intent.action.MAIN",CATEGORY_LAUNCHER="android.intent.category.LAUNCHER";
+ public String action,packageName;public android.net.Uri data;public ComponentName component;public int flags,serializationFlag;
+ public final java.util.List<String> categories=new java.util.ArrayList<>();
+ public Intent(){}public Intent(String action){this.action=action;}public Intent(String action,android.net.Uri data){this.action=action;this.data=data;}
  public Intent setPackage(String pkg){packageName=pkg;return this;}
- public Intent addFlags(int flags){return this;}}""",
+ public Intent setComponent(ComponentName value){component=value;return this;}
+ public Intent addCategory(String value){categories.add(value);return this;}
+ public Intent addFlags(int value){flags|=value;return this;}
+ public String toUri(int value){serializationFlag=value;StringBuilder out=new StringBuilder("intent:");
+  if(data!=null)out.append(data.toString());out.append("#Intent;");if(action!=null)out.append("action=").append(action).append(';');
+  for(String category:categories)out.append("category=").append(category).append(';');
+  out.append("launchFlags=0x").append(Integer.toHexString(flags)).append(';');
+  if(component!=null)out.append("component=").append(component.flattenToString()).append(';');
+  if(packageName!=null)out.append("package=").append(packageName).append(';');return out.append("end").toString();}
+}""",
+    "android/content/ComponentName.java": """package android.content;
+public class ComponentName {public final String pkg,cls;public ComponentName(String pkg,String cls){this.pkg=pkg;this.cls=cls;}
+ public String flattenToString(){return pkg+"/"+cls;}}""",
     "android/net/Uri.java": """package android.net;
 public class Uri {final String value;private Uri(String value){this.value=value;}
  public static Uri parse(String value){return new Uri(value);}public String toString(){return value;}}""",
@@ -87,7 +101,7 @@ def main():
                         *map(str, sources)], check=True, timeout=60)
         subprocess.run(["java", "-cp", os.pathsep.join([str(classes), json_jar]),
                         "com.crawler.executor.AppCommandsRegression", str(root / "files")],
-                       check=True, timeout=30)
+                       check=True, timeout=45)
 
 
 if __name__ == "__main__":

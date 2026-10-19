@@ -223,6 +223,10 @@ class NativeCommandSmokeRunner : Instrumentation() {
             (!result.optBoolean("foregroundConfirmed") || result.optBoolean("requestAccepted"))
                 && (code != "REQUESTED" || !result.optBoolean("foregroundConfirmed"))
                 && (code != "OPENED" || result.optBoolean("foregroundConfirmed")))
+        if (options.getString("requireRootLaunch").equals("true", ignoreCase = true)) {
+            checkResult("$name.rootLaunch", result.optString("launchMethod") == "ROOT"
+                && !result.has("rootFallbackReason"))
+        }
     }
 
     private fun checkResult(name: String, passed: Boolean, details: JSONObject? = null) {

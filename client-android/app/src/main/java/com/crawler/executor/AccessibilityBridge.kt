@@ -1,12 +1,10 @@
 package com.crawler.executor
 
 import android.accessibilityservice.AccessibilityService
-import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
@@ -61,25 +59,10 @@ class UiBridge @JvmOverloads constructor(
     fun launch_app(package_name: String): Boolean {
         requireWorker()
         require(PACKAGE_NAME.matches(package_name)) { "无效的应用包名" }
-        val intent = context.packageManager.getLaunchIntentForPackage(package_name) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        return try {
-            svc.startActivity(intent)
-            if (hookTarget == package_name) {
-                val deadline = SystemClock.elapsedRealtime() + 15_000L
-                while (!HookReceiver.started || !HookRegistry.ready(package_name)) {
-                    checkActive()
-                    if (SystemClock.elapsedRealtime() >= deadline) return false
-                    pause(deadline)
-                }
-            }
-            checkActive()
-            true
-        } catch (_: ActivityNotFoundException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        }
+        svc // Preserve the legacy UI capability's connected-accessibility requirement.
+        val result = AppCommands(context, { active() }, {}, hookTarget).openApp(package_name)
+        checkActive()
+        return JSONObject(result).optBoolean("ok")
     }
 
     /** 只允许小红书笔记/用户页的标准链接，并强制交给小红书处理。 */
@@ -88,18 +71,10 @@ class UiBridge @JvmOverloads constructor(
         require(XHS_DEEP_LINK.matches(url)) {
             "仅支持 xhsdiscover://item/<id> 或 xhsdiscover://user/<id>"
         }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            .setPackage(XHS_PACKAGE)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return try {
-            svc.startActivity(intent)
-            checkActive()
-            true
-        } catch (_: ActivityNotFoundException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        }
+        svc
+        val result = AppCommands(context, { active() }, {}, hookTarget).openUrl(XHS_PACKAGE, url)
+        checkActive()
+        return JSONObject(result).optBoolean("ok")
     }
 
     /** 当前无障碍活动窗口的包名；窗口切换期间可能为空。 */

@@ -212,3 +212,19 @@ python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
 测试过程的限制已处理：首版独立测试页被 HyperOS 跨应用弹窗阻拦，独立 test APK 也没有 Kotlin 运行类，随后改为纯 Java。独立 test UID 在前台时，厂商 Greeze 曾冻结后台 instrumentation 宿主；日志明确记录发诊断信号后 THAW，解冻后 OCR 各次约120ms且整轮成功，不能误判为 OCR 死锁。最终 fixture 移到主 APP 的 debug 源集，保持同 UID 可见，Activity 不导出、release 不包含；最终整轮未发解冻信号。长按检查还修正为等待新的事件计数，避免读到上一次点击的旧节点快照。
 
 Instrumentation 结束后测试包已卸载，临时脚本、截图、模板与版本内模板缓存按已知文件清理。恢复原无障碍绑定并从正常启动入口重试，最终核对前台服务、无障碍已连接，后端 HTTP8080/WS8081 在线、`/docs` `/ui/` HTTP200。云端 xhs_sofa v9 未改动、未创建采集任务。报告与截图仅留在已忽略的 `backend/out/native-controls-20261019/`；既有 wrapper 修改和根目录用户 PNG 保留，不混入提交。
+
+## 12. 2026-10-19 启动应用自动选择 ROOT 或 Intent
+
+- 用户明确要求 APP 自行判断执行器是否获得 ROOT：可用时用命令，无 ROOT 时用原始方式。`AppCommands.openApp/openUrl` 及 `restart` 的打开阶段每次先执行无副作用的 ROOT 身份检查，最多 1.5 秒且不超过剩余总预算四分之一；未安装 `su`、拒绝授权或检查超时，使用原来的无障碍服务/Context Intent。
+- ROOT 可用时使用固定 `am start --user 当前用户 -W`，Intent 经 Android `toUri` 保留组件、包、分类、flags 与链接，作为单个 POSIX 引用参数传入。复用私有令牌/到期守卫与取消检查，不提供任意 shell；输出最多32KiB，不把命令、链接、原始输出写入日志。只有退出码0、完整行 `Status: ok` 且没有错误或输出截断才表示请求被接受。
+- ROOT 身份探测与启动分开，迟到的探测授权没有启动副作用。ROOT 启动命令一旦进入执行阶段，任何失败/超时均直接报告，不再补发 Intent，避免可能重复启动；取消也不会回退。所有阶段继续共用原方法的总预算。已进入系统的瞬时启动无法原子撤回。
+- 结果增加 `launchMethod=ROOT/INTENT`；回退附 `rootFallbackReason`。仍独立确认 `foregroundConfirmed` 与 `hookReady`，ROOT 命令成功不等于前台或业务页成功。首次 ROOT 授权、无障碍与厂商限制没有被自动取消。
+- `xhs_sofa` 实际使用的旧入口 `ui.launch_app/open_xhs_deeplink` 同样委托该策略，保留布尔值、有效任务/后台线程/无障碍连接约束和小红书深链严格格式；无需更新已发布的 xhs_sofa v9。
+
+本地验证：原生命令 JVM 回归覆盖 ROOT/Intent 选择、探测拒绝/不可用/超时、启动后失败不重复、取消、统一预算、ROOT 输出解析、前台/HOOK 证据与迟到授权守卫；本机 POSIX shell 实测 URI 单参数引用不展开 `$()`、反引号、单引号或 `&`。生产 UiBridge JVM 回归及20000次随机几何验证通过，兼容入口委托参数/失败/取消/能力约束均覆盖；Python 应用门面10例、小红书合成业务19例通过。
+
+安卓主 APK 和 Instrumentation APK 最终离线构建通过。重新确认实体小米13/Android16处于等待任务后，以 `adb install -r` 覆盖安装执行器，保留配置与采集数据；新版 APK SHA256 为 `dcc6d24d9669c494911466abddfe29cd094ab1e6d55afc9286805d8b309526a1`。正常启动后已恢复等待任务、无障碍连接。
+
+本轮 ROOT 启动专项真机验证未完成：系统拒绝安装临时 `com.crawler.executor.test`，普通 `-r` 及一次明确 `-r -t` 均返回 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`，没有可确认的安装页面。未改系统安装策略、撤销 ROOT 或继续循环尝试；未安装测试包、未运行本轮 Instrumentation，不能沿用第10/11节的旧成功报告。无 ROOT 回退与 ROOT 启动逻辑本轮证据为 JVM 回归，已装机不等于手机上新启动路径已实测。
+
+安装收尾已核对手机 base.apk 与最终构建 SHA256 完全一致，执行器前台服务、无障碍绑定和“已连接，等待任务”均正常；原无障碍列表/总开关保持一致，临时测试包不存在。后端8080/8081继续监听、`/ui/` HTTP200。未发布或运行新云端任务/脚本；最小设备报告和恢复截图只留在已忽略的 `backend/out/root-launch-20261019/`。

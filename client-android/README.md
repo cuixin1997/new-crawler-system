@@ -153,7 +153,7 @@ TaskClass = AppTask
 
 | Python 方法 | 默认超时 | 返回值与行为 |
 |---|---|---|
-| `open(package_name, timeout=15)` | 15 秒 | 打开桌面入口；返回状态字典，包括 `requestAccepted`、`foregroundConfirmed`、`hookReady` |
+| `open(package_name, timeout=15)` | 15 秒 | 自动选择 ROOT 命令或普通 Intent 打开桌面入口；返回状态字典，包括 `launchMethod`、`requestAccepted`、`foregroundConfirmed`、`hookReady` |
 | `stop(package_name, timeout=10)` | 10 秒 | ROOT 强停指定应用；成功返回 `stoppedConfirmed` 和 `evidence="packageStoppedFlag"`；保留应用数据 |
 | `restart(package_name, timeout=20)` | 20 秒 | 在同一个总超时内先强停，再打开；返回前台和 HOOK 确认状态 |
 | `is_installed(package_name)` | — | 返回当前 Android 用户下是否已安装的布尔值 |
@@ -165,6 +165,15 @@ TaskClass = AppTask
 有超时参数的方法接受 1~120 秒；重启的停止和打开共用同一个总预算。
 原生返回 `ok=False` 时 Python 会抛出包含错误码与原因的 `RuntimeError`，不可把它当作成功字典继续执行。
 原生异常与任务取消同样会向脚本传播。
+
+`open/open_url`（含 `restart` 的打开阶段）每次先用无副作用的 `su` 身份检查判断执行器是否实际获得 ROOT，
+检查最多 1.5 秒且不超过剩余总预算的四分之一。ROOT 可用时运行固定的 `am start -W`；
+没有 `su`、授权被拒绝或检查超时，则自动沿用原来的无障碍服务/Context Intent 启动，无需修改 Python 脚本。
+兼容入口 `self.ui.launch_app` 和 `self.ui.open_xhs_deeplink` 也使用相同策略并继续返回布尔值。
+结果新增 `launchMethod="ROOT"/"INTENT"`；普通启动附 `rootFallbackReason` 原因码，不记录链接或命令原始输出。
+ROOT 启动须返回明确接受状态，之后仍独立确认前台和 HOOK；命令发出后若失败或超时，不再补发 Intent，避免重复启动。
+检查和命令均服从任务取消及同一个总超时，迟到的身份检查没有启动副作用，启动授权过期后守卫拒绝新命令。
+ROOT 管理器首次授权仍需用户允许；普通启动仍可能受厂商后台拉起限制，ROOT 也不自动授予无障碍、截图或目标应用权限。
 
 `requestAccepted=True` 表示 Android 已接受启动请求；只有 `foregroundConfirmed=True` 才说明无障碍活动窗口确认了目标包名，
 这仍不能代替页面节点检查。前台确认需要无障碍已连接；厂商后台打开界面限制仍会影响实际结果。
@@ -190,6 +199,10 @@ Python 脚本入口仍是 `TaskClass`；上述 Java 示例供 APP 源码调用�
 `self.app.open_url(package_name, url, timeout=15)` 对应 Java `openUrl`，用指定包处理 HTTP(S) 或自定义深链；
 不支持 file/content/intent/javascript 等入口，不接受 URL 凭据或控制字符。结果仍区分请求接受、前台与 HOOK 确认，
 `businessPageConfirmed=False`：进入前台不等于已经打开正确笔记/用户页，业务脚本须检查目标页面。
+
+ROOT/Intent 自动选择的本地回归：`python -X utf8 app/tests/run_app_commands.py`（在 client-android/ 执行）。
+已授权 ROOT 的真机可用 Instrumentation 参数 `-e requireRootLaunch true` 额外检查各次打开确实选择 ROOT；
+该测试会停止并重新打开指定目标，只在确认当前没有运行任务后使用。
 
 ### Python 与原生无障碍的分工
 
