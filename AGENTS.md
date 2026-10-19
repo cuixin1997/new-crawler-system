@@ -2,6 +2,12 @@
 
 仿 PhalApi（π框架）开发体验的**零依赖 Java 接口后端**：只用 JDK 自带 HttpServer，无 Maven/Gradle/第三方库——不要给项目引入构建工具或任何依赖。环境为 Windows + Temurin JDK 17。
 
+## 项目记忆
+
+- 接续本项目开发时先阅读根目录 [PROJECT_MEMORY.md](PROJECT_MEMORY.md)，其中记录已完成的决策、验证范围、当前限制与本地文件边界。
+- 记忆中的设备、服务和任务状态均带历史时间；开展相关工作前核对当前状态。用户的新指令和当前源码优先于旧记录。
+- 有需要长期保留的项目决策、已验证结果或限制变化时，更新项目记忆并随相关提交推送。只记录本项目内容，不写账号口令、密钥、会话令牌、原始抓包或其他项目的私人信息。
+
 ## 目录
 
 - `backend/api/` — 业务接口类（**写接口只改这里**；Site.java 示例、Demo.java 模板、Auth.java 登录、Admin.java 权限管理、Database.java 数据库管理、Task/Biz/Device.java 爬虫任务三模块、Script.java 脚本仓库）
@@ -44,7 +50,7 @@ java -Dfile.encoding=UTF-8 -cp out App [端口]                        :: 运行
 - 控制台中文乱码只是显示问题，接口返回永远是 UTF-8 JSON。
 - 端口 8080 被占：先 `stop.bat`，或换端口启动。
 - `out/`、`.mimosa/`、`.zcode/` 是本地/工具产物，已 gitignore，勿提交。
-- `backend/data/db.json`（数据库密码）与根目录 `zcode.json`（MCP 内含数据库密码）已 gitignore，勿提交；模板 `data/db.example.json` 入库。
+- `backend/data/db.json`（数据库密码）已 gitignore，勿提交；模板 `data/db.example.json` 入库。根目录 `zcode.json` 属于本机敏感 MCP 配置，按约定不应提交；2026-10-19 核查发现其实际已被 Git 跟踪且没有忽略规则，尚待单独处理，勿新增或扩散其内容。
 - MySQL 客户端（framework/MySql.java）只用预处理语句（COM_STMT）；SHA-1 仅为 mysql_native_password 与 WebSocket 握手协议要求（均带 mimosa-ignore 注释），勿另作他用。
 - Git Bash 里 curl 直接传中文会按 GBK 发出导致乱码/匹配失败（曾踩：业务名入库乱码）——命令行测试带中文参数时改用 `out/t.mjs`（node 读 UTF-8 参数文件）等方式。
 - 浏览器自动化实测本项目 /ui/ 时：locator 的 click 常超时（fill 正常），按钮改用 `playwright.evaluate` 里 `el.click()` 触发；路由是 HashRouter，直接 `location.hash = '#/...'` 跳转。

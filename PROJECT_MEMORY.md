@@ -1,0 +1,142 @@
+# 项目开发记忆
+
+整理日期：2026-10-19。实现基线：`fdb1393`。
+
+这份文件用于接续「新版爬虫系统」的开发，来源为本项目对话、相关历史记忆、源码、README 和 Git 记录。只保留项目决策与验证结论，不包含完整聊天、其他项目记忆、账号口令、密钥、会话或原始抓包。实时状态需要重新检查，历史结论不能替代当前设备实测。
+
+## 1. 用户目标与协作约定
+
+- 用户希望业务脚本按面向对象方式组织：`app.py` 入口、每个页面一个 Python 文件、公共能力放 `services/`。
+- 脚本编辑体验要求左侧文件树、右侧编辑器，输入时有联想；当前已实现 Monaco 编辑器与项目内模块、符号、执行器 API 等补全。补全基于本地规则与符号扫描，并非完整 Python 语言服务器。
+- 执行器能力重点是无障碍操作与目标 App 的 OkHttp HOOK；业务任务由当前平台管理，避免继续依赖旧框架的配置提供器和任务接口。
+- 当前调试方向是连接的实体手机。用户已经明确停用模拟器进行本轮业务联调；切换设备前先确认目标，不能自行另建模拟器替代。
+- 用户明确要求只分析、暂不修改或排除某模块时，遵守当次范围；已经授权实施的工作继续完成。保留与当前任务无关的本地修改。
+- 代码修改完成后必须提交并推送。构建成功、HOOK 接收端启动、收到任务都只是局部证据；报告实际验证范围，不能据此保证所有设备和业务都正常。
+
+## 2. 架构与关键约束
+
+完整规则见 [AGENTS.md](AGENTS.md)，后端协议见 [backend/README.md](backend/README.md)，安卓说明见 [client-android/README.md](client-android/README.md)。
+
+| 模块 | 约定及关键入口 |
+|---|---|
+| Java 后端 | JDK 17 自带 HttpServer，零第三方依赖；业务接口在 `backend/api/`，不能给后端引入 Maven/Gradle |
+| 网络入口 | HTTP 8080，WebSocket 8081；管理端 `/ui/`，在线接口文档 `/docs`，MCP `/mcp` |
+| 数据库 | `framework.Db` 门面，外部参数使用占位符；单连接收发保持同步，不能移除 `Db.run` 的同步保护 |
+| 权限 | 独立执行器账号；提交人、管理员及获授权账号可执行任务，上级任务授权继承给下级 |
+| 执行器 | 安卓 Kotlin/Compose + Chaquopy Python；拉取任务、脚本热更新、状态和日志回报 |
+| HOOK 伴生模块 | `client-android/xposed/`，现代 libxposed/Vector 接口；不是旧 LSPosed 1.x 的通用兼容包 |
+| 前端 | React/Vite/MUI；构建输出由后端托管，页面使用 HashRouter |
+
+后端用户、权限、设备、业务、任务和已发布脚本等数据在 MySQL 内。Git 中的示例脚本文件不等于数据库里的所有已发布版本。数据库配置文件也不等于数据库备份。
+
+历史修复 `4bc63d8` 涉及执行器授权、WS hello 和消息归属校验、脚本发布事务同步、历史版本保留数、`/ui` 跳转。该次只做了编译与前端构建，未完成真实数据库/WS 权限拒绝场景的系统回归；后续普通真机业务成功也不能替代这些负面权限用例。
+
+## 3. 脚本包当前契约
+
+- 可配置入口 `app.py`，入口必须导出 `TaskClass`；任务类继承执行器内置的 `base_task.BaseTask`，业务包不应重复打入 `base_task.py`。
+- `pages/` 放各页面处理，`services/` 放镜像筛选、解析、存储等共用逻辑。页面分层与后端任务级别是两个维度，用任务参数 `action` 选择业务流程。
+- 草稿保存不下发；发布完整版本后，执行器下次领任务时比对并热更新。
+- 声明 `accessibility`、`hook` 等 capabilities，脚本通过 `self.ui`、`self.hook` 使用桥接能力。
+- 当前已实现 `BaseTask.spawn_child(...)` → `RunContext.spawnChild(...)` → `Task.Spawn`。只创建相邻下级，任务级别最多到 2。早期记忆中的“安卓未暴露派生桥”已过时。
+- 新示例和实际业务包见 `backend/examples/scripts/demo_app/`、`backend/examples/scripts/xhs_sofa/`；根目录 `examples/scripts/` 仍有旧示例。不能沿用旧记忆说后端示例目录不存在。
+- 编辑器入口是 `frontend/src/pages/admin/ScriptWorkspace.jsx`，文件树和补全分别见 `ScriptFileTree.jsx`、`ScriptCodeEditor.jsx`。
+
+## 4. 安卓已实现能力与边界
+
+| 功能 | 实现与注意事项 |
+|---|---|
+| ROOT 恢复无障碍 | `RootAccessibility.kt`；首次需要 ROOT 管理器授权执行器使用 `su`，恢复时保留其他已启用服务，并检查实际绑定 |
+| 自动启动 | `BootReceiver.kt`、`ExecutorStartup.kt`；有有效配置后打开 APP 可启动；开机首次解锁后处理 `BOOT_COMPLETED`，需首次配置及厂商后台自启动许可；默认启用 ROOT 恢复时还需首次 ROOT 授权 |
+| 前台运行 | `TaskLoopService.kt`；Android 14+ 使用 specialUse 前台服务，不能把未解锁的启动阶段当成已开始执行任务 |
+| 全局悬浮窗 | `ExecutorOverlay.kt`；依赖系统“显示在其他应用上层”授权，可拖动、展开、打开 APP、停止执行器 |
+| 进程守护 | `RootWatchdog.kt`；独立 ROOT 守护约每 2 秒检查，检测 PID 变化、单实例启动、确认与失败退避；用户点击停止或关闭选项时撤销恢复意图 |
+| 刘海与系统栏 | `MainActivity.kt` 使用 safeDrawing；悬浮窗按 currentWindowMetrics 四边 Insets 限制位置，横竖屏均需关注 |
+| HOOK 身份 | 伴生模块固定首次目标应用包身份，避免加载系统共享包后把镜像来源改成共享包名 |
+
+守护恢复的是执行器进程与服务，不能保证进程死亡时正在运行的 Python 任务从原位置继续。厂商强停策略、ROOT 守护自身被杀等情况仍需按设备验证。
+
+2026-10-16 的历史联调目标为小米 13 / Android 16 / KernelSU / Vector 2.2。记录包括：执行器被强停后约 1.58 秒恢复前台服务；显式停止后不再拉起；刘海、系统栏与悬浮窗横竖屏检查通过。这些是该设备当次结果；API 24–29 等其他系统版本未做对应真机验证。
+
+相关提交：`0b27bde` ROOT 无障碍入口、`f28f762` HOOK 身份、`cab4d31` 开机启动、`8a61c1f` 悬浮窗与守护、`fdb1393` 刘海与系统栏。
+
+## 5. 小红书业务现状
+
+业务包为 [backend/examples/scripts/xhs_sofa](backend/examples/scripts/xhs_sofa/README.md)。已迁移关键词搜索、笔记详情、用户主页三类旧框架任务；参数使用 `action=search/note/user`，分别传 `keyword`、`note_id`、`user_id`，仍兼容旧 `platform_code`。
+
+目标接口：
+
+```text
+api/sns/v10/search/notes
+api/sns/v1/note/imagefeed
+api/sns/v1/note/detailfeed
+api/sns/v5/note/comment/list
+api/sns/v3/user/info
+api/sns/v4/note/user/posted
+```
+
+- 自动流程必须取得明确的结束提示或分页 `has_more=false` 才能报告到底；达到最大滚动次数、超时或界面暂时不变都不等于完成。
+- `guided` 和 `manual` 模式不承诺搜索到底。出现安全验证时停止，已解析数据保存，需由用户在设备上处理后再继续。
+- JSONL 保存到执行器私有目录 `files/scripts/xhs_sofa/captures/`。后端只存任务状态、日志和短结果摘要，尚无完整采集数据存储表或文件下载接口。
+- 普通响应镜像上限 64 KiB，六条目标 JSON 接口上限 2 MiB；检查 `body_omitted`、`seen`、`parsed`，不能只看 HOOK 通道“已就绪”。
+- HOOK 面向未混淆的 OkHttp3/4；Cronet、裸 socket、改名网络库没有通用覆盖。
+- 原框架的每日成功次数上限、限流冷却与连续限流停机规则尚未迁到调度层，重复业务启用前需要补齐。
+
+2026-10-16，脚本 v8 / 小红书 9.50.0 的历史记录：
+
+| 流程 | 当次结果 |
+|---|---|
+| 搜索“沙发”（guided） | 13 条笔记，未验证搜索到底 |
+| 笔记详情（auto） | 1 条笔记、6 条评论，确认评论末尾 |
+| 用户主页（auto） | 滚动 17 次，88 篇笔记、1 条资料，确认分页结束 |
+
+当次验证了 5 条目标接口；`detailfeed` 未触发，不能说六条接口已全部完成真实验证。详情以业务包 README 为准。
+
+## 6. 本机开发与构建
+
+- 后端：JDK 17；Java UTF-8 编译；`.bat` 必须使用 CRLF。修改 Java 后必须重启才生效。
+- 前端：PowerShell 遇到执行策略问题使用 `npm.cmd`。管理页面联调使用 HashRouter；历史 locator click 超时可用页面内 `el.click()`，仅在必要时采用该绕行。
+- 安卓：需要 SDK、JDK 17、CPython 3.12；`app/build.gradle.kts` 的 `buildPython` 当前是本机绝对路径，换环境需调整。PATH 中其他 Python 版本不能直接替代 Chaquopy 的 3.12 构建解释器。
+- `compileSdk/targetSdk=35`、`minSdk=24`，ABI 为 `arm64-v8a`、`x86_64`；支持编译不等于所有版本已实测。
+- wrapper 仓库版为 8.10.2，本机存在用户原有的 9.7.1 未提交修改。保留该修改，不随其他任务顺手提交或还原；克隆后的环境需独立验证。
+- 手机独立运行应配置手机可访问的服务地址，HTTP 8080；`adb reverse` 依赖 USB 和本次映射，不适合作为开机联网前提。地址和目标设备连接前重新确认，仓库不保存设备账号或令牌。
+
+常用命令（分别在指定目录执行）：
+
+```powershell
+# backend/：编译，不自动启动
+javac -encoding UTF-8 -d out App.java framework\*.java api\*.java
+# backend/：显式启动，运行状态要另查
+java -Dfile.encoding=UTF-8 -cp out App 8080 8081
+
+# frontend/
+npm.cmd run build
+
+# client-android/：依赖已缓存时可离线构建
+.\gradlew.bat :app:assembleDebug --offline --no-daemon
+# client-android/：全部模块 APK
+.\gradlew.bat assembleDebug
+
+# 仓库根：业务逻辑的本地合成样本测试，不代表真机验证
+python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
+```
+
+## 7. 2026-10-19 本地快照与待办
+
+- 用户取消换电脑与迁移打包，选择继续使用本机，只清理项目临时文件；未生成数据库转储或完整迁移包。
+- 旧截图、临时联调文件、过期安装包和构建中间文件共 3,143 个、约 558.63 MiB，被移到桌面的 `爬虫项目临时清理归档-20261019-093225`。采用可恢复移动，没有永久删除，也没有释放磁盘空间；清单与恢复说明位于归档内。
+- 源码、数据库配置、抓取结果、最新 APK、当前构建依赖已保留。安卓 `:app:assembleDebug --offline --no-daemon` 当日通过；验证新生成的中间文件也已移入该归档的独立子目录。
+- 截至整理时，8080/8081 未发现监听；本次整理记忆没有启动后端、修改手机或重新验证业务。下一次需要运行时重新检查。
+- 当前未提交的既有本地内容：wrapper 配置修改与根目录一张用户 PNG。不要混进文档或其他功能提交。
+- Git 不含 `backend/data/db.json`、抓取 JSONL、APK、前后端编译产物、`node_modules`、安卓本机 SDK 配置与缓存。需要恢复运行时，按需另备份本地配置、签名文件、数据库及采集结果。
+- **已知仓库例外**：根目录 `zcode.json` 实际被 Git 跟踪，且未命中忽略规则，与早期说明不符。该文件按项目约定属于本机敏感配置；本次只记录差异，未读取内容、未移除追踪或改写 Git 历史。后续需单独处理，不能把“应忽略”误记成“已忽略”。
+- 后续业务重点：补齐调度限流策略、按需要提供采集数据回收、验证 `detailfeed` 及真实权限拒绝场景。是否开展由用户当前任务决定。
+
+## 8. 后续会话接续
+
+先读本文件与相关 README，再执行 `git status` 检查当前改动。按当次目标检查后端监听、ADB 目标、手机配置和任务日志；不默认启动服务、不默认安装 APK、不自动恢复已停止任务。
+
+新会话可用提示：
+
+> 继续这个项目。先阅读 AGENTS.md 和 PROJECT_MEMORY.md，再核对当前 Git 与运行状态。保留既有本地修改，按我接下来的要求继续；不要把历史实测当成当前在线状态。
+
+这是一份可随仓库更新的项目记忆摘要，不是 Codex 全部个人记忆、原始会话数据库或自动同步备份。`AGENTS.md` 中加入了读取入口；关于项目说明的官方用法见 [OpenAI 文档](https://developers.openai.com/cookbook/examples/codex/iterating-development-workflows-with-codex)。
