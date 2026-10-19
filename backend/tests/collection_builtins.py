@@ -108,9 +108,22 @@ import framework.*;
 import java.util.*;
 final class CollectorDelivery {
     static int publishes, notices;
+    static int routes;
+    static String queueMode="fixed", queuePrefix="", fixedQueue="captured";
+    static boolean routeEnabled=true;
     static boolean fail;
     static Runnable duringPublish;
     static Map<String,Object> last;
+    static Map<String,Object> route(String url) {
+        routes++;
+        if(!routeEnabled)throw new ApiException("RabbitMQ未启用");
+        String endpoint=url==null||url.isEmpty()?"":QueueNames.endpoint(url);
+        if(queueMode.equals("url")&&endpoint.isEmpty())throw new ApiException("URL队列模式需要sourceUrl");
+        String queue=queueMode.equals("url")?QueueNames.name(url,queuePrefix):fixedQueue;
+        if(queue.isEmpty())throw new ApiException("固定队列未配置");
+        return Map.of("mode",queueMode,"queueName",queue,"exchange","","routingKey",queue,"endpoint",endpoint,
+                "password","synthetic-credential-must-not-be-persisted");
+    }
     static Map<String,Object> publish(Map<String,Object> envelope) {
         if(Thread.holdsLock(Db.class)||Thread.holdsLock(AuthManager.class)||Db.transaction)throw new AssertionError("Network under authorization/database lock");
         publishes++;last=Json.readMap(Json.write(envelope));
@@ -157,6 +170,8 @@ public final class CollectionTest {
     static void running(long id,int run){Db.execute("UPDATE crawler_task SET status='running',enabled=1,device_name='phone',run_count=?,last_run_at=? WHERE id=?",run,NOW,id);}
     static Map<String,Object> detail(long source,int run,String id,String biz,long parent,String word){return CollectionStore.createDetail("worker","worker-token","phone",source,run,id,biz,parent,word,"{\"action\":\"detail\"}","");}
     static Map<String,Object> upload(long id,int run,String resource,String key,String data,String word){return CollectionStore.upload("worker","worker-token","phone",id,run,resource,key,data,word);}
+    static Map<String,Object> uploadUrl(long id,int run,String resource,String key,String data,String word,String url){return CollectionStore.upload("worker","worker-token","phone",id,run,resource,key,data,word,url);}
+    static String digest(Object... values){try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Json.write(values).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
     @SuppressWarnings("unchecked") static List<Map<String,Object>> items(Map<String,Object> result){return (List<Map<String,Object>>)result.get("items");}
     @SuppressWarnings("unchecked") public static void main(String[] args)throws Exception{
         Field uf=AuthManager.class.getDeclaredField("users");uf.setAccessible(true);
@@ -320,6 +335,52 @@ public final class CollectionTest {
         AuthManager.Session workerSession=sessions.get("worker-token");CollectorDelivery.duringPublish=()->sessions.remove("worker-token");
         check(Boolean.TRUE.equals(upload(revoke,1,"REVOKE","one","{}","a").get("confirmed")),"Revocation discarded acknowledged MQ fact");
         denied(401,()->upload(revoke,1,"REVOKE","two","{}","a"));sessions.put("worker-token",workerSession);
+        // URL routes are server-derived and frozen; raw query/fragment/credentials never enter metadata.
+        CollectorDelivery.queueMode="url";CollectorDelivery.queuePrefix="prod";
+        String sourceUrl="https://Api.Example.COM:443/v1/detail?token=PRIVATE_QUERY#PRIVATE_FRAGMENT";
+        Map<String,Object> routed=uploadUrl(10,1,"","url-record","{\"ok\":true}","",sourceUrl);
+        String queue="prod_api_example_com_v1_detail";
+        check(queue.equals(routed.get("queueName")),"URL queue name not returned");
+        check("api.example.com/v1/detail".equals(CollectorDelivery.last.get("sourceEndpoint")),"Endpoint not canonical");
+        String routeMetadata=(String)Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE message_id=?",routed.get("messageId"));
+        check(!routeMetadata.contains("PRIVATE_")&&!routeMetadata.contains("password")&&!routeMetadata.contains("synthetic-credential"),"URL query/fragment or broker credential persisted");
+        int routedPublishes=CollectorDelivery.publishes, routeCalls=CollectorDelivery.routes;
+        CollectorDelivery.queuePrefix="changed";CollectorDelivery.queueMode="fixed";CollectorDelivery.fixedQueue="unrelated";
+        Map<String,Object> routedDuplicate=uploadUrl(10,1,"","url-record","{\"ok\":true}","","https://api.example.com/v1/detail?other=value");
+        check(queue.equals(routedDuplicate.get("queueName"))&&CollectorDelivery.routes==routeCalls&&CollectorDelivery.publishes==routedPublishes,"Confirmed retry changed its queue after mode/prefix change");
+        denied(409,()->uploadUrl(10,1,"","url-record","{\"ok\":true}","","https://api.example.com/v2/detail"));
+        // An unknown publish outcome retries the original frozen URL route, despite configuration edits.
+        CollectorDelivery.queueMode="url";CollectorDelivery.queuePrefix="first";CollectorDelivery.fail=true;
+        denied(503,()->uploadUrl(11,1,"","url-failure","{}","","https://api.example.com/v1/detail?secret=ONE"));
+        String routedUnknownId=(String)CollectorDelivery.last.get("messageId");int unknownRouteCalls=CollectorDelivery.routes;
+        CollectorDelivery.queueMode="fixed";CollectorDelivery.fixedQueue="new_fixed";CollectorDelivery.fail=false;
+        Map<String,Object> routedRetry=uploadUrl(11,1,"","url-failure","{}","","https://API.EXAMPLE.com/v1/detail?secret=TWO#new");
+        check("first_api_example_com_v1_detail".equals(routedRetry.get("queueName"))&&CollectorDelivery.routes==unknownRouteCalls,"Unconfirmed retry regenerated current route");
+        check(routedUnknownId.equals(routedRetry.get("messageId")),"URL retry changed message id");
+        // Missing URL is an error only for a new URL-mode publication, not an already-collected resource.
+        CollectorDelivery.queueMode="url";CollectorDelivery.queuePrefix="prod";
+        denied(400,()->upload(10,1,"","missing-url","{}",""));
+        CollectorDelivery.routeEnabled=false;denied(400,()->uploadUrl(10,1,"","disabled-route","{}","","https://api.example.com/x"));CollectorDelivery.routeEnabled=true;
+        Map<String,Object> knownWithoutUrl=upload(4,1,"P","no-route-needed","{}","known");
+        check(Boolean.TRUE.equals(knownWithoutUrl.get("skipped"))&&"captured".equals(knownWithoutUrl.get("queueName")),"Known resource skip required a new URL or reported a new queue");
+        for(String badUrl:List.of("file:///secret","https://user:pass@api.example.com/x","https://api.example.com/\n","\n","https://api.example.com/"+"a".repeat(4096))){
+            denied(400,()->uploadUrl(10,1,"","invalid-url","{}","",badUrl));
+        }
+        // The API never accepts a script-selected queue name as a routing instruction.
+        Map<String,Object> requested=(Map<String,Object>)new Request("worker","taskId",10L,"runCount",1,"device","phone","recordKey","queue-injection", "data","{}","sourceUrl","https://api.example.com/real","queueName","attacker_selected").uploadData();
+        check("prod_api_example_com_real".equals(requested.get("queueName")),"Caller overrode server queue routing");
+        // Upgrade compatibility: confirmed legacy records have no route to recover, and never republish.
+        String legacyId=digest("delivery",10,1,"legacy-confirmed");
+        String legacyHash=digest("{}","","","plain","","detail","none");
+        Db.execute("INSERT INTO crawler_collection_delivery(message_id,task_id,run_count,record_key,data_hash,resource_key,metadata,state,created_at) VALUES(?,?,?,?,?,?,?,'confirmed',?)",legacyId,10,1,"legacy-confirmed",legacyHash,"","{\"schemaVersion\":1}",NOW);
+        Map<String,Object> legacy=upload(10,1,"","legacy-confirmed","{}","");
+        check(Boolean.TRUE.equals(legacy.get("duplicate"))&&"".equals(legacy.get("queueName")),"Legacy confirmed retry hash or route compatibility lost");
+        denied(409,()->uploadUrl(10,1,"","legacy-confirmed","{}","","https://api.example.com/new"));
+        String legacyPendingId=digest("delivery",10,1,"legacy-pending");
+        Db.execute("INSERT INTO crawler_collection_delivery(message_id,task_id,run_count,record_key,data_hash,resource_key,metadata,state,created_at) VALUES(?,?,?,?,?,?,?,'pending',?)",legacyPendingId,10,1,"legacy-pending",legacyHash,"","{\"schemaVersion\":1}",NOW);
+        denied(409,()->upload(10,1,"","legacy-pending","{}",""));
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_collection_delivery WHERE record_key='missing-url'"))==0,"Missing URL left a reserved delivery");
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_collection_delivery WHERE record_key='disabled-route'"))==0,"Disabled route left a reserved delivery");
         // Task deletion leaves the permanent marker; rediscovery adds sources, without a replacement task.
         Db.execute("UPDATE crawler_task SET status='success' WHERE id=?",canonical);
         TaskManager.taskDelete(canonical,"alice",false);

@@ -124,7 +124,8 @@ public class Task extends Api {
                 new ApiParam("resourceId").max(256),
                 new ApiParam("recordKey").require(true).min(1).max(128),
                 new ApiParam("data").require(true).max(262144).desc("JSON 对象/数组，UTF-8最多256KiB"),
-                new ApiParam("sourceWord").max(256)
+                new ApiParam("sourceWord").max(256),
+                new ApiParam("sourceUrl").max(4096).desc("原拦截HTTP(S) URL；URL队列模式必填，只保留域名、端口和原始路径，不存query/fragment")
         ));
         rules.put("runtimeconfig", List.of(new ApiParam("taskId").type("int").require(true).min(1)));
         rules.put("sources", List.of(
@@ -268,10 +269,10 @@ public class Task extends Api {
 
     @Title("上传采集结果")
     @Desc("0/1/2级任务都可上传；去重按业务配置，MQ明确确认后才标记成功。不保存正文，失败需携原数据和recordKey重试；消费者按messageId幂等")
-    @ReturnNote("messageId/confirmed/published/duplicate/skipped/reason；skipped=已采资源仅补来源，未发送新消息")
+    @ReturnNote("messageId/confirmed/published/duplicate/skipped/reason/queueName；skipped=已采资源仅补来源，未发送新消息")
     public Object uploadData() {
         return CollectionStore.upload(getUsername(), getToken(), getString("device"), getLong("taskId"), getInt("runCount"),
-                getString("resourceId"), getString("recordKey"), getString("data"), getString("sourceWord"));
+                getString("resourceId"), getString("recordKey"), getString("data"), getString("sourceWord"), getString("sourceUrl"));
     }
 
     @Title("任务运行配置")

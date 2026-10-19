@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Divider, FormControlLabel, IconButton, Stack, Switch, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Divider, FormControlLabel, IconButton, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
 import SaveIcon from '@mui/icons-material/Save';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/Delete';
@@ -29,8 +29,11 @@ export default function Collector() {
   const test = (service, label) => run(service, async () => { await api(service, {}, { post: true }); toast(label); });
   if (!form) return <Stack spacing={2}><PageHeader title="采集调度" subtitle="队列投递 · 请求额度 · 运行通知" />{error && <Alert severity="error">{error}</Alert>}</Stack>;
   const { rabbit: r, ding: d } = form;
+  const urlQueues = (r.queueMode || 'fixed') === 'url';
+  const prefixInvalid = !/^[A-Za-z0-9_]{0,64}$/.test(r.queuePrefix || '');
+  const queueExample = `${r.queuePrefix || ''}_api.example.com/v1/detail`.replace(/[^A-Za-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
   return <Stack spacing={2.5}>
-    <PageHeader title="采集调度" subtitle="统一配置数据出口与目标 APP 的运行节奏" action={<Button startIcon={<SaveIcon />} variant="contained" onClick={save} disabled={!!busy || !dirty}>{busy === 'save' ? '保存中…' : '保存配置'}</Button>} />
+    <PageHeader title="采集调度" subtitle="统一配置数据出口与目标 APP 的运行节奏" action={<Button startIcon={<SaveIcon />} variant="contained" onClick={save} disabled={!!busy || !dirty || prefixInvalid}>{busy === 'save' ? '保存中…' : '保存配置'}</Button>} />
     {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
     {dirty && <Alert severity="info">有未保存的修改。连接测试使用已保存配置。</Alert>}
     <Card><CardContent>
@@ -38,6 +41,19 @@ export default function Collector() {
         <Stack direction="row" spacing={1.5} alignItems="center"><HubOutlinedIcon color="primary" /><Box><Typography variant="h6">RabbitMQ 数据出口</Typography><Typography variant="body2" color="text.secondary">持久消息，等待发布确认；无法路由或超时会返回失败。</Typography></Box></Stack>
         <FormControlLabel control={<Switch checked={r.enabled} onChange={(e) => update('rabbit', 'enabled', e.target.checked)} />} label={r.enabled ? '已启用' : '未启用'} />
       </Stack>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 1fr' }, gap: 2, mb: 2 }}>
+        <TextField select label="队列命名方式" value={r.queueMode || 'fixed'} onChange={(e) => update('rabbit', 'queueMode', e.target.value)}>
+          <MenuItem value="fixed">固定队列 / 路由</MenuItem>
+          <MenuItem value="url">按拦截 URL 生成队列名</MenuItem>
+        </TextField>
+        <TextField label="队列名前缀（可选）" value={r.queuePrefix || ''} disabled={!urlQueues} onChange={(e) => update('rabbit', 'queuePrefix', e.target.value)} error={prefixInvalid} slotProps={{ htmlInput: { maxLength: 64 } }} helperText="最多 64 位 ASCII 字母、数字或 _；留空即可" placeholder="例如 xhs_" />
+      </Box>
+      {urlQueues && <Box sx={{ p: 2, mb: 2, bgcolor: 'action.hover', borderRadius: 2 }}>
+        <Typography variant="body2">按上传记录的来源 URL 取域名和路径，将 .、/ 及其它特殊字符转为 _，连续 _ 合并并去掉首尾 _；协议、查询参数和 # 片段不参与命名。</Typography>
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>示例：https://api.example.com/v1/detail?id=123 →</Typography>
+        <Typography variant="body2" component="code" sx={{ display: 'block', overflowWrap: 'anywhere', mt: 0.5 }}>{queueExample}</Typography>
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>前缀与域名用 _ 分隔，prod 和 prod_ 同名。超过 255 字节的名称会截断并附加哈希。a-b 与 a/b 等来源可能归一成同名并共用队列，可用消息中的 sourceEndpoint 区分。</Typography>
+      </Box>}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 1fr 1fr' }, gap: 2 }}>
         <TextField label="RabbitMQ 主机" value={r.host} onChange={(e) => update('rabbit', 'host', e.target.value)} placeholder="rabbit.example.com" />
         <TextField label="AMQP 端口" type="number" value={r.port} onChange={(e) => update('rabbit', 'port', number(e.target.value))} />
@@ -45,11 +61,11 @@ export default function Collector() {
         <TextField label="用户名" autoComplete="off" value={r.username} onChange={(e) => update('rabbit', 'username', e.target.value)} />
         <Stack><TextField label="密码" type="password" autoComplete="new-password" value={r.password || ''} disabled={!!r.clearPassword} onChange={(e) => update('rabbit', 'password', e.target.value)} helperText={r.hasPassword ? '已设置，留空保留' : '尚未设置'} /><FormControlLabel label="清除已保存密码" control={<Checkbox size="small" checked={!!r.clearPassword} onChange={(e) => { update('rabbit', 'clearPassword', e.target.checked); update('rabbit', 'password', ''); }} />} /></Stack>
         <TextField label="虚拟主机" value={r.virtualHost} onChange={(e) => update('rabbit', 'virtualHost', e.target.value)} />
-        <TextField label="Exchange" value={r.exchange} onChange={(e) => update('rabbit', 'exchange', e.target.value)} helperText="留空使用默认交换机" />
-        <TextField label="Routing key" value={r.routingKey} onChange={(e) => update('rabbit', 'routingKey', e.target.value)} helperText="默认交换机时填写既有队列名" />
+        <TextField label="Exchange" value={r.exchange} disabled={urlQueues} onChange={(e) => update('rabbit', 'exchange', e.target.value)} helperText={urlQueues ? '自动模式固定使用默认交换机，忽略此已保存值' : '留空使用默认交换机'} />
+        <TextField label="Routing key" value={r.routingKey} disabled={urlQueues} onChange={(e) => update('rabbit', 'routingKey', e.target.value)} helperText={urlQueues ? '自动模式使用生成的队列名，忽略此已保存值' : '默认交换机时填写既有队列名'} />
         <TextField label="投递超时（秒）" type="number" value={r.timeoutSeconds} onChange={(e) => update('rabbit', 'timeoutSeconds', number(e.target.value))} />
       </Box>
-      <Stack direction="row" spacing={1} mt={2} alignItems="center"><Button variant="outlined" disabled={!!busy || dirty} onClick={() => test('Collector.TestRabbit', 'RabbitMQ 认证与确认通道正常；实际路由在上传时验证')}>测试连接</Button><Typography variant="caption" color="text.secondary">使用已有交换机和队列，不自动创建拓扑。</Typography></Stack>
+      <Stack direction="row" spacing={1} mt={2} alignItems="center"><Button variant="outlined" disabled={!!busy || dirty} onClick={() => test('Collector.TestRabbit', 'RabbitMQ 认证与确认通道正常；实际队列和路由在上传时验证')}>测试连接</Button><Typography variant="caption" color="text.secondary">{urlQueues ? '上传时声明持久、非独占、不自动删除的队列，再等待发布确认；连接测试不建队列。' : '使用已有交换机、队列与绑定，不自动创建拓扑。'}</Typography></Stack>
     </CardContent></Card>
     <Card><CardContent>
       <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}><Typography variant="h6">APP 请求额度</Typography><Button startIcon={<AddIcon />} onClick={() => { setForm({ ...form, limits: [...form.limits, { targetApp: '', requestLimit: 0, restSeconds: 0, dailyLimit: 0, timezone: 'Asia/Shanghai' }] }); setDirty(true); }}>添加 APP</Button></Stack>

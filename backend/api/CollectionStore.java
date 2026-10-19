@@ -254,9 +254,17 @@ final class CollectionStore {
 
     static Map<String, Object> upload(String username, String token, String device, long taskId, int runCount,
                                       String resourceId, String recordKey, String rawData, String sourceWord) {
+        return upload(username, token, device, taskId, runCount, resourceId, recordKey, rawData, sourceWord, "");
+    }
+
+    static Map<String, Object> upload(String username, String token, String device, long taskId, int runCount,
+                                      String resourceId, String recordKey, String rawData, String sourceWord, String sourceUrl) {
         String record = required(recordKey, 128, "recordKey");
         String resourceIdValue = optional(resourceId, 256, "resourceId");
         String word = optional(sourceWord, 256, "sourceWord");
+        String url = sourceUrl == null ? "" : sourceUrl;
+        if (url.length() > 4096 || url.chars().anyMatch(c -> c <= 32 || c == 127)) throw new ApiException("sourceUrl 长度或字符无效");
+        String endpoint = url.isEmpty() ? "" : QueueNames.endpoint(url);
         if (rawData == null || rawData.getBytes(StandardCharsets.UTF_8).length > MAX_DATA) throw new ApiException("data 必须为不超过256KiB的 JSON 对象或数组");
         Object data;
         try { data = Json.read(rawData); } catch (RuntimeException e) { throw new ApiException("data 不是合法 JSON"); }
@@ -267,7 +275,6 @@ final class CollectionStore {
             Map<String, Object> task = requireAssigned(username, device, taskId, runCount);
             String biz = text(task.get("biz_code")); requireBiz(biz);
             Map<String, Object> policy = policy(biz);
-            String dataHash = hash(canonical(data), resourceIdValue, word, biz, policy.get("targetApp"), policy.get("resourceType"), policy.get("dedupeMode"));
             boolean global = "resource".equals(policy.get("dedupeMode"));
             if (global && resourceIdValue.isEmpty()) throw new ApiException("此业务上传必须提供 resourceId");
             String key = global ? hash("resource", policy.get("targetApp"), policy.get("resourceType"), resourceIdValue) : "";
@@ -275,16 +282,28 @@ final class CollectionStore {
             if (global && text(policy.get("targetApp")).isEmpty()) throw new ApiException("业务缺少 targetApp 去重配置");
             List<Map<String, Object>> deliveries = Db.query("SELECT * FROM crawler_collection_delivery WHERE message_id = ? FOR UPDATE", messageId);
             Map<String, Object> old = deliveries.isEmpty() ? null : deliveries.get(0);
+            Map<String, Object> oldMetadata = old == null ? null : objectParams(text(old.get("metadata")));
+            boolean legacy = oldMetadata != null && !oldMetadata.containsKey("sourceEndpoint");
+            if (legacy && !endpoint.isEmpty()) throw new ApiException(409, "旧投递未记录来源接口，不能用同一recordKey迁移来源");
+            String dataHash = legacy
+                    ? hash(canonical(data), resourceIdValue, word, biz, policy.get("targetApp"), policy.get("resourceType"), policy.get("dedupeMode"))
+                    : hash(canonical(data), resourceIdValue, word, biz, policy.get("targetApp"), policy.get("resourceType"), policy.get("dedupeMode"), endpoint);
             if (old != null && (!dataHash.equals(text(old.get("data_hash"))) || !key.equals(text(old.get("resource_key"))))) {
-                throw new ApiException(409, "同一 recordKey 不能更换数据或资源标识");
+                throw new ApiException(409, "同一 recordKey 不能更换数据、资源标识或来源接口");
             }
             if (resource == null && global) { insertResource(key, text(policy.get("targetApp")), text(policy.get("resourceType")), resourceIdValue, taskId, false); resource = resource(key); }
             if (global) addSource(key, number(resource.get("task_id")), task, number(task.get("parent_id")), word);
-            if (old != null && "confirmed".equals(text(old.get("state")))) return uploadResult(messageId, true, true, false);
+            if (old != null && "confirmed".equals(text(old.get("state")))) return uploadResult(messageId, true, true, false, queueName(oldMetadata));
             boolean refresh = resource != null && number(resource.get("task_id")) == taskId
                     && number(Db.cell("SELECT next_run_count FROM crawler_collection_replay WHERE task_id = ?", taskId)) == runCount
                     && (number(resource.get("success_task_id")) != taskId || number(resource.get("success_run_count")) != runCount);
-            if (global && number(resource.get("collected")) == 1 && !refresh) return uploadResult(messageId, false, true, true);
+            if (global && number(resource.get("collected")) == 1 && !refresh) {
+                Object metadata = Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE id = ?", number(resource.get("last_delivery_id")));
+                return uploadResult(messageId, false, true, true, metadata == null ? "" : queueName(objectParams(text(metadata))));
+            }
+            if (old != null && !(oldMetadata.get("deliveryRoute") instanceof Map<?, ?>)) {
+                throw new ApiException(409, "旧未确认投递缺少路由快照，无法安全重试；请人工核对后重跑原任务");
+            }
             if (old != null && "publishing".equals(text(old.get("state"))) && number(old.get("lease_until")) > now()) {
                 throw new ApiException(409, "此记录正在发布，请使用原 recordKey 稍后重试");
             }
@@ -296,9 +315,10 @@ final class CollectionStore {
             Map<String, Object> envelope = old == null ? map("schemaVersion", 1, "messageId", messageId, "taskId", taskId, "runCount", runCount,
                     "level", number(task.get("level")), "bizCode", biz, "targetApp", policy.get("targetApp"),
                     "resourceType", policy.get("resourceType"), "resourceId", resourceIdValue, "recordKey", record,
-                    "device", deviceName(device, username), "createdAt", now(),
+                    "device", deviceName(device, username), "createdAt", now(), "sourceEndpoint", endpoint,
+                    "deliveryRoute", freezeRoute(CollectorDelivery.route(url)),
                     "sources", sourceSnapshot.subList(0, Math.min(sourceSnapshot.size(), 200)), "sourcesTruncated", sourceSnapshot.size() > 200)
-                    : objectParams(text(old.get("metadata")));
+                    : oldMetadata;
             long deliveryId;
             if (old == null) deliveryId = number(Db.execute("INSERT INTO crawler_collection_delivery (message_id,task_id,run_count,record_key,data_hash,"
                     + "resource_key,metadata,state,lease_token,lease_until,created_at) VALUES (?,?,?,?,?,?,?,'publishing',?,?,?)",
@@ -328,7 +348,8 @@ final class CollectionStore {
                     Db.txCommit();
                 } catch (RuntimeException | Error e) { try { Db.txRollback(); } catch (RuntimeException ignored) { } throw e; }
             } }
-            return uploadResult(messageId, true, false, false);
+            @SuppressWarnings("unchecked") Map<String, Object> deliveredEnvelope = (Map<String, Object>) reservation.get("envelope");
+            return uploadResult(messageId, true, false, false, queueName(deliveredEnvelope));
         } catch (RuntimeException failure) {
             synchronized (AuthManager.class) { synchronized (Db.class) {
                 try { Db.execute("UPDATE crawler_collection_delivery SET state='pending',lease_until=0 WHERE message_id=?"
@@ -536,9 +557,19 @@ final class CollectionStore {
                 "timeoutSeconds", number(row.get("timeout_seconds")), "intervalSeconds", number(row.get("interval_seconds")));
     }
 
-    private static Map<String, Object> uploadResult(String id, boolean confirmed, boolean duplicate, boolean skipped) {
+    private static Map<String, Object> freezeRoute(Map<String, Object> route) {
+        Map<String, Object> clean = new LinkedHashMap<>();
+        for (String field : List.of("mode", "queueName", "exchange", "routingKey", "endpoint")) clean.put(field, text(route.get(field)));
+        return clean;
+    }
+
+    private static String queueName(Map<String, Object> metadata) {
+        return metadata != null && metadata.get("deliveryRoute") instanceof Map<?, ?> route ? text(route.get("queueName")) : "";
+    }
+
+    private static Map<String, Object> uploadResult(String id, boolean confirmed, boolean duplicate, boolean skipped, String queueName) {
         return map("messageId", id, "confirmed", confirmed, "duplicate", duplicate, "skipped", skipped,
-                "reason", skipped ? "already_collected" : "", "published", confirmed && !duplicate);
+                "reason", skipped ? "already_collected" : "", "published", confirmed && !duplicate, "queueName", queueName);
     }
 
     private static Map<String, Object> objectParams(String raw) {

@@ -280,3 +280,17 @@ Python门面40项、真实回环HTTP与RunContext38项、限流持久存储seam�
 确认实体46bd3f89/小米13 fuxi/2211133C没有运行任务后，两个APK均覆盖安装且保留数据。手机base.apk SHA与最终产物一致：APP `c4bd0ebbcd2a39803e8897cb5adc6942d09a8ed4be0dbf08532bf33f881a6b2b`，伴生模块 `44bbb1ac94557306e1dde7a55d89acbd539968382566fdb6fad6bf7d097f28e8`。最终后端PID24380监听8080/8081，/docs及/ui/ HTTP200；运行任务和测试残留表均0。前台服务/无障碍和“已连接，等待任务”恢复核对见本地报告。
 
 没有安装Instrumentation、改Xposed作用域、修改目标APP账号/启动新采集任务、发布xhs_sofa新版本或发送真实钉钉。新增限流真实目标流量/SQLite多进程重启及RabbitMQ消费全链路仍需实际配置后验收，装机和host回归不替代业务抓取验证。无敏感装机报告/截图仅留已忽略的 backend/out/collection-20261019/。既有wrapper修改和根目录用户PNG继续保留，不混入提交。
+
+## 15. 2026-10-19 按拦截 URL 自动生成队列名称
+
+用户补充消息队列按拦截自动拼装、`.` 和 `/` 等特殊字符自动改为 `_`，并在澄清中明确指的是**队列名称**。实际实现为可选 RabbitMQ `queueMode=url`；默认 fixed 保留既有路由，后台「采集调度」可切换，queuePrefix 是全局可选前缀，不是每个来源的独立配置。
+
+- `QueueNames` 提取小写host、非默认端口和rawPath，丢弃scheme/query/fragment，拒绝userinfo、非HTTP(S)、控制/空白字符、非法端口、过长输入；不解码百分号路径。只保留ASCII字母数字下划线，其它字符改 `_`，合并连续 `_` 并去首尾。前缀规范后自动加 `_` 分隔；`prod`/`prod_` 长短名称都一致。`https://api.example.com/v1/detail?id=123` → `api_example_com_v1_detail`。超过255字符时取238字符＋`_`＋16位SHA256摘要；正常短名不附hash，归一化同名的来源共队列，消息sourceEndpoint可区分。
+- URL模式首次上传自动声明 durable/non-exclusive/non-auto-delete 队列，确认声明名后，经默认exchange以队列名为routingKey进行mandatory/confirm投递。不会绑定自定义交换机，URL模式忽略保留的fixed exchange/key；固定模式不自动建队列。声明被拒/参数冲突、缺URL、无法路由、nack、超时都失败，不改投其它队列。连接测试仍只测试认证/通道，不建队列。
+- `Task.UploadData`增加可选sourceUrl，APP/Python链路对应source_url；普通upload完整capture可提取同条request.url；新增 `self.tasks.upload_capture`只上传该事件完整JSON响应体，省略/截断/非JSON拒绝，默认不携请求响应headers。显式URL与capture比较规范端点，忽略scheme/query/fragment、省默认端口，不从全局last猜测。旧4参native和固定模式无URL调用兼容。
+- 新投递metadata增加sourceEndpoint和无凭据deliveryRoute，冻结首次目标队列；同messageId重试不随新mode/prefix/key改投，换端点冲突。查询参数/片段只用于输入校验，不保存到来源/路由元数据。旧confirmed无快照可重复返回成功但queueName为空，旧pending无快照明确409，不能猜当前配置重发。未启用/固定key空的首发在预约前拒绝，避免把不可用空路由冻结为pending。去重成功/跳过不依赖当前队列配置，也不重复声明或投递。
+- 回执增加可确认的queueName，固定exchange非空不能推断最终队列时返回空；消息增加sourceEndpoint/deliveryRoute字段，实际资源去重规则未变。新增管理员只读 `Collector.PreviewQueue`，只计算不连接队列；页面提供可变前缀静态示例和自动模式禁用固定路由字段，测试输入未保存。
+
+验证：后端合成104项、真实MySQL随机前缀独立表＋5个受控AMQP确认26项、旧Bootstrap27项、协议/命名/配置16例均通过并清理临时表。覆盖声明拒绝/错名不发布、确认丢失、跨配置重试路由固定、规范端点去query、legacy hash兼容。Python46项、真实回环HTTP/RunContext49项、前端build与主APP离线build通过。真实浏览器检查自动模式及prod_预览为prod_api_example_com_v1_detail、exchange/key被禁用，无console error；未保存真实配置。依然没有真实RabbitMQ地址/凭据，不把受控对端当真实队列联调。
+
+同实体46bd3f89/fuxi/2211133C确认无运行任务后，仅主APP覆盖更新，最终SHA256 `909910d6dd182e8a7160010975a208ff4b7d37770ddd4a1ecaececca1af767ed`；伴生模块本轮无变更，保留上一节 `44bbb1ac...97f28e8`。后端最终PID55364监听8080/8081，/docs和/ui/ HTTP200，未登录PreviewQueue返回401。未触发目标业务APP、采集任务或通知，没有安装Instrumentation、改账号/作用域/既有云端xhs_sofa。装机恢复报告仅留backend/out/url-queue-20261019/，以报告中的当次状态为准；wrapper和用户PNG仍不提交。

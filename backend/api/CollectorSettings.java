@@ -35,6 +35,7 @@ final class CollectorSettings {
         r.put("enabled", false); r.put("host", ""); r.put("port", 5672); r.put("tls", false);
         r.put("username", ""); r.put("password", ""); r.put("virtualHost", "/");
         r.put("exchange", ""); r.put("routingKey", ""); r.put("timeoutSeconds", 10);
+        r.put("queueMode", "fixed"); r.put("queuePrefix", "");
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("enabled", false); d.put("webhook", ""); d.put("secret", "");
         d.put("events", List.of("quota", "upload_failure", "task_failure")); d.put("minimumIntervalSeconds", 300);
@@ -85,11 +86,17 @@ final class CollectorSettings {
         nr.put("enabled", bool(r,"enabled")); nr.put("tls",bool(r,"tls"));
         nr.put("port",number(r,"port",bool(r,"tls")?5671:5672,1,65535));
         nr.put("timeoutSeconds",number(r,"timeoutSeconds",10,2,30));
+        String queueMode = str(r,"queueMode","fixed");
+        if (!Set.of("fixed","url").contains(queueMode)) throw new ApiException("queueMode 仅支持 fixed/url");
+        String queuePrefix = str(r,"queuePrefix","");
+        if (queuePrefix.length()>64 || !queuePrefix.matches("[A-Za-z0-9_]*")) throw new ApiException("队列前缀仅支持64位以内字母、数字和下划线");
+        nr.put("queueMode",queueMode); nr.put("queuePrefix",queuePrefix);
         for (String k : List.of("host","username","password","virtualHost","exchange","routingKey")) {
             nr.put(k,str(r,k,k.equals("virtualHost")?"/":"")); text(nr,k,k.equals("password")?4096:255);
         }
         for (String k : List.of("username","virtualHost","exchange","routingKey")) if (str(nr,k,"").getBytes(StandardCharsets.UTF_8).length > 255) throw new ApiException(k+" UTF-8 长度不能超过255字节");
-        if (bool(nr,"enabled") && (str(nr,"host","").isBlank() || str(nr,"username","").isBlank() || str(nr,"routingKey","").isBlank())) throw new ApiException("启用 RabbitMQ 需填写主机、用户名及 routingKey");
+        if (bool(nr,"enabled") && (str(nr,"host","").isBlank() || str(nr,"username","").isBlank()
+                || (queueMode.equals("fixed") && str(nr,"routingKey","").isBlank()))) throw new ApiException("启用 RabbitMQ 需填写主机、用户名；固定模式还需 routingKey");
         nd.put("enabled",bool(d,"enabled")); nd.put("minimumIntervalSeconds",number(d,"minimumIntervalSeconds",300,10,86400));
         for (String k : List.of("webhook","secret")) { nd.put(k,str(d,k,"")); text(nd,k,4096); }
         String url = str(nd,"webhook","");

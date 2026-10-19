@@ -91,7 +91,8 @@ const TASK_API_MEMBERS = [
   ['list', 'list(biz_code="${1:}", level=${2:None}, status="${3:}", cursor=${4:0}, limit=${5:100})', '读取一页授权任务，空业务编码使用当前业务'],
   ['iter', 'iter(biz_code="${1:}", level=${2:None})', '逐页迭代所有匹配任务，自动检查游标前进'],
   ['create_detail', 'create_detail("${1:详情 ID}", params={${2:}}, source_word="${3:}")', '请求二级详情任务，已采集资源可复用原层级任务；跟任务须指定 parent_id'],
-  ['upload', 'upload(${1:data}, record_key="${2:稳定记录 ID}", resource_id="${3:资源 ID}", source_word="${4:}")', 'JSON 上传后端 RabbitMQ，获得确认后返回；record_key 必填'],
+  ['upload', 'upload(${1:data}, record_key="${2:稳定记录 ID}", resource_id="${3:资源 ID}", source_word="${4:}", source_url="${5:}")', '上传 JSON；URL 队列按 source_url 或完整拦截事件 request.url 命名'],
+  ['upload_capture', 'upload_capture(${1:capture}, record_key="${2:稳定记录 ID}", resource_id="${3:资源 ID}", source_word="${4:}", source_url="${5:}")', '上传同条 HOOK 事件的 JSON 响应体；自动使用 request.url，source_url 仅允许同端点覆盖'],
 ];
 const INIT_MEMBERS = [
   ['getBizCode', 'getBizCode()', '当前初始化脚本的业务编码'],

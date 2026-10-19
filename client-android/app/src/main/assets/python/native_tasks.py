@@ -1,6 +1,7 @@
 """Task-scoped cloud operations; authentication and run identity stay inside the native executor."""
 
 import json
+from urllib.parse import urlsplit
 
 
 MAX_UPLOAD_BYTES = 256 * 1024
@@ -36,6 +37,50 @@ def _object(raw, operation):
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _source_endpoint(value):
+    """Validate without echoing URL credentials/query; match the backend's host/port/raw-path key."""
+    _text(value, "source_url", 4096)
+    if not value:
+        return None
+    if any(character.isspace() or ord(character) < 32 or 127 <= ord(character) <= 159 for character in value):
+        raise ValueError("source_url 不能包含空白或控制字符")
+    try:
+        parsed = urlsplit(value)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
+        if (scheme not in ("http", "https") or not host or not host.isascii()
+                or parsed.username is not None or parsed.password is not None):
+            raise ValueError()
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError()
+    except ValueError:
+        raise ValueError("source_url 必须是无登录凭据的有效 HTTP(S) URL") from None
+    if port == (80 if scheme == "http" else 443):
+        port = None
+    return host.lower(), port, parsed.path or "/"
+
+
+def _capture_source_url(capture, required=False):
+    if isinstance(capture, dict) and isinstance(capture.get("request"), dict) and isinstance(capture.get("response"), dict):
+        url = capture["request"].get("url")
+        if not isinstance(url, str) or not url:
+            raise ValueError("拦截事件缺少有效 request.url")
+        _source_endpoint(url)
+        return url
+    if required:
+        raise ValueError("capture 必须是包含 request/response 的同一条 HOOK 事件")
+    return ""
+
+
+def _upload_source_url(data, explicit, required=False):
+    endpoint = _source_endpoint(explicit)
+    captured_url = _capture_source_url(data, required=required)
+    if endpoint is not None and captured_url and endpoint != _source_endpoint(captured_url):
+        raise ValueError("source_url 与拦截事件的来源端点冲突")
+    return explicit or captured_url
 
 
 class NativeTasks:
@@ -102,8 +147,12 @@ class NativeTasks:
             raise RuntimeError("创建详情任务返回了无效的任务编号或层级")
         return result
 
-    def upload(self, data, *, record_key, resource_id="", source_word=""):
+    def upload(self, data, *, record_key, resource_id="", source_word="", source_url=""):
         """提交 JSON 到后端 RabbitMQ；record_key 必须由业务稳定生成，未获确认会抛错。"""
+        source_url = _upload_source_url(data, source_url)
+        return self._upload_data(data, record_key, resource_id, source_word, source_url)
+
+    def _upload_data(self, data, record_key, resource_id, source_word, source_url):
         _text(record_key, "record_key", 128, required=True)
         _text(resource_id, "resource_id", 256)
         _text(source_word, "source_word", 256)
@@ -112,10 +161,29 @@ class NativeTasks:
         encoded = _json(data)
         if len(encoded.encode("utf-8")) > MAX_UPLOAD_BYTES:
             raise ValueError("上传 JSON 不能超过 256 KiB")
-        result = _object(self._ctx.uploadTaskData(encoded, resource_id, record_key, source_word), "upload")
+        result = _object(self._ctx.uploadTaskData(encoded, resource_id, record_key, source_word, source_url), "upload")
         confirmed = result.get("confirmed") is True
         skipped = (result.get("duplicate") is True and result.get("skipped") is True
                    and result.get("reason") == "already_collected")
         if not confirmed and not skipped:
             raise RuntimeError("上传未获得消息队列确认：" + str(result.get("message") or "后端未确认接收"))
         return result
+
+    def upload_capture(self, capture, *, record_key, resource_id="", source_word="", source_url=""):
+        """上传同一 HOOK 事件的完整 JSON 响应体；默认不上传请求/响应头和其他事件元数据。"""
+        source_url = _upload_source_url(capture, source_url, required=True)
+        response = capture["response"]
+        flags = ("bodyOmitted", "bodyTruncated", "truncated", "body_omitted", "body_truncated")
+        if any(response.get(flag) for flag in flags) or any(capture.get(flag) for flag in flags):
+            raise ValueError("拦截响应体已省略或截断，不能作为完整 JSON 上传")
+        data = response.get("body")
+        if isinstance(data, str):
+            if len(data.encode("utf-8")) > MAX_UPLOAD_BYTES:
+                raise ValueError("拦截响应 JSON 不能超过 256 KiB")
+            try:
+                data = json.loads(data, parse_constant=_reject_constant)
+            except (ValueError, TypeError):
+                raise ValueError("拦截响应体不是有效的 JSON 对象或数组") from None
+        if not isinstance(data, (dict, list)):
+            raise ValueError("拦截响应体必须是完整 JSON 对象或数组")
+        return self._upload_data(data, record_key, resource_id, source_word, source_url)

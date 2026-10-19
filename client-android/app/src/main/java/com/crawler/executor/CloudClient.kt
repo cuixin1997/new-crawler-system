@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URI
 import java.net.URLEncoder
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CancellationException
@@ -23,6 +24,22 @@ class TaskCallGuard(private val active: () -> Boolean, private val deadlineNanos
 }
 
 class CloudApiException(val code: Int, message: String) : IllegalStateException(message)
+
+/** URL stays in the POST body. Validation errors deliberately omit its possibly sensitive query. */
+internal fun validateTaskSourceUrl(value: String) {
+    require(value.length <= 4096) { "source_url 不能超过 4096 字" }
+    if (value.isEmpty()) return
+    require(value.none { Character.isISOControl(it) || Character.isWhitespace(it) }) {
+        "source_url 不能包含空白或控制字符"
+    }
+    val uri = try { URI(value) } catch (_: Exception) {
+        throw IllegalArgumentException("source_url 必须是有效 HTTP(S) URL")
+    }
+    require(uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank()
+        && uri.rawUserInfo == null && (uri.port == -1 || uri.port in 1..65535)) {
+        "source_url 必须是无登录凭据的有效 HTTP(S) URL"
+    }
+}
 
 /** 云端 API 封装：?s=类名.方法 形式，{ret,data,msg} 解包；HttpURLConnection + org.json，零第三方依赖 */
 class CloudClient(private val baseUrl: String) {
@@ -159,10 +176,14 @@ class CloudClient(private val baseUrl: String) {
 
     fun uploadData(taskId: Long, runCount: Long, device: String, resourceId: String,
                    recordKey: String, dataJson: String, sourceWord: String,
-                   guard: TaskCallGuard): JSONObject = callGuarded("Task.UploadData", mapOf(
-        "taskId" to taskId.toString(), "runCount" to runCount.toString(), "device" to device,
-        "resourceId" to resourceId, "recordKey" to recordKey, "data" to dataJson, "sourceWord" to sourceWord,
-    ), guard, post = true)
+                   guard: TaskCallGuard, sourceUrl: String = ""): JSONObject {
+        validateTaskSourceUrl(sourceUrl)
+        return callGuarded("Task.UploadData", mapOf(
+            "taskId" to taskId.toString(), "runCount" to runCount.toString(), "device" to device,
+            "resourceId" to resourceId, "recordKey" to recordKey, "data" to dataJson, "sourceWord" to sourceWord,
+            "sourceUrl" to sourceUrl,
+        ), guard, post = true)
+    }
 
     fun runtimeConfig(taskId: Long, guard: TaskCallGuard): JSONObject =
         callGuarded("Task.RuntimeConfig", mapOf("taskId" to taskId.toString()), guard)

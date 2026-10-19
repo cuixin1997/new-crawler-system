@@ -141,7 +141,17 @@ detail = self.tasks.create_detail("note-123", params={"url": "https://example.co
 
 # 所有层级都能上传；record_key 必须由业务生成并在重试时保持稳定。
 receipt = self.tasks.upload({"id": "note-123", "title": "示例"},
-    resource_id="note-123", record_key="note-123:revision-1", source_word="沙发")
+    resource_id="note-123", record_key="note-123:revision-1", source_word="沙发",
+    source_url="https://api.example.com/v1/note/detail?id=note-123")
+```
+
+如果直接上传 HOOK 正文，改用下面的写法：按同一次拦截事件的 URL 分队列，并只上传它的 JSON 响应正文。
+
+```python
+capture = self.hook.poll("api.example.com", "/v1/note/detail", timeout=3)
+if capture is not None:
+    receipt = self.tasks.upload_capture(capture,
+        resource_id="note-123", record_key="note-123:revision-1", source_word="沙发")
 ```
 
 | 方法 | 返回值与约束 |
@@ -149,7 +159,8 @@ receipt = self.tasks.upload({"id": "note-123", "title": "示例"},
 | `list(biz_code="", level=None, status="", cursor=0, limit=100)` | 一页 `{items,nextCursor,hasMore}`；空业务编码使用当前业务，`status` 支持空/pending/running/success/fail；每页 1~100 条 |
 | `iter(...)` | 使用与 `list` 相同的筛选参数，逐页 yield 各任务；检测游标停滞，不能用“空列表成功”掩盖接口错误 |
 | `create_detail(detail_id, parent_id=None, biz_code="", name="", params=None, source_word="")` | 返回 `taskId/created/duplicate/detailId/level/requestedLevel/parentTaskId/collected/scheduled`；空业务编码继承上级业务，当前一级任务默认以自己为父，跟任务须明确选择其一级下级，二级任务不能再创建；业务资源去重开启时复用已登记资源并增加来源关联，关闭时同父级/业务/详情 ID 幂等 |
-| `upload(data, *, record_key, resource_id="", source_word="")` | 向后端提交 `dict/list`，由后端发布到 RabbitMQ 并确认；业务的资源去重策略决定是否要求 `resource_id`。`record_key` 必填且用于稳定关联本次记录，不能每次重试换随机值 |
+| `upload(data, *, record_key, resource_id="", source_word="", source_url="")` | 按业务原样提交 `dict/list`，由后端发布到 RabbitMQ 并确认；业务的资源去重策略决定是否要求 `resource_id`。URL 队列模式要求本条记录的来源 URL，固定模式的旧调用可省略；`record_key` 必填且重试不能更换 |
+| `upload_capture(capture, *, record_key, resource_id="", source_word="", source_url="")` | 从同一次 HOOK 事件取 `request.url` 和 JSON `response.body`；只上传正文对象/数组，不把请求头或响应头一起发送。省略、截断或非 JSON 正文会报错；显式来源 URL 与事件的规范接口地址不一致会报错 |
 
 `params` 必须是字典，与后端自动写入的 `detail_id` 合并后的 JSON 不超过 4000 字；`params.detail_id` 若显式提供必须与方法参数一致。
 `requestedLevel` 固定为 2；新建任务的 `level` 为 2。若资源已由根任务或一级任务采集，返回原任务的实际 `level=0/1`，
@@ -158,11 +169,18 @@ receipt = self.tasks.upload({"id": "note-123", "title": "示例"},
 不会由执行器猜测或从账号配置中提取。`BaseTask` 同时提供初始元数据 `run_count/level/parent_task_id`；改变 Python 属性不会改变原生绑定的执行身份。
 旧后端缺少 `runCount` 时新写接口会明确失败，不会猜测执行轮次为 1。
 
+`source_url` 对应 HTTP 字段 `sourceUrl`，最多4096字、仅限 HTTP(S) 且不允许控制字符。来源冲突检查比较小写域名、非默认端口和原始路径，忽略协议、查询参数及片段，不解码百分号编码。自定义处理数据时，应传该条结果对应的来源；优先保存 `poll` 返回的同一个事件并调用 `upload_capture`，不要上传时重新读取 `latest()` 猜 URL。`upload` 按传入数据原样发送；要只发响应正文时使用 `upload_capture`。
+
+管理员可在「采集调度」选择固定路由（默认 `queueMode=fixed`），或按 URL 生成**队列名**（`queueMode=url`）。URL 模式自动声明持久、非独占、非自动删除的队列，通过默认交换机以该队列名作为 routingKey 投递，忽略原固定 exchange/routingKey；声明或确认失败会报错。连接测试只检查认证和确认通道，不建队列。
+
+URL 队列名由小写域名、非默认端口及原始路径生成，忽略协议、查询参数和片段；`. /` 等非字母数字字符转成 `_`，连续 `_` 合并、首尾 `_` 删除，百分号编码不解码。可选全局前缀最多64位 ASCII 字母、数字或 `_`，自动以 `_` 分隔。例如 `https://api.example.com/v1/detail?id=123` 对应 `api_example_com_v1_detail`，前缀 `prod` 或 `prod_` 对应 `prod_api_example_com_v1_detail`；前缀归一化发生在超长摘要计算前，长名也一致。超过255位时截短并附16位哈希；普通名称不自动附哈希，`a-b` 与 `a/b` 等来源可能归一成同名并共用队列，可用消息中的 `sourceEndpoint` 区分，协议/查询参数不同也会共用队列。同一配置不能为不同来源单独设置前缀；这不会改变资源 ID 去重规则。
+
 RabbitMQ 未配置、连接失败或未获确认时上传抛错，执行器不会把未确认的数据报告为成功，也不会自动重试创建/上传。
 超时或断连不能证明后端没有完成副作用，业务重试应保留同一个 `record_key` 并遵循后端去重策略。
 生产者收到 broker 确认不代表消费者已经处理完成；这些方法不承诺端到端恰好一次。
 返回 `confirmed=True` 表示该记录已确认；资源已采集时可能返回 `duplicate=True/skipped=True/reason="already_collected"`，
 这表示只关联来源，没有发布新消息，不能当成本次产生了新的 MQ 确认。
+回执另有 `queueName` 表示此次或既有投递的目的队列；固定非默认 exchange 无法推断队列名、或没有历史投递的复用结果可能为空。回执不返回原始来源 URL；MQ 消息只附规范后的 `sourceEndpoint` 和不含凭据的投递路由元数据。
 
 任务云请求使用当前任务剩余时间限制连接/读取，取消时断开连接，并在返回前再次检查任务生命周期。
 任务运行中原生命令遇到请求冷却时，脚本工作线程分片等待后继续检查；休息计入原任务总超时，停止或超时会退出等待。

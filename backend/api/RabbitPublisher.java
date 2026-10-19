@@ -62,6 +62,17 @@ final class RabbitPublisher {
             s.method(1,20,10,o->shortText(o,"")); s.expect(1,20,11);
             s.method(1,85,10,o->o.writeByte(0)); s.expect(1,85,11);
             if(body!=null) {
+                String queue=CollectorSettings.str(c,"declareQueue","");
+                if (!queue.isEmpty()) {
+                    // passive=false, durable=true, exclusive=false, auto-delete=false, no-wait=false.
+                    if (!queue.matches("[A-Za-z0-9_]{1,255}")) throw new IOException("AMQP自动队列名称无效");
+                    s.method(1,50,10,o->{o.writeShort(0);shortText(o,queue);o.writeByte(2);o.writeInt(0);});
+                    Frame declared=s.expect(1,50,11);
+                    DataInputStream response=declared.args();
+                    int length=response.readUnsignedByte();byte[] name=response.readNBytes(length);
+                    if (name.length!=length || !queue.equals(new String(name,StandardCharsets.UTF_8))) throw new IOException("RabbitMQ队列声明返回名称不匹配");
+                    response.readInt();response.readInt();
+                }
                 s.method(1,60,40,o->{o.writeShort(0);shortText(o,CollectorSettings.str(c,"exchange",""));shortText(o,CollectorSettings.str(c,"routingKey",""));o.writeByte(1);});
                 ByteArrayOutputStream bytes=new ByteArrayOutputStream(); DataOutputStream head=new DataOutputStream(bytes);
                 head.writeShort(60);head.writeShort(0);head.writeLong(body.length);head.writeShort(0x90c0);

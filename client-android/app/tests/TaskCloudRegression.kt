@@ -68,12 +68,29 @@ object TaskCloudRegression {
             }
             fails<CloudApiException> { client.createDetail(23, 4, "fixture-device", "note-1", 11, "", "", "{}", "沙发", guard()) }
             verify(counts["Task.CreateDetail"]!!.get() == 1, "a failed write is not retried")
+            val sourceUrl = "https://api.example.com/feed/list?private=fixture#fragment"
             handlers["Task.UploadData"] = { exchange, input ->
                 verify(input["taskId"] == "23" && input["recordKey"] == "stable-key" && input["resourceId"] == "resource-1", "upload identity/key mapping")
                 verify(JSONObject(input.getValue("data")).getString("标题") == "中文", "upload data is JSON, not a token/client object")
+                verify(exchange.requestMethod == "POST" && exchange.requestURI.rawQuery == "s=Task.UploadData",
+                    "source URL and its query stay out of the HTTP request URL")
+                verify(input["sourceUrl"] == sourceUrl, "sourceUrl travels intact only inside the POST body")
                 reply(exchange, """{"ret":200,"data":{"confirmed":true,"messageId":"fixture-message"},"msg":""}""")
             }
-            verify(client.uploadData(23, 4, "fixture-device", "resource-1", "stable-key", """{"标题":"中文"}""", "沙发", guard()).getBoolean("confirmed"), "queue result unwrapped only after successful API response")
+            verify(client.uploadData(23, 4, "fixture-device", "resource-1", "stable-key", """{"标题":"中文"}""", "沙发", guard(), sourceUrl).getBoolean("confirmed"), "queue result unwrapped only after successful API response")
+            val validUploadCalls = counts["Task.UploadData"]!!.get()
+            for (invalidUrl in listOf("https://api.example.com/" + "x".repeat(4096),
+                    "https://api.example.com/x?private=fixture\n", "ftp://api.example.com/x",
+                    "https://user:secret@api.example.com/x")) {
+                try {
+                    client.uploadData(23, 4, "fixture-device", "resource-1", "stable-key", "{}", "", guard(), invalidUrl)
+                    error("Expected URL validation failure")
+                } catch (failure: IllegalArgumentException) {
+                    verify(!failure.message.orEmpty().contains(invalidUrl) && !failure.message.orEmpty().contains("private=fixture"),
+                        "URL validation errors never echo a source URL or its query")
+                }
+            }
+            verify(counts["Task.UploadData"]!!.get() == validUploadCalls, "invalid source URLs never reach HTTP")
 
             val active = AtomicBoolean(false)
             val before = counts["Task.UploadData"]!!.get()
@@ -132,8 +149,20 @@ object TaskCloudRegression {
             fails<IllegalStateException> { legacy.listTasks("demo", 0, "", 0, 1) }
             lateinit var expiring: RunContext
             expiring = RunContext(2, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L }, runCount = 2,
-                onDataUpload = { _, _, _, _, _ -> expiring.expire(); "{}" })
+                onDataUpload = { _, _, _, _, _, _ -> expiring.expire(); "{}" })
             fails<CancellationException> { expiring.uploadTaskData("{}", "", "stable", "") }
+            var uploadSource = "not-called"
+            var nativeUploads = 0
+            val uploader = RunContext(23, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L }, runCount = 4,
+                onDataUpload = { _, _, _, _, url, uploadGuard ->
+                    uploadGuard.check(); nativeUploads++; uploadSource = url; "{}"
+                })
+            uploader.uploadTaskData("{}", "", "stable", "", sourceUrl)
+            verify(uploadSource == sourceUrl, "RunContext forwards sourceUrl with the bound task callback")
+            uploader.uploadTaskData("{}", "", "stable", "")
+            verify(uploadSource.isEmpty(), "legacy four-argument native upload keeps fixed-queue compatibility")
+            fails<IllegalArgumentException> { uploader.uploadTaskData("{}", "", "stable", "", "https://api.example.com/\u0000") }
+            verify(nativeUploads == 2, "RunContext rejects control characters before invoking cloud callbacks")
             val paused = RunContext(3, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L },
                 beforeAction = { throw IllegalStateException("quota reached") })
             fails<IllegalStateException> { paused.actionAllowed() }

@@ -139,7 +139,77 @@ class NativeTasksTests(unittest.TestCase):
         args = self.ctx.calls[-1][1]
         self.assertEqual(payload, json.loads(args[0]))
         self.assertIn("沙发", args[0])
-        self.assertEqual(("note-1", "note-1:revision-3", "沙发"), args[1:])
+        self.assertEqual(("note-1", "note-1:revision-3", "沙发", ""), args[1:])
+
+    @staticmethod
+    def capture(body='{"items":[{"id":"note-1"}]}', url="https://api.example.com/feed/list?cursor=3#part"):
+        return {"type": "req", "request": {"url": url, "headers": {"fixture-header": "not-uploaded"}},
+                "response": {"status": 200, "headers": {"fixture-response": "not-uploaded"}, "body": body}}
+
+    def test_upload_capture_extracts_only_its_json_body_and_same_event_url(self):
+        first = self.capture()
+        original = json.dumps(first)
+        self.tasks.upload_capture(first, record_key="stable-first", resource_id="note-1", source_word="沙发")
+        args = self.ctx.calls[-1][1]
+        self.assertEqual({"items": [{"id": "note-1"}]}, json.loads(args[0]))
+        self.assertEqual(first["request"]["url"], args[4])
+        self.assertNotIn("headers", json.loads(args[0]))
+        self.assertEqual(original, json.dumps(first))
+        second = self.capture(body=[{"id": "second"}], url="https://api.example.com/note/detail")
+        self.tasks.upload_capture(second, record_key="stable-second")
+        self.assertEqual(second["request"]["url"], self.ctx.calls[-1][1][4])
+        self.assertEqual([{"id": "second"}], json.loads(self.ctx.calls[-1][1][0]))
+
+    def test_explicit_source_endpoint_must_match_capture_but_can_drop_query_and_default_port(self):
+        capture = self.capture(url="https://API.example.com:443/feed/list?cursor=3")
+        explicit = "http://api.example.com:80/feed/list?different=1"
+        self.tasks.upload_capture(capture, record_key="stable", source_url=explicit)
+        self.assertEqual(explicit, self.ctx.calls[-1][1][4])
+        for changed in ("https://other.example.com/feed/list", "https://api.example.com/other",
+                        "https://api.example.com:8443/feed/list"):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "冲突"):
+                self.tasks.upload_capture(capture, record_key="stable", source_url=changed)
+        self.assertEqual(1, len(self.ctx.calls))
+
+    def test_normal_upload_auto_extracts_full_capture_url_without_changing_the_payload(self):
+        capture = self.capture()
+        self.tasks.upload(capture, record_key="stable")
+        args = self.ctx.calls[-1][1]
+        self.assertEqual(capture, json.loads(args[0]))
+        self.assertEqual(capture["request"]["url"], args[4])
+        self.tasks.upload({"items": []}, record_key="plain", source_url="https://api.example.com/feed/list")
+        self.assertEqual("https://api.example.com/feed/list", self.ctx.calls[-1][1][4])
+
+    def test_capture_body_is_not_reinterpreted_as_another_capture(self):
+        nested = self.capture(url="https://other.example.com/nested")
+        outer = self.capture(body=nested)
+        self.tasks.upload_capture(outer, record_key="stable")
+        self.assertEqual(nested, json.loads(self.ctx.calls[-1][1][0]))
+        self.assertEqual(outer["request"]["url"], self.ctx.calls[-1][1][4])
+
+    def test_upload_capture_rejects_missing_non_json_and_incomplete_bodies_without_sending(self):
+        for body in (None, "", "not json", "null", "1", '"json string"', '{"invalid":NaN}',
+                     {"invalid": float("inf")}, "x" * (MAX_UPLOAD_BYTES + 1)):
+            with self.subTest(body_type=type(body).__name__), self.assertRaises((ValueError, TypeError)):
+                self.tasks.upload_capture(self.capture(body=body), record_key="stable")
+        for flag in ("bodyOmitted", "bodyTruncated", "truncated", "body_omitted", "body_truncated"):
+            capture = self.capture(body={"valid": True})
+            capture["response"][flag] = True
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "省略或截断"):
+                self.tasks.upload_capture(capture, record_key="stable")
+        for capture in (None, {}, {"request": {"url": "https://api.example.com/x"}}, self.capture(url="")):
+            with self.subTest(capture_type=type(capture).__name__), self.assertRaises(ValueError):
+                self.tasks.upload_capture(capture, record_key="stable")
+        self.assertEqual([], self.ctx.calls)
+
+    def test_source_url_validation_does_not_echo_query_or_send_invalid_input(self):
+        for source in ("x" * 4097, "https://api.example.com/x?private=sentinel\n", "ftp://api.example.com/x",
+                       "https://user:secret@api.example.com/x", "https://api.example.com:70000/x"):
+            with self.subTest(length=len(source)), self.assertRaises(ValueError) as raised:
+                self.tasks.upload({}, record_key="stable", source_url=source)
+            self.assertNotIn(source, str(raised.exception))
+            self.assertNotIn("private=sentinel", str(raised.exception))
+        self.assertEqual([], self.ctx.calls)
 
     def test_invalid_upload_is_not_sent(self):
         for payload in ("{}", 3, None, {"bad": float("inf")}, {"bad": set()}, {"large": "中" * MAX_UPLOAD_BYTES}):

@@ -6,7 +6,10 @@ import java.util.*;
 @Title("采集调度配置")
 @Desc("RabbitMQ、目标APP限流和钉钉通知；所有方法在业务层强制仅admin，连接凭据不返回客户端")
 public class Collector extends Api {
-    @Override public Map<String,List<ApiParam>> getRules(){return Map.of("save",List.of(new ApiParam("config").require(true).max(65536).desc("JSON对象：rabbit/ding/limits；空密码保留原值，clearPassword/clearSecret/clearWebhook显式清除")));}
+    @Override public Map<String,List<ApiParam>> getRules(){return Map.of(
+        "save",List.of(new ApiParam("config").require(true).max(65536).desc("JSON对象：rabbit/ding/limits；空密码保留原值，clearPassword/clearSecret/clearWebhook显式清除")),
+        "previewqueue",List.of(new ApiParam("sourceUrl").require(true).max(4096).desc("本条拦截HTTP(S)地址，仅域名和路径参与命名"),new ApiParam("queuePrefix").max(64).desc("可选队列前缀，不读取或修改已保存配置"))
+    );}
     @Title("读取采集配置") @ReturnNote("rabbit、ding、limits；仅返回凭据存在标识")
     public Object get(){admin();return CollectorSettings.publicConfig();}
     @Title("保存采集配置") @ReturnNote("保存后新任务读取APP策略，既有计数不清零")
@@ -15,5 +18,7 @@ public class Collector extends Api {
     public Object testRabbit(){admin();CollectorDelivery.checkRabbit();return Map.of("ok",true,"published",false);}
     @Title("发送钉钉测试通知") @Desc("向已保存的机器人发送一条固定测试文本")
     public Object testDing(){admin();CollectorDelivery.testDing();return Map.of("ok",true);}
+    @Title("预览拦截队列名称") @Desc("只计算名字，不连接RabbitMQ、不创建队列、不保存原始URL")
+    public Object previewQueue(){admin();return Map.of("queueName",QueueNames.name(getString("sourceUrl"),getString("queuePrefix")),"sourceEndpoint",QueueNames.endpoint(getString("sourceUrl")));}
     private void admin(){AuthManager.User u=AuthManager.findUser(getUsername());if(u==null)throw new ApiException(401,"登录已失效，请重新登录");if(!AuthManager.ADMIN_GROUP.equals(u.group))throw new ApiException(403,"采集配置仅admin组可用");}
 }

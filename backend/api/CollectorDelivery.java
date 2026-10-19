@@ -17,14 +17,37 @@ final class CollectorDelivery {
     private static final HttpClient HTTP=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     private static final ScheduledExecutorService TIMEOUTS=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"ding-deadlines");t.setDaemon(true);return t;});
     private CollectorDelivery() {}
+    /** Frozen by CollectionStore before reserving a message. Contains no broker credentials. */
+    static Map<String,Object> route(String sourceUrl) {
+        Map<String,Object> c=CollectorSettings.object(CollectorSettings.snapshot().get("rabbit"));
+        if(!CollectorSettings.bool(c,"enabled"))throw new ApiException("RabbitMQ未配置或未启用，数据未标记为已上传");
+        String endpoint=QueueNames.endpoint(sourceUrl);
+        boolean auto="url".equals(c.get("queueMode"));
+        String exchange=auto ? "" : CollectorSettings.str(c,"exchange","");
+        String key=auto ? QueueNames.fromEndpoint(endpoint,CollectorSettings.str(c,"queuePrefix","")) : CollectorSettings.str(c,"routingKey","");
+        if(key.isBlank())throw new ApiException("RabbitMQ固定投递模式需要routingKey");
+        return Map.of("mode",auto ? "url" : "fixed","queueName",exchange.isEmpty()?key:"", "exchange",exchange,"routingKey",key,"endpoint",endpoint);
+    }
     static Map<String,Object> publish(Map<String,Object> envelope) {
         Map<String,Object> c=CollectorSettings.object(CollectorSettings.snapshot().get("rabbit"));
         if(!CollectorSettings.bool(c,"enabled"))throw new ApiException("RabbitMQ未配置或未启用，数据未标记为已上传");
         String id=String.valueOf(envelope.get("messageId"));
         if(id.equals("null") || id.isEmpty() || id.getBytes(StandardCharsets.UTF_8).length>255)throw new ApiException("消息ID无效");
+        if (!(envelope.get("deliveryRoute") instanceof Map<?,?>)) throw new ApiException(409,"投递记录缺少固定路由，请使用新recordKey重新提交");
+        Map<String,Object> route=CollectorSettings.object(envelope.get("deliveryRoute"));
+        String mode=CollectorSettings.str(route,"mode","");
+        if (!Set.of("fixed","url").contains(mode)) throw new ApiException("投递路由模式无效");
+        c.put("exchange",CollectorSettings.str(route,"exchange",""));
+        c.put("routingKey",CollectorSettings.str(route,"routingKey",""));
+        if (CollectorSettings.str(c,"routingKey","").isBlank()) throw new ApiException("RabbitMQ投递记录缺少routingKey");
+        String queue=CollectorSettings.str(route,"queueName","");
+        if (mode.equals("url")) {
+            if (!queue.matches("[A-Za-z0-9_]{1,255}") || !queue.equals(c.get("routingKey")) || !"".equals(c.get("exchange"))) throw new ApiException("自动队列路由无效");
+            c.put("declareQueue",queue);
+        }
         try {RabbitPublisher.publish(c,id,Json.write(envelope).getBytes(StandardCharsets.UTF_8));}
         catch(Exception e){notifyEvent("upload_failure",Map.of("taskId",envelope.getOrDefault("taskId",0),"targetApp",envelope.getOrDefault("targetApp","")));throw new ApiException(503,"RabbitMQ投递未获确认，请用相同recordKey重试；"+safeRabbitError(e));}
-        return Map.of("confirmed",true,"messageId",id);
+        return Map.of("confirmed",true,"messageId",id,"queueName",queue);
     }
     static String safeRabbitError(Exception e) {
         String s=e.getMessage();

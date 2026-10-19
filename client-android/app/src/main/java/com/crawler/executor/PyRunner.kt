@@ -33,7 +33,7 @@ class RunContext(
     private val onDetailCreate: (String, Long, String, String, String, String, TaskCallGuard) -> String = { _, _, _, _, _, _, _ ->
         error("当前上下文未配置任务云桥")
     },
-    private val onDataUpload: (String, String, String, String, TaskCallGuard) -> String = { _, _, _, _, _ ->
+    private val onDataUpload: (String, String, String, String, String, TaskCallGuard) -> String = { _, _, _, _, _, _ ->
         error("当前上下文未配置任务云桥")
     },
     private val beforeAction: () -> Unit = {},
@@ -114,7 +114,8 @@ class RunContext(
         return result
     }
 
-    fun uploadTaskData(dataJson: String, resourceId: String, recordKey: String, sourceWord: String): String {
+    @JvmOverloads
+    fun uploadTaskData(dataJson: String, resourceId: String, recordKey: String, sourceWord: String, sourceUrl: String = ""): String {
         requireCloudWrite()
         require(resourceId.length <= 256 && recordKey.isNotBlank() && recordKey.length <= 128 && sourceWord.length <= 256) {
             "resource_id/source_word 过长或缺少稳定 record_key"
@@ -122,7 +123,8 @@ class RunContext(
         require(dataJson.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "上传 JSON 超过 256 KiB" }
         val trimmed = dataJson.trim()
         require(trimmed.startsWith("{") || trimmed.startsWith("[")) { "上传 data 必须是 JSON 对象或数组" }
-        val result = onDataUpload(dataJson, resourceId, recordKey, sourceWord, cloudGuard())
+        validateTaskSourceUrl(sourceUrl)
+        val result = onDataUpload(dataJson, resourceId, recordKey, sourceWord, sourceUrl, cloudGuard())
         requireActive()
         return result
     }

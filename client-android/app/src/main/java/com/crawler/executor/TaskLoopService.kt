@@ -411,9 +411,9 @@ class TaskLoopService : Service() {
                     client.createDetail(taskId, runCount, device, detailId, parent, business,
                         childName, params, sourceWord, guard).toString()
                 },
-                onDataUpload = { data, resourceId, recordKey, sourceWord, guard ->
+                onDataUpload = { data, resourceId, recordKey, sourceWord, sourceUrl, guard ->
                     try {
-                        client.uploadData(taskId, runCount, device, resourceId, recordKey, data, sourceWord, guard).toString()
+                        client.uploadData(taskId, runCount, device, resourceId, recordKey, data, sourceWord, guard, sourceUrl).toString()
                     } catch (failure: Exception) {
                         if (guard.isActive()) notifyFailure(client, taskId, runCount, device, "upload_failure", targetApp, "")
                         throw failure

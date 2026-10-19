@@ -43,9 +43,10 @@ def method(s, ch, cls, mid, fields=b''):
 
 
 class Peer:
-    def __init__(self, mode, expected_id='fixture-message', accept_timeout=5):
+    def __init__(self, mode, expected_id='fixture-message', accept_timeout=5, queue_name=None):
         self.mode, self.error, self.body, self.headers = mode, None, b'', None
         self.expected_id = expected_id
+        self.queue_name, self.declared = queue_name, False
         self.server = socket.socket()
         self.server.bind(('127.0.0.1', 0))
         self.server.listen(1)
@@ -80,8 +81,19 @@ class Peer:
                 if self.mode == 'check':
                     self.expect(s, 0, 10, 50)
                     return
+                if self.queue_name:
+                    declaration = self.expect(s, 1, 50, 10)
+                    assert declaration == b'\0\0' + short(self.queue_name) + b'\x02' + long(b'')
+                    self.declared = True
+                    if self.mode == 'declare_error':
+                        method(s, 1, 20, 40, struct.pack('>H', 406) + short('inequivalent durable') + struct.pack('>HH', 50, 10))
+                        return
+                    returned = 'wrong_queue' if self.mode == 'declare_mismatch' else self.queue_name
+                    method(s, 1, 50, 11, short(returned) + struct.pack('>II', 0, 0))
+                    if self.mode == 'declare_mismatch':
+                        return
                 pub = self.expect(s, 1, 60, 40)
-                assert pub == b'\0\0' + short('events') + short('captured') + b'\x01'
+                assert pub == b'\0\0' + short('' if self.queue_name else 'events') + short(self.queue_name or 'captured') + b'\x01'
                 typ, ch, head = read_frame(s)
                 assert (typ, ch) == (2, 1)
                 cls, weight, n, flags = struct.unpack('>HHQH', head[:14])
@@ -140,9 +152,23 @@ public class Runner {
  public static void main(String[] args) {
   try {
    if(args[0].equals("settings")){settings();return;}
+   if(args[0].equals("names")){names();return;}
    Map<String,Object> c=new LinkedHashMap<>();
    c.put("host","127.0.0.1");c.put("port",Integer.parseInt(args[0]));c.put("username","fixture");c.put("password","test-only");
    c.put("exchange","events");c.put("routingKey","captured");c.put("timeoutSeconds",2);
+   if(args.length>2){c.put("declareQueue",args[2]);c.put("exchange","");c.put("routingKey",args[2]);}
+   if(args[1].equals("delivery")){
+    c.put("enabled",true);c.put("queueMode","url");c.put("queuePrefix","");c.remove("declareQueue");
+    CollectorSettings.save(framework.Json.write(Map.of("rabbit",c)));
+    Map<String,Object> route=CollectorDelivery.route("https://api.example.com/v1/detail?access_token=fixture-query-secret#fragment");
+    check(route.get("queueName").equals("api_example_com_v1_detail"));
+    check(route.get("endpoint").equals("api.example.com/v1/detail"));
+    c.put("queueMode","fixed");c.put("exchange","changed");c.put("routingKey","changed");c.put("queuePrefix","changed");
+    CollectorSettings.save(framework.Json.write(Map.of("rabbit",c)));
+    Map<String,Object> reply=CollectorDelivery.publish(Map.of("messageId","fixture-message","body","x".repeat(12000),"deliveryRoute",route));
+    check(Boolean.TRUE.equals(reply.get("confirmed")));check("api_example_com_v1_detail".equals(reply.get("queueName")));
+    System.out.println("CONFIRMED");return;
+   }
    if(args[1].equals("check"))RabbitPublisher.check(c);else RabbitPublisher.publish(c,"fixture-message",("{\\"body\\":\\""+"x".repeat(12000)+"\\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
    System.out.println("CONFIRMED");
   } catch(Exception e) {System.out.println("FAILED");System.exit(2);}
@@ -150,6 +176,29 @@ public class Runner {
  static void check(boolean value){if(!value)throw new AssertionError();}
  static void bad(Runnable work){try{work.run();}catch(framework.ApiException expected){return;}throw new AssertionError();}
  static void denied(Runnable work,int code){try{work.run();}catch(framework.ApiException expected){check(expected.ret==code);return;}throw new AssertionError();}
+ static void names(){
+  check(QueueNames.name("https://api.example.com/v1/detail?q=1#x","").equals("api_example_com_v1_detail"));
+  check(QueueNames.name("https://API.Example.com:443/v1/detail?q=2","").equals("api_example_com_v1_detail"));
+  check(QueueNames.name("http://api.example.com:80/v1/detail","").equals("api_example_com_v1_detail"));
+  check(QueueNames.name("http://api.example.com:8080/v1/detail","").equals("api_example_com_8080_v1_detail"));
+  check(QueueNames.name("https://api.example.com/v1/detail","prod").equals("prod_api_example_com_v1_detail"));
+  check(QueueNames.name("https://api.example.com/v1/detail","prod_").equals("prod_api_example_com_v1_detail"));
+  check(QueueNames.name("https://api.example.com/a-b/c.d","").equals("api_example_com_a_b_c_d"));
+  check(QueueNames.name("https://api.example.com/v1%2Fdetail","").equals("api_example_com_v1_2Fdetail"));
+  check(QueueNames.name("https://api.example.com","").equals("api_example_com"));
+  check(QueueNames.name("https://api.example.com/"+"a".repeat(1000),"").length()==255);
+  check(QueueNames.name("https://api.example.com/"+"a".repeat(1000),"prod").equals(QueueNames.name("https://api.example.com/"+"a".repeat(1000),"prod_")));
+  check(!QueueNames.name("https://api.example.com/"+"a".repeat(1000),"").equals(QueueNames.name("https://api.example.com/"+"a".repeat(999)+"b","")));
+  bad(()->QueueNames.name("https://user:password@api.example.com/x",""));
+  bad(()->QueueNames.name("file:///etc/passwd",""));
+  bad(()->QueueNames.name("https://api.example.com:99999/x",""));
+  bad(()->QueueNames.name("api.example.com/x",""));
+  bad(()->QueueNames.name("https://api.example.com/x","bad-prefix"));
+  bad(()->QueueNames.endpoint("\\n"));bad(()->QueueNames.endpoint(" "));bad(()->QueueNames.endpoint("https://api.example.com/x\\n"));
+  bad(()->QueueNames.endpoint("https://api.example.com/x"+(char)0x85));
+  check(QueueNames.endpoint("").isEmpty());
+  System.out.println("NAMES_OK");
+ }
  @SuppressWarnings("unchecked") static void settings() throws Exception {
   CollectorSettings.save(framework.Json.write(Map.of("rabbit",Map.of("password","fixture-secret"),"ding",Map.of("webhook","https://oapi.dingtalk.com/robot/send?access_token=fixture-token","secret","fixture-sign"))));
   Map<String,Object> pub=CollectorSettings.publicConfig();String publicText=framework.Json.write(pub);
@@ -168,6 +217,11 @@ public class Runner {
   CollectorSettings.save("{\\"limits\\":[{\\"targetApp\\":\\"com.fixture.app\\",\\"requestLimit\\":5,\\"restSeconds\\":10,\\"dailyLimit\\":20}]}");
   check(((Number)CollectorSettings.runtimePolicy("com.fixture.app").get("dailyLimit")).intValue()==20);
   check(((Number)CollectorSettings.runtimePolicy("com.other.app").get("dailyLimit")).intValue()==0);
+  bad(()->CollectorSettings.save("{\\"rabbit\\":{\\"queueMode\\":\\"bad\\"}}"));
+  bad(()->CollectorSettings.save("{\\"rabbit\\":{\\"queuePrefix\\":\\"bad-prefix\\"}}"));
+  CollectorSettings.save("{\\"rabbit\\":{\\"enabled\\":true,\\"host\\":\\"127.0.0.1\\",\\"username\\":\\"fixture\\",\\"queueMode\\":\\"url\\"}}");
+  check(CollectorDelivery.route("https://api.example.com/v1/detail?token=fixture").get("queueName").equals("api_example_com_v1_detail"));
+  bad(()->CollectorDelivery.route(""));
   denied(()->new Collector().get(),401);
   var users=framework.AuthManager.class.getDeclaredField("users");users.setAccessible(true);
   var user=new framework.AuthManager.User();user.username="fixture-admin";user.group="admin";((List<framework.AuthManager.User>)users.get(null)).add(user);
@@ -179,21 +233,24 @@ public class Runner {
         subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', str(ROOT / 'out'), '-d', str(cls.dir),
                         str(ROOT / 'framework/ApiException.java'), str(ROOT / 'framework/Json.java'),
                         str(ROOT / 'api/CollectorSettings.java'), str(ROOT / 'api/RabbitPublisher.java'),
+                        str(ROOT / 'api/QueueNames.java'),
                         str(ROOT / 'api/Collector.java'), str(ROOT / 'api/CollectorDelivery.java'), str(source)], check=True, capture_output=True)
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def peer(self, mode, success=False):
-        p = Peer(mode)
+    def peer(self, mode, success=False, queue=None):
+        p = Peer(mode, queue_name=queue)
         cp = __import__('os').pathsep.join([str(self.dir), str(ROOT / 'out')])
-        r = subprocess.run(['java', '-cp', cp, 'api.Runner', str(p.port), mode], cwd=self.dir, capture_output=True, text=True, timeout=8)
+        r = subprocess.run(['java', '-cp', cp, 'api.Runner', str(p.port), mode, *([queue] if queue else [])], cwd=self.dir, capture_output=True, text=True, timeout=8)
         p.finish()
         self.assertEqual(r.returncode, 0 if success else 2, r.stderr)
         self.assertEqual(r.stdout.strip(), 'CONFIRMED' if success else 'FAILED')
-        if mode != 'check':
+        if mode not in ('check', 'declare_error', 'declare_mismatch'):
             self.assertEqual(len(json.loads(p.body)['body']), 12000)
+        self.assertEqual(p.declared, bool(queue))
+        self.assertNotIn(b'fixture-query-secret', p.body)
 
     def test_fragmented_persistent_message_confirm(self): self.peer('ack', True)
     def test_connect_only_does_not_publish(self): self.peer('check', True)
@@ -204,6 +261,16 @@ public class Runner {
     def test_channel_error_is_failure(self): self.peer('close')
     def test_wrong_confirmation_tag(self): self.peer('badtag')
     def test_oversized_frame_rejected(self): self.peer('oversize')
+    def test_durable_automatic_queue_confirm(self): self.peer('ack', True, 'api_example_com_v1_detail')
+    def test_queue_declaration_failure_never_publishes(self): self.peer('declare_error', False, 'api_example_com_v1_detail')
+    def test_queue_declaration_mismatch_rejected(self): self.peer('declare_mismatch', False, 'api_example_com_v1_detail')
+    def test_auto_queue_lost_confirm_is_failure(self): self.peer('drop', False, 'api_example_com_v1_detail')
+    def test_frozen_route_survives_config_change(self): self.peer('delivery', True, 'api_example_com_v1_detail')
+    def test_endpoint_names_and_boundaries(self):
+        cp = __import__('os').pathsep.join([str(self.dir), str(ROOT / 'out')])
+        r = subprocess.run(['java', '-cp', cp, 'api.Runner', 'names'], cwd=self.dir, capture_output=True, text=True, timeout=8)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), 'NAMES_OK')
     def test_settings_privacy_validation_and_admin(self):
         cp = __import__('os').pathsep.join([str(self.dir), str(ROOT / 'out')])
         r = subprocess.run(['java', '-cp', cp, 'api.Runner', 'settings'], cwd=self.dir, capture_output=True, text=True, timeout=8)

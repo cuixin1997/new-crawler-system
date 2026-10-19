@@ -37,7 +37,7 @@ public class CollectionLive {
   Db.execute("SET FOREIGN_KEY_CHECKS=1");
  }
  static void broker(int port){
-  Map<String,Object> r=new LinkedHashMap<>();r.put("enabled",true);r.put("host","127.0.0.1");r.put("port",port);r.put("username","fixture");r.put("password","test-only");r.put("exchange","events");r.put("routingKey","captured");r.put("timeoutSeconds",2);
+  Map<String,Object> r=new LinkedHashMap<>();r.put("enabled",true);r.put("host","127.0.0.1");r.put("port",port);r.put("username","fixture");r.put("password","test-only");r.put("exchange","events");r.put("routingKey","captured");r.put("queueMode","fixed");r.put("queuePrefix","");r.put("timeoutSeconds",2);
   CollectorSettings.save(Json.write(Map.of("rabbit",r)));
  }
  static long task(String biz,int level,long parent){return TaskManager.taskSubmit("admin",true,"isolated-check",biz,level,parent,"{}",0,600);}
@@ -73,6 +73,15 @@ public class CollectionLive {
   synchronized(AuthManager.class){synchronized(Db.class){CollectionStore.allowReplay(root1);}}running(root1,2);
   broker(Integer.parseInt(args[4]));Map<String,Object> refresh=CollectionStore.upload("admin",token,"fixture",root1,2,"post-A","refresh","{\"title\":\"updated\"}","词A");ok(Boolean.TRUE.equals(refresh.get("confirmed")),"explicit rerun may update");
   ok(n(Db.cell("SELECT COUNT(*) FROM crawler_collection_resource WHERE collected=1"))==1,"refresh keeps permanent marker");
+  broker(Integer.parseInt(args[5]));Map<String,Object> auto=CollectorSettings.object(CollectorSettings.snapshot().get("rabbit"));auto.put("queueMode","url");auto.put("queuePrefix","prod");CollectorSettings.save(Json.write(Map.of("rabbit",auto)));
+  Map<String,Object> routed=CollectionStore.upload("admin",token,"fixture",raw,1,"","url-record","{\"title\":\"url\"}","","https://API.EXAMPLE.com:443/v1/detail?token=PRIVATE_QUERY#PRIVATE_FRAGMENT");
+  ok(Boolean.TRUE.equals(routed.get("confirmed"))&&"prod_api_example_com_v1_detail".equals(routed.get("queueName")),"URL-derived queue must confirm and return name");
+  String metadata=String.valueOf(Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE message_id=?",routed.get("messageId")));
+  ok(metadata.contains("api.example.com/v1/detail")&&!metadata.contains("PRIVATE_")&&!metadata.contains("test-only"),"only credential-free canonical endpoint may persist");
+  auto.put("queueMode","fixed");auto.put("queuePrefix","changed");auto.put("routingKey","other-fixed");CollectorSettings.save(Json.write(Map.of("rabbit",auto)));
+  Map<String,Object> sameRoute=CollectionStore.upload("admin",token,"fixture",raw,1,"","url-record","{\"title\":\"url\"}","","https://api.example.com/v1/detail?new=QUERY");
+  ok(Boolean.TRUE.equals(sameRoute.get("duplicate"))&&routed.get("queueName").equals(sameRoute.get("queueName")),"confirmed duplicate must retain frozen queue after config changes");
+  reject(()->CollectionStore.upload("admin",token,"fixture",raw,1,"","url-record","{\"title\":\"url\"}","","https://api.example.com/v2/detail"));
   AuthManager.logout(token);reject(()->CollectionStore.runtimeConfig("admin",token,root1));
   System.out.println("LIVE_CHECKS_OK "+checks);
  }
@@ -119,6 +128,7 @@ def main():
             print(run(['preflight'], folder, cp, env))
             isolated = True
             peers = [Peer('ack', expected_id=None, accept_timeout=30) for _ in range(4)]
+            peers.append(Peer('ack', expected_id=None, accept_timeout=30, queue_name='prod_api_example_com_v1_detail'))
             # Each later publisher starts after metadata SQL assertions. Allow peers to wait.
             for p in peers:
                 p.server.settimeout(25)
@@ -132,6 +142,10 @@ def main():
                 envelope = json.loads(p.body)
                 assert len(envelope['messageId']) == 64
                 assert envelope['level'] == 0
+            assert peers[-1].declared
+            auto_envelope = json.loads(peers[-1].body)
+            assert auto_envelope['sourceEndpoint'] == 'api.example.com/v1/detail'
+            assert auto_envelope['deliveryRoute']['queueName'] == 'prod_api_example_com_v1_detail'
         finally:
             if isolated:
                 print(run(['cleanup'], folder, cp, env))
