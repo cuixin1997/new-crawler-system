@@ -73,8 +73,11 @@ object HookReceiver {
         thread(name = "hook-receiver", isDaemon = true) {
             try {
                 while (!ss.isClosed) {
+                    // Snapshot before blocking: a stop during accept must not let an
+                    // already queued request acquire the post-stop generation.
+                    val connectionGeneration = HookRegistry.connectionGeneration()
                     val socket = try { ss.accept() } catch (_: Exception) { break }
-                    handle(socket)
+                    handle(socket, connectionGeneration)
                 }
             } finally {
                 synchronized(this) {
@@ -95,7 +98,7 @@ object HookReceiver {
         started = false
     }
 
-    private fun handle(socket: Socket) {
+    private fun handle(socket: Socket, connectionGeneration: Long) {
         if (!connectionSlots.tryAcquire()) {
             runCatching { socket.close() }
             return
@@ -139,7 +142,7 @@ object HookReceiver {
                     val json = JSONObject(String(body, Charsets.UTF_8))
                     val response: String
                     if (json.optString("type") == "sync") {
-                        HookRegistry.acknowledge(json)
+                        HookRegistry.acknowledge(json, connectionGeneration)
                         lastPingAt = System.currentTimeMillis()
                         response = HookRegistry.responseFor(json.optString("app")).toString()
                     } else if (json.optString("type") == "ping") {

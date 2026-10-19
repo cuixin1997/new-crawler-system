@@ -66,6 +66,12 @@ class RunContext(
         requireActive()
         return Capability.hook(this)
     }
+
+    /** Built-in native app commands are scoped to this task, including cached bridge instances. */
+    fun getApp(): Any {
+        requireActive()
+        return Capability.app(this) ?: error("APP 原生命令尚未初始化")
+    }
 }
 
 /** Startup code cannot claim/complete tasks or use UI automation. */
@@ -103,6 +109,10 @@ object Capability {
     fun hook(ctx: RunContext): Any? =
         if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge(HookRegistry.targetFor(ctx.bizCode)) else null
 
+    fun app(ctx: RunContext): AppCommands? = appContext?.let {
+        AppCommands(it, { !ctx.timeoutReached() }, { line -> ctx.log(line) }, HookRegistry.targetFor(ctx.bizCode))
+    }
+
     /** 运行前就绪检查：first=是否就绪，second=未就绪原因 */
     fun isReady(context: Context, cap: String): Pair<Boolean, String> = when (cap) {
         "accessibility" -> AccessibilityBridge.ready(context)
@@ -129,7 +139,7 @@ object PyRunner {
         if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
         python = Python.getInstance()
         val dir = File(context.filesDir, "runtime").apply { mkdirs() }
-        for (name in listOf("base_task.py", "pyrunner.py")) {
+        for (name in listOf("base_task.py", "native_app.py", "pyrunner.py")) {
             File(dir, name).outputStream().use { out ->
                 context.assets.open("python/$name").use { it.copyTo(out) }
             }
@@ -137,6 +147,9 @@ object PyRunner {
         val path = dir.absolutePath.replace("\\", "\\\\").replace("'", "\\'")
         val sys = python.getModule("sys")
         sys.get("path")!!.callAttr("insert", 0, path)
+        // Resolve built-ins before any business package is placed first on sys.path.
+        python.getModule("native_app")
+        python.getModule("base_task")
         initialized = true
     }
 

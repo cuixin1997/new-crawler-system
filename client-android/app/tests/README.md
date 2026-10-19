@@ -1,4 +1,34 @@
-# 启动流程离线回归
+# 安卓执行器回归
+
+## 内置应用命令
+
+在 `client-android/` 运行：
+
+```powershell
+python -X utf8 -m unittest discover -s app/tests -p test_native_app.py -v
+python -X utf8 app/tests/run_app_commands.py
+```
+
+Python 测试验证门面转发、异常和缓存；JVM 测试直接编译生产 `AppCommands.java` 与
+`NativeCommandRunner.java`，验证包名/受保护应用、前台确认、超时、任务取消、ROOT 迟到授权撤销、
+当前用户及重启预检。内部 ROOT 固定命令还在本机 POSIX shell 中执行守卫检查，但将 `id/am` 替换为测试输出，
+不会停止电脑或手机进程。以上不等于真机 ROOT 或无障碍验证。
+
+实体手机可另行构建 `:app:assembleDebug :app:assembleDebugAndroidTest`，安装两个 APK 后运行：
+
+```powershell
+adb -s DEVICE_SERIAL shell am instrument -w -e targetPackage com.xingin.xhs -e requireAccessibility true com.crawler.executor.test/com.crawler.executor.NativeCommandSmokeRunner
+adb -s DEVICE_SERIAL exec-out run-as com.crawler.executor cat files/native-command-smoke.json
+```
+
+必须先确认目标设备和没有执行中的云端任务。该检查会在执行器 UID 下通过真实 Chaquopy/BaseTask 调用全部应用方法，
+停止并重新打开指定目标，不清除数据、不创建平台任务；Instrumentation 会重启执行器进程，检查后应重新打开正常执行器。
+以 JSON 报告的 `passed` 和各项证据为准，不能只看 shell 退出码；没有无障碍确认时 `REQUESTED` 不代表目标已经进入前台。
+`requireAccessibility=true` 要求测试时无障碍已连接，且打开/重启必须取得前台确认；仅验证未连接的降级行为时才省略该参数。
+Runner 使用不抑制其他无障碍服务的 UiAutomation 标志；若系统因替换 APK 或测试重启将服务标为 crashed，
+应恢复执行器原有的无障碍连接后再测，并在测试结束后确认正常服务恢复。
+
+## 启动流程离线回归
 
 脚本包初始化另有 `python -X utf8 -m unittest discover -s app/tests -p test_script_init.py -v`，
 缓存与预加载生命周期运行 `python -X utf8 app/tests/run_script_bootstrap.py`，

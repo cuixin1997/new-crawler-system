@@ -8,9 +8,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- 仅查询脚本需要启动的小红书桌面入口；Android 11+ 有包可见性限制。 -->
+    <!-- 查询可启动的桌面应用，供内置应用命令解析；不申请 QUERY_ALL_PACKAGES。 -->
     <queries>
         <package android:name="com.xingin.xhs" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

@@ -12,6 +12,9 @@
 能力对象（按脚本包声明的 capabilities 提供，未声明/未就绪时访问会抛可读错误）：
     self.ui    无障碍操作（M3）
     self.hook  OkHttp HOOK 数据通道（M4）
+
+任务内置命令（无需额外 capabilities，由执行器的 Java 实现）：
+    self.app   打开/停止/重启应用与应用信息查询，仅在当前任务有效期内可用
 """
 
 import json
@@ -31,6 +34,7 @@ class BaseTask:
         except ValueError:
             self.params = {}
         self.timeout_seconds = ctx.getTimeoutSeconds()
+        self._native_app = None
 
     # ---- 日志（批量上报云端任务日志） ----
 
@@ -59,6 +63,14 @@ class BaseTask:
         )
 
     # ---- 能力对象 ----
+
+    @property
+    def app(self):
+        """应用命令包装器；懒加载并缓存，原生桥每次调用仍检查任务生命周期。"""
+        if self._native_app is None:
+            from native_app import NativeApp
+            self._native_app = NativeApp(self.ctx.getApp())
+        return self._native_app
 
     @property
     def ui(self):

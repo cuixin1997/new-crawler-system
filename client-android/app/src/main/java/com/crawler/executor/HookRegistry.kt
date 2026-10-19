@@ -15,6 +15,9 @@ object HookRegistry {
     private val owners = linkedMapOf<String, String>()
     private data class ProcessState(val app: String, val version: String, val seen: Long, val dropped: Long)
     private val processes = linkedMapOf<String, ProcessState>()
+    private var generation = 0L
+    private var minimumConnectionGeneration = 0L
+    private val invalidationBarriers = linkedMapOf<String, Long>()
     private var file: File? = null
     private var scope = ""
     private val packageName = Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")
@@ -34,6 +37,10 @@ object HookRegistry {
         knownApps.clear()
         owners.clear()
         processes.clear()
+        // Never reset the generation: an in-flight connection from the previous scope
+        // must not restore process state after an account/configuration switch.
+        minimumConnectionGeneration = ++generation
+        invalidationBarriers.clear()
         runCatching {
             val saved = file!!.takeIf { it.isFile && it.length() <= 2 * 1024 * 1024 } ?: return@runCatching
             val json = AtomicFile(saved).openRead().use { JSONObject(it.readBytes().toString(Charsets.UTF_8)) }
@@ -150,11 +157,17 @@ object HookRegistry {
     }
 
     @Synchronized
-    fun acknowledge(message: JSONObject) {
+    fun connectionGeneration(): Long = generation
+
+    @JvmOverloads
+    @Synchronized
+    fun acknowledge(message: JSONObject, connectionGeneration: Long = generation) {
         val app = message.optString("app")
         val pid = message.optLong("pid")
         val process = message.optString("process")
         if (!packageName.matches(app) || pid <= 0 || process.length > 256 || !message.optBoolean("mounted")) return
+        if (connectionGeneration < minimumConnectionGeneration
+            || connectionGeneration < (invalidationBarriers[app] ?: 0L)) return
         val key = "$app:$pid:$process"
         processes.remove(key)
         processes[key] = ProcessState(app, message.optString("ruleVersion"), System.nanoTime(),
@@ -167,6 +180,21 @@ object HookRegistry {
         val expected = responseFor(app).getString("version")
         val now = System.nanoTime()
         return processes.values.any { it.app == app && it.version == expected && now - it.seen < 15_000_000_000L }
+    }
+
+    /** A stopped process cannot prove that its replacement has mounted the current rules. */
+    @Synchronized
+    fun invalidateProcessState(app: String) {
+        processes.entries.removeAll { it.value.app == app }
+        invalidationBarriers.remove(app)
+        invalidationBarriers[app] = ++generation
+        while (invalidationBarriers.size > 128) {
+            // Bound history. Extreme churn conservatively rejects older connections
+            // for every package; new connections still capture the current generation.
+            val oldest = invalidationBarriers.entries.first()
+            minimumConnectionGeneration = maxOf(minimumConnectionGeneration, oldest.value)
+            invalidationBarriers.remove(oldest.key)
+        }
     }
 
     @Synchronized

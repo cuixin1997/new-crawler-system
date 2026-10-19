@@ -32,9 +32,37 @@ private fun post(json: JSONObject): String {
 private fun sync(app: String, version: String) = JSONObject().put("type", "sync").put("app", app)
     .put("pid", 42).put("process", app).put("mounted", true).put("ruleVersion", version)
 
+private fun confirmFreshSync(app: String, version: String) {
+    // An accept that began before invalidation conservatively rejects its first
+    // connection. The next regular sync captures the current generation.
+    repeat(3) {
+        post(sync(app, version))
+        if (HookRegistry.ready(app)) return
+    }
+    error("fresh connections did not restore readiness")
+}
+
 private fun mirror(app: String, path: String, id: String) = JSONObject().put("type", "req").put("app", app)
     .put("pid", 42).put("process", app).put("id", id).put("request", JSONObject().put("url", "https://api.example.com$path"))
     .put("response", JSONObject().put("body", "中文镜像"))
+
+/** Leave the HTTP body incomplete so the connection is accepted before invalidation. */
+private class PendingSync(json: JSONObject) : AutoCloseable {
+    private val socket = Socket("127.0.0.1", HookReceiver.PORT).apply { soTimeout = 5000 }
+    private val bytes = json.toString().toByteArray(Charsets.UTF_8)
+    init {
+        socket.getOutputStream().apply {
+            write("POST /hook HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray())
+            write(bytes, 0, 1)
+            flush()
+        }
+    }
+    fun finish() {
+        socket.getOutputStream().apply { write(bytes, 1, bytes.size - 1); flush() }
+        verify(socket.getInputStream().readBytes().toString(Charsets.UTF_8).startsWith("HTTP/1.1 200"), "late sync receives current rules")
+    }
+    override fun close() = socket.close()
+}
 
 fun main(args: Array<String>) {
     val directory = File(args[0])
@@ -49,6 +77,25 @@ fun main(args: Array<String>) {
             HookRegistry.open(directory, "scope-b")
             verify(HookRegistry.targetFor("biz") == null, "another account/subscription cannot restore prior package")
             verify(HookRegistry.responseFor("com.demo.app").getJSONArray("rules").length() == 0, "old target receives disable snapshot")
+        }
+        "lifecycle" -> {
+            val scoped = File(directory, "lifecycle")
+            val app = "com.scope.app"
+            HookRegistry.open(scoped, "first")
+            val version = HookRegistry.responseFor(app).getString("version")
+            val epoch = HookRegistry.connectionGeneration()
+            HookReceiver.start()
+            try {
+                PendingSync(sync(app, version)).use { previousScope ->
+                    post(JSONObject().put("type", "ping"))
+                    HookRegistry.open(scoped, "second")
+                    verify(HookRegistry.connectionGeneration() > epoch, "scope reset advances the generation monotonically")
+                    previousScope.finish()
+                    verify(!HookRegistry.ready(app), "in-flight connection cannot restore process state across scope reset")
+                }
+                confirmFreshSync(app, version)
+                verify(HookRegistry.ready(app), "new scope accepts a fresh connection")
+            } finally { HookReceiver.stop() }
         }
         else -> {
             HookRegistry.open(directory, "scope-a")
@@ -71,6 +118,49 @@ fun main(args: Array<String>) {
                 verify(!HookRegistry.ready("com.demo.app"), "old revision acknowledgement is not readiness")
                 post(sync("com.demo.app", expected.getString("version")))
                 verify(HookRegistry.ready("com.demo.app"), "matching mounted revision confirms readiness")
+                val otherVersion = HookRegistry.responseFor("com.other.app").getString("version")
+                post(sync("com.other.app", otherVersion))
+                verify(HookRegistry.ready("com.other.app"), "other process acknowledged independently")
+                HookRegistry.invalidateProcessState("com.demo.app")
+                verify(!HookRegistry.ready("com.demo.app"), "stopped process acknowledgement cannot confirm replacement injection")
+                verify(HookRegistry.ready("com.other.app"), "stopping one package preserves another process acknowledgement")
+                verify(HookRegistry.targetFor("biz") == "com.demo.app", "stopping target preserves script ownership")
+                verify(HookRegistry.responseFor("com.demo.app").toString() == expected.toString(), "stopping target preserves rule snapshot")
+                confirmFreshSync("com.demo.app", expected.getString("version"))
+                verify(HookRegistry.ready("com.demo.app"), "new process acknowledgement restores readiness")
+                PendingSync(sync("com.demo.app", expected.getString("version"))).use { old ->
+                    PendingSync(sync("com.other.app", otherVersion)).use { other ->
+                        // The accept loop is sequential: this completed third connection
+                        // proves both earlier sockets captured their generations already.
+                        post(JSONObject().put("type", "ping"))
+                        HookRegistry.invalidateProcessState("com.demo.app")
+                        old.finish()
+                        verify(!HookRegistry.ready("com.demo.app"), "old socket cannot restore a stopped PID acknowledgement")
+                        other.finish()
+                        verify(HookRegistry.ready("com.other.app"), "target invalidation preserves another package's in-flight socket")
+                    }
+                }
+                confirmFreshSync("com.demo.app", expected.getString("version"))
+                verify(HookRegistry.ready("com.demo.app"), "new connection can confirm even when PID is reused")
+                HookRegistry.set("fresh", declaration("com.fresh.app", "/feed"))
+                val freshVersion = HookRegistry.responseFor("com.fresh.app").getString("version")
+                PendingSync(sync("com.fresh.app", freshVersion)).use { first ->
+                    post(JSONObject().put("type", "ping"))
+                    HookRegistry.invalidateProcessState("com.fresh.app")
+                    first.finish()
+                    verify(!HookRegistry.ready("com.fresh.app"), "first acknowledgement delayed across stop is rejected")
+                }
+                confirmFreshSync("com.fresh.app", freshVersion)
+                verify(HookRegistry.ready("com.fresh.app"), "fresh process can acknowledge through a new connection")
+                HookRegistry.disable("fresh")
+                val oldScopeEpoch = HookRegistry.connectionGeneration()
+                for (i in 0..128) HookRegistry.invalidateProcessState("com.churn.app$i")
+                val overflowApp = "com.overflow.app"
+                val overflowVersion = HookRegistry.responseFor(overflowApp).getString("version")
+                HookRegistry.acknowledge(sync(overflowApp, overflowVersion), oldScopeEpoch)
+                verify(!HookRegistry.ready(overflowApp), "bounded invalidation history conservatively rejects stale epochs")
+                confirmFreshSync(overflowApp, overflowVersion)
+                verify(HookRegistry.ready(overflowApp), "new connections remain usable after history overflow")
                 post(mirror("com.demo.app", "/feed", "same"))
                 post(mirror("com.demo.app", "/feed", "same"))
                 post(mirror("com.demo.app", "/unselected", "unselected"))

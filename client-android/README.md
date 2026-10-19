@@ -128,6 +128,65 @@ ROOT 命令还会在写设置前检查请求有效期，超时后才放行的授
 脚本超时后执行器会回报失败，并等待旧 Python 线程自行退出才领取下一任务。
 Chaquopy 线程不能安全强杀，长循环应定期检查 `self.timeout_reached()` 并及时结束。
 
+### 内置应用命令（`self.app`）
+
+应用命令由执行器中的 Java `AppCommands` 实现，Python 通过 `BaseTask.app` 调用，无需在脚本中拼接 shell 命令，
+也不需要额外声明 capabilities。该对象只提供给正在执行的任务，`init.py` 初始化上下文仍只有 `getBizCode/log`。
+可在页面类通过 `self.task.app` 使用同一个对象。缓存 `self.app` 不会延长权限：每次原生调用仍检查任务是否已取消或超时。
+
+```python
+from base_task import BaseTask
+
+class AppTask(BaseTask):
+    def run(self):
+        package = "com.xingin.xhs"
+        if not self.app.is_installed(package):
+            raise RuntimeError("尚未安装小红书")
+        result = self.app.open(package, timeout=15)
+        if not result["foregroundConfirmed"]:
+            raise RuntimeError("打开请求已接受，但尚未确认小红书进入前台")
+        self.log(self.app.info(package))
+        return {"package": self.app.foreground_package()}
+
+TaskClass = AppTask
+```
+
+| Python 方法 | 默认超时 | 返回值与行为 |
+|---|---|---|
+| `open(package_name, timeout=15)` | 15 秒 | 打开桌面入口；返回状态字典，包括 `requestAccepted`、`foregroundConfirmed`、`hookReady` |
+| `stop(package_name, timeout=10)` | 10 秒 | ROOT 强停指定应用；成功返回 `stoppedConfirmed` 和 `evidence="packageStoppedFlag"`；保留应用数据 |
+| `restart(package_name, timeout=20)` | 20 秒 | 在同一个总超时内先强停，再打开；返回前台和 HOOK 确认状态 |
+| `is_installed(package_name)` | — | 返回当前 Android 用户下是否已安装的布尔值 |
+| `foreground_package()` | — | 返回无障碍活动窗口包名；未连接或窗口不确定时返回空字符串 |
+| `wait_foreground(package_name, timeout=15)` | 15 秒 | 等待指定应用进入无障碍活动窗口，超时返回 `False` |
+| `info(package_name)` | — | 返回应用信息字典；未安装时正常返回 `installed=False` |
+
+`open/stop/restart/info` 返回的字典都包含 `ok/code/message/package`。
+有超时参数的方法接受 1~120 秒；重启的停止和打开共用同一个总预算。
+原生返回 `ok=False` 时 Python 会抛出包含错误码与原因的 `RuntimeError`，不可把它当作成功字典继续执行。
+原生异常与任务取消同样会向脚本传播。
+
+`requestAccepted=True` 表示 Android 已接受启动请求；只有 `foregroundConfirmed=True` 才说明无障碍活动窗口确认了目标包名，
+这仍不能代替页面节点检查。前台确认需要无障碍已连接；厂商后台打开界面限制仍会影响实际结果。
+初始化配置了 HOOK 目标时，打开该目标还会等待规则确认，并通过 `hookReady` 报告；未配置相应目标时该字段为 `None`。
+规则确认不是目标接口已收到实际镜像的证据。
+
+`stop/restart` 需要 ROOT 授权，且保护执行器自身与关键系统包。
+`stoppedConfirmed=True` 的证据是系统记录的强停标志，不保证共享 UID 或厂商系统行为下所有相关 PID 都永久消失。
+该接口只接受应用包名，不提供任意 shell 命令入口。原有 `self.ui.launch_app(...)` 等方法继续兼容。
+
+APP 内部的 Java 代码也可使用同一原生对象，例如在任务的后台线程中调用：
+
+```java
+AppCommands commands = (AppCommands) runContext.getApp();
+String resultJson = commands.openApp("com.xingin.xhs", 15);
+// commands.stopApp(packageName, 10);
+// commands.restartApp(packageName, 20);
+```
+
+Python 脚本入口仍是 `TaskClass`；上述 Java 示例供 APP 源码调用。停止成功会使旧进程的 HOOK 确认失效，
+重启后须重新收到确认；初始化拦截规则不受影响。重启前会检查桌面入口，不会先停止已知无法启动的应用。
+
 ## HOOK 伴生模块（:xposed）部署
 
 模块用 libxposed API 102（编译依赖 `io.github.libxposed:api:102.0.0`），需支持该 API 的框架（如 Vector）；旧版 LSPosed 1.x 不作为兼容目标。

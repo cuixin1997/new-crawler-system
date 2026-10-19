@@ -179,3 +179,18 @@ python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
 手机自动热更新到 v9，私有 meta 中的包指纹与云端一致，初始化日志显示 URL 规则已恢复，执行器规则缓存包含 com.xingin.xhs 的六条路径。确认当时没有运行中的该业务任务后冷启动小红书，目标进程日志确认模块加载与 OkHttp3 镜像挂载；目标 APP 私有模块缓存中的六条路径、2 MiB 正文上限与脚本一致，规则版本为 `2030b6af816e6359446fc8bd53a7f54d4cdc8b500408693f8c7171b8dbca8631`。
 
 本次未主动创建或运行新采集任务，不把手机上先前 v8 的任务成功记录当作 v9 真实采集验证。发布、手机指纹、模块规则与真机日志截图证据仅留在已忽略的 `backend/out/xhs-sofa-publication-20261019/`，不保存登录令牌或口令。
+
+## 10. 2026-10-19 APP 内置 Java 应用命令
+
+- 新增原生 `AppCommands.java`，任务内经 `RunContext.getApp()` / Python `self.app` 使用；Java 可直接调用。支持打开、ROOT 强停、重启、安装检查、前台包名/等待、应用信息七种方法，编辑器提供对应补全。任务脚本仍用 Python `TaskClass`，无需新增 capability；初始化上下文不提供应用操作。
+- 每次调用与等待检查任务有效期，缓存门面不延长生命周期。ROOT 仅运行固定的当前用户 `am force-stop`，校验包名、拒绝执行器/伴生模块/系统应用/其他用户，并以私有令牌与过期守卫撤销迟到授权；不提供任意 shell，不清除应用数据。动作/等待须在后台线程调用，超时为 1~120 秒，重启的停止和打开共用总预算。
+- `requestAccepted` 与 `foregroundConfirmed` 分开；无障碍未连接只可报告 REQUESTED，不能当作目标进入前台。停止的证据为 `packageStoppedFlag`，未逐个枚举或保证所有相关 PID 永久消失。重启在强停前预检桌面启动入口。
+- 强停成功仅使目标包的运行时 HOOK 确认失效，保留初始化规则。接收端在阻塞 accept 前记录连接代次，拒绝停止前旧连接迟到的确认，包括此前未登记的 PID；新连接可重新确认。历史有界为 128 个包，溢出保守拒绝旧连接；scope 切换同样禁止旧连接恢复就绪。不改变模块线上协议，目标模块 2 秒同步可重新确认。
+
+本次验证：Python 门面与初始化 14 例、原生命令 JVM 回归、HOOK 连接/缓存/作用域/生命周期共 86 项均通过；前端构建与安卓 `:app:assembleDebug :app:assembleDebugAndroidTest --offline --no-daemon` 最终构建通过，没有新增依赖或后端框架改动。首次构建测试包时在线补齐了工程既有传递依赖的本地缓存。
+
+重新确认实体小米 13 且没有运行中云端任务，覆盖安装执行器；安装后 SHA256 与最终 APK 一致，为 `430cb2cf33f81ca0580f6f21b5d4168da5ec7ef4e43cbcd480c59478158214e4`。使用临时 Instrumentation 包在执行器 UID 下经过真实 Chaquopy/BaseTask 调用七种方法：最终 24 项检查全通过，打开/重启均确认小红书进入前台，停止/重启均确认系统强停标志。未创建或发布平台任务，未改动 xhs_sofa v9，也不把本次应用命令验证当作新业务抓取验证。
+
+测试环境记录：首轮无障碍未绑定，单独停止的一次 10 秒请求超时，后续重启成功；第二轮恢复连接后应用方法均成功，但开始时的连接前置检查仍失败。系统把安装/Instrumentation 重启后的执行器无障碍标记为 crashed；只移除并恢复原有列表里的执行器组件、保留其他项后，最终一轮连接与前台检查全通过。Runner 使用不抑制无障碍的 UiAutomation 标志，仍需核对实际绑定。测试包已卸载，临时源文件已清理。
+
+恢复时不能用裸 `am start-foreground-service ... START` 替代 APP 的 `TaskLoopService.start()`：裸命令不记录 `desiredRunning`，被拒绝时曾触发一次前台服务超时。已恢复正常 APP，结束核对无障碍绑定、执行器前台服务、后端 `/docs` 与 `/ui/` HTTP 200。仅为当次状态，不承诺常驻。报告、指纹与截图只保存在已忽略的 `backend/out/native-commands-20261019/`。

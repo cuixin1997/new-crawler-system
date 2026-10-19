@@ -32,6 +32,7 @@ const TASK_MEMBERS = [
   ['run', 'run()', '任务主体'],
   ['ui', 'ui', '无障碍能力（需声明 accessibility）'],
   ['hook', 'hook', 'OkHttp HOOK 能力（需声明 hook）'],
+  ['app', 'app', '内置应用命令（Java 实现，仅任务期间可用）'],
 ];
 const UI_MEMBERS = [
   ['click_text', 'click_text("${1:文本}")', '按文本点击'],
@@ -54,6 +55,15 @@ const HOOK_MEMBERS = [
   ['clear', 'clear()', '清空旧镜像'],
   ['stats', 'stats()', '查看镜像统计'],
   ['await_ready', 'await_ready(${1:15})', '等待目标 APP 确认当前 HOOK 规则'],
+];
+const APP_MEMBERS = [
+  ['open', 'open("${1:com.example.app}", timeout=${2:15})', '打开应用；返回请求接受、前台和 HOOK 确认状态'],
+  ['stop', 'stop("${1:com.example.app}", timeout=${2:10})', 'ROOT 强停应用并检查系统强停标志，不清除数据'],
+  ['restart', 'restart("${1:com.example.app}", timeout=${2:20})', 'ROOT 强停后打开应用；使用同一个总超时'],
+  ['is_installed', 'is_installed("${1:com.example.app}")', '当前 Android 用户是否安装此应用'],
+  ['foreground_package', 'foreground_package()', '无障碍活动窗口包名，无法确认时为空'],
+  ['wait_foreground', 'wait_foreground("${1:com.example.app}", timeout=${2:15})', '等待指定应用出现在无障碍活动窗口；超时返回 False'],
+  ['info', 'info("${1:com.example.app}")', '查询应用信息字典，未安装时 installed=False'],
 ];
 const INIT_MEMBERS = [
   ['getBizCode', 'getBizCode()', '当前初始化脚本的业务编码'],
@@ -168,13 +178,14 @@ export default function ScriptCodeEditor({ path, value, files, onChange, onSave,
             insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
           })) };
         }
-        const memberMatch = before.match(/\b(self\.task|self|task)\.(ui\.|hook\.)?\w*$/);
+        const memberMatch = before.match(/\b(self\.task|self|task)\.(ui\.|hook\.|app\.)?\w*$/);
         if (memberMatch) {
           const current = enclosingClass(model, position.lineNumber);
           const taskReceiver = memberMatch[1] !== 'self' || /\bBaseTask\b/.test(current?.bases || '');
           if (taskReceiver) {
             const members = memberMatch[2] === 'ui.' ? UI_MEMBERS
-              : memberMatch[2] === 'hook.' ? HOOK_MEMBERS : TASK_MEMBERS;
+              : memberMatch[2] === 'hook.' ? HOOK_MEMBERS
+              : memberMatch[2] === 'app.' ? APP_MEMBERS : TASK_MEMBERS;
             return { suggestions: members.map(([label, insertText, detail]) => ({
               label, kind: monaco.languages.CompletionItemKind.Method, insertText, detail, range,
               insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,

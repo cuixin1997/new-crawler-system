@@ -23,6 +23,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        // Platform Instrumentation runner: no AndroidX/JUnit dependency is required.
+        testInstrumentationRunner = "com.crawler.executor.NativeCommandSmokeRunner"
         // arm64-v8a=真机，x86_64=模拟器
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
