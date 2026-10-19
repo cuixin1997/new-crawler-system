@@ -258,6 +258,8 @@ class TaskLoopService : Service() {
                 check(result.connected) { result.message }
             }
             if (!loopFlag.get()) return
+            RootMode.awaitReady(applicationContext)
+            if (!loopFlag.get()) return
             RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
             val device = cfg.deviceName.ifBlank { cfg.username }
             val client = CloudClient(cfg.serverUrl)

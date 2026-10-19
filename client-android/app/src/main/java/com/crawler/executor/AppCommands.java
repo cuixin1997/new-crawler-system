@@ -20,6 +20,7 @@ import java.net.URISyntaxException;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** Native application operations for Java callers and the task's Python facade. */
@@ -30,6 +31,7 @@ public final class AppCommands {
     private final Consumer<String> logger;
     private final String hookTarget;
     private final NativeCommandRunner runner;
+    private final Supplier<NativeCommandRunner.Result> rootMode;
 
     public AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget) {
         this(context, active, logger, hookTarget, new NativeCommandRunner(context, active));
@@ -37,11 +39,17 @@ public final class AppCommands {
 
     AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget,
                 NativeCommandRunner runner) {
+        this(context, active, logger, hookTarget, runner, RootMode::current);
+    }
+
+    AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget,
+                NativeCommandRunner runner, Supplier<NativeCommandRunner.Result> rootMode) {
         this.context = Objects.requireNonNull(context).getApplicationContext();
         this.active = Objects.requireNonNull(active);
         this.logger = Objects.requireNonNull(logger);
         this.hookTarget = hookTarget;
         this.runner = Objects.requireNonNull(runner);
+        this.rootMode = Objects.requireNonNull(rootMode);
     }
 
     public String openApp(String pkg) { return openApp(pkg, 15); }
@@ -158,10 +166,8 @@ public final class AppCommands {
         checkActive();
         if (System.nanoTime() >= deadline) return openResult(false, "COMMAND_TIMEOUT", "启动应用等待时间已用尽", pkg, false, false, null);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-        // Keep enough of the shared budget for an ordinary launch when ROOT is absent.
-        long now = System.nanoTime();
-        long rootDeadline = now + Math.min(1_500_000_000L, Math.max(0L, (deadline - now) / 4L));
-        NativeCommandRunner.Result root = runner.probeRoot(rootDeadline);
+        // The APP startup records the mode once; application commands only read that flag.
+        NativeCommandRunner.Result root = rootMode.get();
         checkActive();
         String method = root.success ? "ROOT" : "INTENT";
         AccessibilityBridge service = AccessibilityBridge.Companion.instance();

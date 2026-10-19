@@ -75,6 +75,7 @@ object RootAccessibility {
             reader.join(500)
             val output = synchronized(captured) { captured.toString("UTF-8") }
             val markers = output.lineSequence().map(String::trim).toSet()
+            if (ROOT_OK in markers) RootMode.rootGranted()
             if (EXPIRED in markers) {
                 return Result(false, "ROOT 授权已超过等待时间，本次未修改无障碍设置，请重试")
             }

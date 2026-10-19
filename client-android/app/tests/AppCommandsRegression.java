@@ -53,7 +53,7 @@ public final class AppCommandsRegression {
         final AppContext context;
         int calls;
         StopRunner(AppContext context, AtomicBoolean active) { super(context, active::get); this.context = context; }
-        @Override Result probeRoot(long deadline) { return new Result(false, "ROOT_DENIED", "denied by test"); }
+        @Override Result probeRoot(long deadline) { throw new AssertionError("launch must read cached ROOT mode, never probe"); }
         @Override Result forceStop(String pkg, int user, long deadline) {
             calls++; require(user == android.os.Process.myUid() / 100000, "wrong user");
             context.packages.apps.get(pkg).flags |= ApplicationInfo.FLAG_STOPPED;
@@ -64,15 +64,19 @@ public final class AppCommandsRegression {
         final AppContext context;
         Result probeResult = new Result(true, "ROOT_AVAILABLE", "available");
         Result launchResult = new Result(true, "LAUNCH_REQUESTED", "requested");
-        int probes, starts, stops;
-        long probeBegan, probeDeadline, startDeadline, stopDeadline;
+        int probes, modeReads, starts, stops;
+        long startDeadline, stopDeadline;
         boolean reveal = true;
-        Runnable onProbe, onStart, onStop;
+        Runnable onMode, onStart, onStop;
         Intent lastIntent;
         LaunchRunner(AppContext context, AtomicBoolean active) { super(context, active::get); this.context = context; }
         @Override Result probeRoot(long deadline) {
-            probes++; probeBegan = System.nanoTime(); probeDeadline = deadline;
-            if (onProbe != null) onProbe.run();
+            probes++;
+            throw new AssertionError("launch must not perform a ROOT probe");
+        }
+        Result cachedRootMode() {
+            modeReads++;
+            if (onMode != null) onMode.run();
             return probeResult;
         }
         @Override Result startActivity(Intent intent, int user, long deadline) {
@@ -207,7 +211,7 @@ public final class AppCommandsRegression {
         rootFirstLaunch(context, active, logs);
         rootLaunchLifecycle(context, active);
         shellGuards(context.files);
-        System.out.println("AppCommands regression passed: ROOT-first launch/fallback, intent URI/guards, launch evidence, hook gate, protected packages, current user, cancellation and shared deadlines");
+        System.out.println("AppCommands regression passed: cached ROOT mode without launch probes, intent URI/guards, launch evidence, hook gate, protected packages, current user, cancellation and shared deadlines");
     }
 
     static void rootLifecycle(AppContext context, AtomicBoolean active) throws Exception {
@@ -248,19 +252,17 @@ public final class AppCommandsRegression {
         AccessibilityBridge service = new AccessibilityBridge();
         AccessibilityBridge.instance = service;
         LaunchRunner root = new LaunchRunner(context, active);
-        AppCommands commands = new AppCommands(context, active::get, logs::add, null, root);
+        AppCommands commands = new AppCommands(context, active::get, logs::add, null, root, root::cachedRootMode);
         JSONObject opened = json(commands.openApp(TARGET, 4));
         require(opened.getBoolean("ok") && opened.getBoolean("foregroundConfirmed")
                 && "ROOT".equals(opened.getString("launchMethod")), "available ROOT not preferred");
-        require(!opened.has("rootFallbackReason") && root.starts == 1 && root.probes == 1
+        require(!opened.has("rootFallbackReason") && root.starts == 1 && root.probes == 0 && root.modeReads >= 1
                 && context.starts == 0 && service.starts == 0, "ROOT launch also sent an Intent");
         require(TARGET.equals(root.lastIntent.packageName) && root.lastIntent.component != null
                 && root.lastIntent.categories.contains(Intent.CATEGORY_LAUNCHER)
                 && (root.lastIntent.flags & Intent.FLAG_ACTIVITY_NEW_TASK) != 0
                 && (root.lastIntent.flags & Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) != 0,
                 "ROOT path lost launcher component/category/package/flags");
-        require(root.probeDeadline - root.probeBegan <= 1_020_000_000L
-                && root.probeDeadline < root.startDeadline, "probe consumed more than a quarter of launch deadline");
         String link = "xhsdiscover://item/root-link?from=script";
         JSONObject url = json(commands.openUrl(TARGET, link, 4));
         require("ROOT".equals(url.getString("launchMethod")) && url.getBoolean("foregroundConfirmed")
@@ -268,34 +270,41 @@ public final class AppCommandsRegression {
                 && TARGET.equals(root.lastIntent.packageName) && Intent.ACTION_VIEW.equals(root.lastIntent.action),
                 "ROOT URL launch lost data/scoping or overclaimed business navigation");
         commands.openApp(TARGET, 120);
-        require(root.probeDeadline - root.probeBegan <= 1_520_000_000L, "ROOT probe exceeded 1.5 second cap");
+        for (int i = 0; i < 3; i++) {
+            require(json(commands.openApp(TARGET, 4)).getBoolean("ok"), "repeated cached-root open failed");
+            require(json(commands.openUrl(TARGET, link, 4)).getBoolean("ok"), "repeated cached-root URL failed");
+            require(json(commands.restartApp(TARGET, 4)).getBoolean("ok"), "repeated cached-root restart failed");
+        }
+        require(root.probes == 0 && root.modeReads >= 12 && root.stops == 3,
+                "repeated open/open_url/restart performed another ROOT probe");
 
         AccessibilityBridge.instance = null;
         JSONObject unconfirmed = json(commands.openApp(TARGET, 4));
         require("ROOT".equals(unconfirmed.getString("launchMethod")) && "REQUESTED".equals(unconfirmed.getString("code"))
                 && !unconfirmed.getBoolean("foregroundConfirmed"), "ROOT exit status claimed foreground without accessibility");
         AccessibilityBridge.instance = service;
-        for (String reason : Arrays.asList("ROOT_DENIED", "ROOT_UNAVAILABLE", "ROOT_CHECK_TIMEOUT")) {
+        for (String reason : Arrays.asList("ROOT_NOT_CHECKED", "ROOT_DENIED", "ROOT_UNAVAILABLE", "ROOT_CHECK_TIMEOUT")) {
             LaunchRunner unavailable = new LaunchRunner(context, active);
-            unavailable.probeResult = new NativeCommandRunner.Result(false, reason, "probe did not grant ROOT");
+            unavailable.probeResult = new NativeCommandRunner.Result(false, reason, "cached ROOT mode unavailable");
             int serviceStarts = service.starts;
-            AppCommands fallback = new AppCommands(context, active::get, logs::add, null, unavailable);
+            AppCommands fallback = new AppCommands(context, active::get, logs::add, null, unavailable, unavailable::cachedRootMode);
             JSONObject result = json(fallback.openApp(TARGET, 4));
             require(result.getBoolean("ok") && "INTENT".equals(result.getString("launchMethod"))
-                    && reason.equals(result.getString("rootFallbackReason")), "probe failure did not fall back: " + reason);
-            require(unavailable.probes == 1 && unavailable.starts == 0 && service.starts == serviceStarts + 1,
-                    "probe fallback launched twice");
+                    && reason.equals(result.getString("rootFallbackReason")), "cached non-root mode did not use Intent: " + reason);
+            require(unavailable.probes == 0 && unavailable.modeReads >= 1 && unavailable.starts == 0 && service.starts == serviceStarts + 1,
+                    "cached Intent path probed ROOT or launched twice");
             JSONObject fallbackUrl = json(fallback.openUrl(TARGET, link, 4));
             require("INTENT".equals(fallbackUrl.getString("launchMethod")) && reason.equals(fallbackUrl.getString("rootFallbackReason"))
                     && link.equals(service.lastIntent.data.toString()) && !fallbackUrl.getBoolean("businessPageConfirmed"),
                     "URL probe fallback lost URI or navigation semantics");
+            require(unavailable.probes == 0 && unavailable.modeReads >= 2, "cached URL path performed a ROOT probe");
         }
 
         for (String failureCode : Arrays.asList("ROOT_DENIED", "ROOT_UNAVAILABLE", "LAUNCH_FAILED", "LAUNCH_UNCONFIRMED", "COMMAND_TIMEOUT")) {
             LaunchRunner failed = new LaunchRunner(context, active);
             failed.launchResult = new NativeCommandRunner.Result(false, failureCode, "ROOT launch did not complete");
             int serviceStarts = service.starts, contextStarts = context.starts;
-            JSONObject result = json(new AppCommands(context, active::get, logs::add, null, failed).openApp(TARGET, 4));
+            JSONObject result = json(new AppCommands(context, active::get, logs::add, null, failed, failed::cachedRootMode).openApp(TARGET, 4));
             require(!result.getBoolean("ok") && failureCode.equals(result.getString("code"))
                     && "ROOT".equals(result.getString("launchMethod")) && !result.has("rootFallbackReason"),
                     "ROOT start failure was hidden: " + failureCode);
@@ -305,26 +314,26 @@ public final class AppCommandsRegression {
 
         LaunchRunner cancelledProbe = new LaunchRunner(context, active);
         cancelledProbe.probeResult = new NativeCommandRunner.Result(false, "ROOT_DENIED", "denied");
-        cancelledProbe.onProbe = () -> active.set(false);
+        cancelledProbe.onMode = () -> active.set(false);
         int startsBeforeCancellation = service.starts + context.starts;
         try {
-            new AppCommands(context, active::get, logs::add, null, cancelledProbe).openApp(TARGET, 4);
-            throw new AssertionError("probe cancellation fell back");
+            new AppCommands(context, active::get, logs::add, null, cancelledProbe, cancelledProbe::cachedRootMode).openApp(TARGET, 4);
+            throw new AssertionError("cached mode read ignored cancellation");
         } catch (CancellationException expected) { } finally { active.set(true); }
         require(cancelledProbe.starts == 0 && service.starts + context.starts == startsBeforeCancellation,
                 "cancelled probe launched an activity");
         LaunchRunner throwingProbe = new LaunchRunner(context, active);
-        throwingProbe.onProbe = () -> { throw new CancellationException("cancelled by probe"); };
+        throwingProbe.onMode = () -> { throw new CancellationException("cancelled while reading cached mode"); };
         try {
-            new AppCommands(context, active::get, logs::add, null, throwingProbe).openApp(TARGET, 4);
-            throw new AssertionError("probe cancellation exception fell back");
+            new AppCommands(context, active::get, logs::add, null, throwingProbe, throwingProbe::cachedRootMode).openApp(TARGET, 4);
+            throw new AssertionError("cached mode cancellation exception fell back");
         } catch (CancellationException expected) { }
         require(throwingProbe.starts == 0 && service.starts + context.starts == startsBeforeCancellation,
                 "cancelled probe exception launched an activity");
         LaunchRunner cancelledStart = new LaunchRunner(context, active);
         cancelledStart.onStart = () -> active.set(false);
         try {
-            new AppCommands(context, active::get, logs::add, null, cancelledStart).openApp(TARGET, 4);
+            new AppCommands(context, active::get, logs::add, null, cancelledStart, cancelledStart::cachedRootMode).openApp(TARGET, 4);
             throw new AssertionError("ROOT start ignored task expiry");
         } catch (CancellationException expected) { } finally { active.set(true); }
         require(cancelledStart.starts == 1 && service.starts + context.starts == startsBeforeCancellation,
@@ -332,35 +341,34 @@ public final class AppCommandsRegression {
 
         LaunchRunner exhausted = new LaunchRunner(context, active);
         exhausted.probeResult = new NativeCommandRunner.Result(false, "ROOT_CHECK_TIMEOUT", "timed out");
-        exhausted.onProbe = () -> {
+        exhausted.onMode = () -> {
             try { Thread.sleep(1100); } catch (InterruptedException interrupted) { throw new RuntimeException(interrupted); }
         };
-        JSONObject late = json(new AppCommands(context, active::get, logs::add, null, exhausted).openApp(TARGET, 1));
+        JSONObject late = json(new AppCommands(context, active::get, logs::add, null, exhausted, exhausted::cachedRootMode).openApp(TARGET, 1));
         require("COMMAND_TIMEOUT".equals(late.getString("code")) && exhausted.starts == 0
                 && service.starts + context.starts == startsBeforeCancellation, "expired command launched through fallback");
         LaunchRunner restart = new LaunchRunner(context, active);
         restart.onStop = () -> {
             try { Thread.sleep(80); } catch (InterruptedException interrupted) { throw new RuntimeException(interrupted); }
         };
-        JSONObject restarted = json(new AppCommands(context, active::get, logs::add, null, restart).restartApp(TARGET, 2));
+        JSONObject restarted = json(new AppCommands(context, active::get, logs::add, null, restart, restart::cachedRootMode).restartApp(TARGET, 2));
         require(restarted.getBoolean("ok") && restarted.getBoolean("stoppedConfirmed")
                 && "ROOT".equals(restarted.getString("launchMethod")) && restart.stops == 1 && restart.starts == 1,
                 "restart did not use ROOT launch after stop");
-        require(restart.stopDeadline == restart.startDeadline && restart.probeDeadline < restart.startDeadline,
+        require(restart.stopDeadline == restart.startDeadline,
                 "restart created a fresh launch deadline");
-        require(restart.probeDeadline - restart.probeBegan <= (restart.startDeadline - restart.probeBegan) / 4 + 20_000_000L,
-                "restart root probe didn't use remaining shared deadline");
+        require(restart.probes == 0 && restart.modeReads >= 1, "restart re-probed instead of reading cached ROOT mode");
 
         LaunchRunner invisible = new LaunchRunner(context, active);
         invisible.reveal = false;
         service.foreground = "com.example.other";
-        JSONObject blocked = json(new AppCommands(context, active::get, logs::add, null, invisible).openApp(TARGET, 1));
+        JSONObject blocked = json(new AppCommands(context, active::get, logs::add, null, invisible, invisible::cachedRootMode).openApp(TARGET, 1));
         require("FOREGROUND_TIMEOUT".equals(blocked.getString("code")) && !blocked.getBoolean("foregroundConfirmed")
                 && "ROOT".equals(blocked.getString("launchMethod")), "ROOT am status bypassed foreground confirmation");
         HookReceiver.INSTANCE.started = true;
         HookRegistry.INSTANCE.ready = true;
         LaunchRunner rootHook = new LaunchRunner(context, active);
-        AppCommands hooked = new AppCommands(context, active::get, logs::add, TARGET, rootHook);
+        AppCommands hooked = new AppCommands(context, active::get, logs::add, TARGET, rootHook, rootHook::cachedRootMode);
         require(json(hooked.openApp(TARGET, 4)).getBoolean("hookReady"), "ROOT hook readiness missing");
         HookRegistry.INSTANCE.ready = false;
         JSONObject hookMissing = json(hooked.openUrl(TARGET, link, 1));

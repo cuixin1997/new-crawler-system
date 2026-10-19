@@ -77,6 +77,10 @@ public class HookReceiver {public static final HookReceiver INSTANCE=new HookRec
 public class HookRegistry {public static final HookRegistry INSTANCE=new HookRegistry();
  public boolean ready;public int invalidations;public boolean ready(String pkg){return ready;}
  public void invalidateProcessState(String pkg){ready=false;invalidations++;}}""",
+    "com/crawler/executor/RootMode.java": """package com.crawler.executor;
+final class RootMode {static NativeCommandRunner.Result current(){
+ return new NativeCommandRunner.Result(false,"ROOT_NOT_CHECKED","startup root result not available");}}
+""",
 }
 
 

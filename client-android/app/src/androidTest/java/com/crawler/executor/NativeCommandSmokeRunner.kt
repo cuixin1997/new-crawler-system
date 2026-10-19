@@ -58,6 +58,7 @@ class NativeCommandSmokeRunner : Instrumentation() {
             .put("checks", checks)
             .put("logs", messages)
         try {
+            RootMode.awaitReady(appContext)
             // Instrumentation's automation connection must not suppress the bridge being tested.
             val automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
             report.put("uiAutomationFlags", UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)

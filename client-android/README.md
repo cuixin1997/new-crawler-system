@@ -166,13 +166,15 @@ TaskClass = AppTask
 原生返回 `ok=False` 时 Python 会抛出包含错误码与原因的 `RuntimeError`，不可把它当作成功字典继续执行。
 原生异常与任务取消同样会向脚本传播。
 
-`open/open_url`（含 `restart` 的打开阶段）每次先用无副作用的 `su` 身份检查判断执行器是否实际获得 ROOT，
-检查最多 1.5 秒且不超过剩余总预算的四分之一。ROOT 可用时运行固定的 `am start -W`；
-没有 `su`、授权被拒绝或检查超时，则自动沿用原来的无障碍服务/Context Intent 启动，无需修改 Python 脚本。
+APP 进程启动时在后台检查一次 ROOT（最多20秒），把结果记为本进程的 ROOT/普通模式；
+打开应用、深链和重启的打开阶段直接读取这个标记，不再逐次执行 ROOT 检查。进程退出后重新启动才重新判断，
+屏幕旋转或 Activity 重建不重查；已有 ROOT 开启无障碍的真实授权成功也会更新标记。
+ROOT 模式运行固定的 `am start -W`；普通模式沿用原来的无障碍服务/Context Intent 启动，无需修改 Python 脚本。
+执行器在领任务前等待启动检查完成；ROOT 不可用、拒绝或检查超时只决定普通模式，不额外阻止任务启动。
 兼容入口 `self.ui.launch_app` 和 `self.ui.open_xhs_deeplink` 也使用相同策略并继续返回布尔值。
 结果新增 `launchMethod="ROOT"/"INTENT"`；普通启动附 `rootFallbackReason` 原因码，不记录链接或命令原始输出。
 ROOT 启动须返回明确接受状态，之后仍独立确认前台和 HOOK；命令发出后若失败或超时，不再补发 Intent，避免重复启动。
-检查和命令均服从任务取消及同一个总超时，迟到的身份检查没有启动副作用，启动授权过期后守卫拒绝新命令。
+启动检查没有操作应用的副作用；应用命令继续服从任务取消及总超时，启动授权过期后守卫拒绝新命令。
 ROOT 管理器首次授权仍需用户允许；普通启动仍可能受厂商后台拉起限制，ROOT 也不自动授予无障碍、截图或目标应用权限。
 
 `requestAccepted=True` 表示 Android 已接受启动请求；只有 `foregroundConfirmed=True` 才说明无障碍活动窗口确认了目标包名，

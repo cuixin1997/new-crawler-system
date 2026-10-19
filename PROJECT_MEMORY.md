@@ -228,3 +228,13 @@ Instrumentation 结束后测试包已卸载，临时脚本、截图、模板与�
 本轮 ROOT 启动专项真机验证未完成：系统拒绝安装临时 `com.crawler.executor.test`，普通 `-r` 及一次明确 `-r -t` 均返回 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`，没有可确认的安装页面。未改系统安装策略、撤销 ROOT 或继续循环尝试；未安装测试包、未运行本轮 Instrumentation，不能沿用第10/11节的旧成功报告。无 ROOT 回退与 ROOT 启动逻辑本轮证据为 JVM 回归，已装机不等于手机上新启动路径已实测。
 
 安装收尾已核对手机 base.apk 与最终构建 SHA256 完全一致，执行器前台服务、无障碍绑定和“已连接，等待任务”均正常；原无障碍列表/总开关保持一致，临时测试包不存在。后端8080/8081继续监听、`/ui/` HTTP200。未发布或运行新云端任务/脚本；最小设备报告和恢复截图只留在已忽略的 `backend/out/root-launch-20261019/`。
+
+### 用户后续简化：启动时记录模式
+
+用户随后明确要求无需每次检测：APP 启动拿到 ROOT 就用 ROOT，没拿到就普通模式。此决策替代本节开头的逐次探测策略。新增进程内 `RootMode`，由 `ExecutorApplication.onCreate` 在后台只检查一次，最多20秒；结果只放内存，APP进程重启才重新判断，Activity重建不重查。`AppCommands` 及旧 UI 启动入口只读标记，不再调用 `probeRoot`；命令超时也不再包含逐次检测预算。
+
+TaskLoop 在领任务前可中断等待这次检查；ROOT不可用仅选择普通模式，不新增启动失败条件。原无障碍准备的真实 `ROOT_OK` 可升级标记，`connected=true` 不能用来推断 ROOT；迟到的失败不能覆盖已确认的授权成功。启动日志显示“应用启动模式：ROOT/普通”，仍保留命令的取消/到期守卫、前台/HOOK证据与失败不重复拉起的行为。
+
+本次简化验证：应用命令 JVM 回归通过，连续多轮 open/open_url/restart 均断言没有 ROOT 探测；ROOT/普通分支、取消/预算、输出/守卫测试保留。临时 JVM 直接编译生产 RootMode 的4个场景通过，每场景30个并发 start 与20次重复 start/await 仅触发一次检查，覆盖普通/ROOT缓存、真实成功升级、迟到失败及等待中断。主 APK 离线 assembleDebug 与测试源码 compileDebugAndroidTestKotlin 均通过。
+
+本次简化版已覆盖安装到同一实体小米13，最终APK SHA256为 `bb414fbafdecd2bdbacb1dec788845a9a1e5e74c76a4a07e216d053aaf8e5a2e`。新进程日志页实际显示“14:06:25 应用启动模式：ROOT”，证明APP自身启动检查取得ROOT并写入标记。本轮没有安装临时测试包、运行Instrumentation或触发其他目标应用；模式初始化证据不等于实际目标启动/业务页验证。最小模式截图与安装报告仅留在已忽略的 `backend/out/root-mode-20261019/`。
