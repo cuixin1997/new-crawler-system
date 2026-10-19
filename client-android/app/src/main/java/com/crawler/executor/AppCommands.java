@@ -7,12 +7,16 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Looper;
+import android.net.Uri;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.Objects;
+import java.util.Locale;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -46,6 +50,24 @@ public final class AppCommands {
         validatePackage(pkg);
         long deadline = commandDeadline(timeoutSeconds);
         return finish("openApp", pkg, open(pkg, deadline));
+    }
+
+    public String openUrl(String pkg, String url) { return openUrl(pkg, url, 15); }
+
+    /** Opens a link only in the selected package; foreground confirmation does not identify a business page. */
+    public String openUrl(String pkg, String url, int timeoutSeconds) {
+        validatePackage(pkg);
+        validateUrl(url);
+        long deadline = commandDeadline(timeoutSeconds);
+        JSONObject out;
+        if (installed(pkg) == null) {
+            out = openResult(false, "NOT_INSTALLED", "应用未安装或当前不可见", pkg, false, false, null);
+        } else {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(pkg);
+            out = launch(pkg, intent, deadline);
+        }
+        put(out, "businessPageConfirmed", false);
+        return finish("openUrl", pkg, out);
     }
 
     public String stopApp(String pkg) { return stopApp(pkg, 10); }
@@ -129,6 +151,11 @@ public final class AppCommands {
         if (installed(pkg) == null) return openResult(false, "NOT_INSTALLED", "应用未安装或当前不可见", pkg, false, false, null);
         Intent intent = context.getPackageManager().getLaunchIntentForPackage(pkg);
         if (intent == null) return openResult(false, "NO_LAUNCHER", "应用没有可见的桌面启动入口", pkg, false, false, null);
+        return launch(pkg, intent, deadline);
+    }
+
+    private JSONObject launch(String pkg, Intent intent, long deadline) {
+        checkActive();
         if (System.nanoTime() >= deadline) return openResult(false, "COMMAND_TIMEOUT", "启动应用等待时间已用尽", pkg, false, false, null);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         AccessibilityBridge service = AccessibilityBridge.Companion.instance();
@@ -240,6 +267,45 @@ public final class AppCommands {
 
     static void validatePackage(String pkg) {
         if (pkg == null || pkg.length() > 200 || !PACKAGE.matcher(pkg).matches()) throw new IllegalArgumentException("无效的应用包名");
+    }
+
+    private static void validateUrl(String value) {
+        if (value == null || value.isEmpty() || value.length() > 8192) throw new IllegalArgumentException("无效的应用链接");
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isISOControl(value.charAt(i))) throw new IllegalArgumentException("应用链接不能包含控制字符");
+            if (value.charAt(i) == '%' && i + 2 < value.length()) {
+                int high = Character.digit(value.charAt(i + 1), 16);
+                int low = Character.digit(value.charAt(i + 2), 16);
+                int decoded = high * 16 + low;
+                if (high >= 0 && low >= 0 && (decoded <= 31 || decoded == 127)) {
+                    throw new IllegalArgumentException("应用链接不能包含编码的控制字符");
+                }
+            }
+        }
+        try {
+            URI parsed = new URI(value);
+            String scheme = parsed.getScheme();
+            if (scheme == null || !scheme.matches("[A-Za-z][A-Za-z0-9+.-]{0,63}")) throw new IllegalArgumentException("应用链接缺少有效协议");
+            scheme = scheme.toLowerCase(Locale.ROOT);
+            switch (scheme) {
+                case "file": case "content": case "intent": case "javascript": case "data":
+                case "blob": case "about": case "jar": case "android.resource": case "android-app":
+                case "package": case "mailto": case "tel": case "sms": case "smsto": case "mms": case "mmsto":
+                    throw new IllegalArgumentException("不支持此应用链接协议");
+                default: break;
+            }
+            String authority = parsed.getAuthority();
+            if (parsed.getRawUserInfo() != null || (authority != null && authority.indexOf('@') >= 0)) {
+                throw new IllegalArgumentException("应用链接不能包含登录凭据");
+            }
+            if ((scheme.equals("http") || scheme.equals("https"))
+                    && (parsed.getHost() == null || parsed.getHost().isEmpty())) throw new IllegalArgumentException("网页链接缺少有效主机名");
+            if (parsed.getRawSchemeSpecificPart() == null || parsed.getRawSchemeSpecificPart().isEmpty()) {
+                throw new IllegalArgumentException("应用链接缺少目标地址");
+            }
+        } catch (URISyntaxException invalid) {
+            throw new IllegalArgumentException("应用链接格式无效");
+        }
     }
 
     private String finish(String operation, String pkg, JSONObject out) {

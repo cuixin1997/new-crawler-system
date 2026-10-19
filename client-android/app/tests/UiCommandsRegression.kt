@@ -1,0 +1,128 @@
+package com.crawler.executor
+
+import android.graphics.Rect
+import android.os.Looper
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.NodeData
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
+
+private fun noHandles() = check(AccessibilityNodeInfo.outstanding == 0) { "Leaked node handles: ${AccessibilityNodeInfo.outstanding}" }
+private inline fun <reified T : Throwable> rejected(action: () -> Unit) {
+    try { action(); error("Expected ${T::class.java.simpleName}") }
+    catch (failure: Throwable) { check(failure is T) { "Unexpected $failure" } }
+}
+
+fun main(args: Array<String>) {
+    val service = AccessibilityBridge()
+    service.directory = File(args[0]).apply { mkdirs() }
+    service.onServiceConnected()
+    val ui = UiBridge(service)
+    val label = NodeData(text="Name", id="fixture:id/label", bounds=Rect(10,10,100,40))
+    val input = NodeData(text="Name", id="fixture:id/input", editable=true, className="android.widget.EditText", bounds=Rect(200,100,500,180))
+    val clipped = NodeData(id="fixture:id/clipped", desc="clipped", bounds=Rect(-20,2195,60,2300))
+    val hidden = NodeData(id="fixture:id/hidden", visible=false)
+    val root = NodeData(className="android.widget.ScrollView", scrollable=true, bounds=Rect(0,0,1080,2200))
+        .add(label).add(input).add(clipped).add(hidden)
+    service.root = root
+
+    val nodes = JSONArray(ui.find_all("{\"editable\":true,\"enabled\":true,\"visible\":true}"))
+    check(nodes.length() == 1 && nodes.getJSONObject(0).getString("id") == input.id)
+    check(nodes.getJSONObject(0).getJSONObject("bounds").getInt("left") == 200)
+    val dump = JSONArray(ui.dump())
+    check(dump.getJSONObject(0).get("bounds") is String)
+    check(dump.getJSONObject(0).getJSONObject("bounds_px").getInt("bottom") == 2200)
+    noHandles()
+    check(JSONObject(ui.wait_for("{\"id\":\"fixture:id/input\"}", 0)!!).getBoolean("editable"))
+    check(ui.wait_for("{\"id\":\"missing\"}", 0) == null)
+    check(!ui.wait_gone_text("Name", 0))
+    check(ui.wait_gone_text("not present", 0))
+    rejected<IllegalArgumentException> { ui.find_all("{\"text_contians\":\"Name\"}") }
+    noHandles()
+
+    check(ui.set_text_by_text("Name", "Changed", false, 0))
+    check(label.actions.isEmpty() && input.actions == listOf(AccessibilityNodeInfo.ACTION_SET_TEXT))
+    rejected<IllegalArgumentException> { ui.set_text("{\"editable\":false}", "No") }
+    check(!ui.set_text("{\"id\":\"fixture:id/hidden\"}", "No"))
+    check(ui.click_text("Name", false, 0, 0))
+    check(service.gestures.last().strokes.single().path.points.single() == (54f to 24f))
+    check(ui.click_center("{\"id\":\"fixture:id/clipped\"}", 0, 64))
+    val point = service.gestures.last().strokes.single().path.points.single()
+    check(point.first >= 0 && point.first < 60 && point.second >= 2195 && point.second < 2200)
+    val before = service.gestures.size
+    check(!ui.click_id("fixture:id/hidden"))
+    check(service.gestures.size == before)
+    check(root.actions.isEmpty() && label.actions.isEmpty() && clipped.actions.isEmpty())
+    check(ui.tap(20, 30, 0))
+    check(service.gestures.last().strokes.single().path.points.single() == (20f to 30f))
+    check(!ui.tap(-1, 0))
+    check(ui.swipe(-100, -100, 9999, 9999, 345, 0))
+    val swipe = service.gestures.last().strokes.single()
+    check(swipe.duration == 345L && swipe.path.points == listOf(0f to 0f, 1079f to 2399f))
+    check(swipe.path.controls.isEmpty())
+    check(ui.swipe(100,200,300,400,300,3))
+    val curved = service.gestures.last().strokes.single().path
+    check(curved.controls.size == 1 && curved.controls.single().first in 194f..206f
+        && curved.controls.single().second in 294f..306f)
+    check(ui.long_press(30, 40, 700, 0))
+    check(service.gestures.last().strokes.single().duration == 700L)
+    check(service.gestures.last().strokes.single().path.controls.isEmpty())
+    check(ui.scroll_down(0) && ui.scroll_up(0))
+    check(service.gestures.last().strokes.single().path.controls.isEmpty())
+    check(ui.scroll_down())
+    check(service.gestures.last().strokes.single().path.controls.size == 1)
+    check(root.actions.isEmpty())
+    noHandles()
+
+    Looper.main = true
+    try { rejected<IllegalStateException> { ui.tap(20, 20) } }
+    finally { Looper.main = false }
+    val active = AtomicBoolean(true)
+    val cached = UiBridge(service, null) { active.get() }
+    active.set(false)
+    val beforeCancelled = service.gestures.size
+    rejected<CancellationException> { cached.tap(20,20) }
+    rejected<CancellationException> { cached.find_all("{}") }
+    check(service.gestures.size == beforeCancelled)
+    active.set(true)
+    Thread { Thread.sleep(40); active.set(false) }.start()
+    val waitingAt = System.nanoTime()
+    rejected<CancellationException> { cached.wait_for("{\"id\":\"missing\"}", 10) }
+    check((System.nanoTime() - waitingAt) / 1_000_000L < 500)
+    noHandles()
+    active.set(true)
+    service.gestureDelay = 200
+    Thread { Thread.sleep(30); active.set(false) }.start()
+    rejected<CancellationException> { cached.tap(20,20) }
+    val delivered = service.gestures.size
+    Thread.sleep(250)
+    check(service.gestures.size == delivered) // Late callback must never initiate another gesture.
+    service.gestureDelay = 0
+    service.omitCallback = true
+    check(!ui.tap(20,20))
+    service.omitCallback = false
+
+    val wide = NodeData(bounds=Rect(0,0,1080,2200))
+    repeat(3000) { wide.add(NodeData(id="n$it")) }
+    service.root = wide
+    check(JSONArray(ui.find_all("{}")).length() == 400)
+    check(!ui.wait_gone_text("unseen beyond traversal limit", 0))
+    noHandles()
+    service.root = null
+    check(!ui.wait_gone_text("Name", 0))
+    service.root = root
+    service.screenshotErrors.add(3)
+    val shot = File(ui.screenshot("regression"))
+    check(shot.isFile && service.screenshotCalls == 2)
+    shot.delete()
+    service.screenshotErrors.add(9)
+    val callsBeforeFailure = service.screenshotCalls
+    rejected<IllegalStateException> { ui.screenshot("fail") }
+    check(service.screenshotCalls == callsBeforeFailure + 1)
+    noHandles()
+    service.onDestroy()
+    println("PASS: production UiBridge selectors, editable targeting, gesture dispatch, clipping, cancellation, node recycling and screenshot retry")
+}

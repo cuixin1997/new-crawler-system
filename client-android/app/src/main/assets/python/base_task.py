@@ -35,6 +35,9 @@ class BaseTask:
             self.params = {}
         self.timeout_seconds = ctx.getTimeoutSeconds()
         self._native_app = None
+        self._native_ui = None
+        self._native_hook = None
+        self._native_vision = None
 
     # ---- 日志（批量上报云端任务日志） ----
 
@@ -48,6 +51,10 @@ class BaseTask:
 
     def remaining_seconds(self):
         return self.ctx.remainingSeconds()
+
+    def sleep(self, seconds):
+        """原生分段等待；任务取消/超时即抛错，不继续后面的操作。"""
+        self.ctx.sleepSeconds(float(seconds))
 
     # ---- 下级任务 ----
 
@@ -74,19 +81,33 @@ class BaseTask:
 
     @property
     def ui(self):
-        cap = self.ctx.getUi()
-        if cap is None:
-            raise RuntimeError(
-                "无障碍能力不可用：脚本包需声明 capabilities 含 accessibility，且 APP 已开启无障碍服务")
-        return cap
+        if self._native_ui is None:
+            cap = self.ctx.getUi()
+            if cap is None:
+                raise RuntimeError(
+                    "无障碍能力不可用：脚本包需声明 capabilities 含 accessibility，且 APP 已开启无障碍服务")
+            from native_ui import NativeUi
+            self._native_ui = NativeUi(cap)
+        return self._native_ui
 
     @property
     def hook(self):
-        cap = self.ctx.getHook()
-        if cap is None:
-            raise RuntimeError(
-                "HOOK 能力不可用：脚本包需声明 capabilities 含 hook，且执行器接收通道已启动")
-        return cap
+        if self._native_hook is None:
+            cap = self.ctx.getHook()
+            if cap is None:
+                raise RuntimeError(
+                    "HOOK 能力不可用：脚本包需声明 capabilities 含 hook，且执行器接收通道已启动")
+            from native_hook import NativeHook
+            self._native_hook = NativeHook(cap)
+        return self._native_hook
+
+    @property
+    def vision(self):
+        """本地图像匹配/OCR；自动截屏和点击需 accessibility，已有图片识别不需。"""
+        if self._native_vision is None:
+            from native_vision import NativeVision
+            self._native_vision = NativeVision(self.ctx.getVision(), self)
+        return self._native_vision
 
     # ---- 生命周期 ----
 

@@ -38,6 +38,10 @@ class NativeCommandSmokeRunner : Instrumentation() {
     }
 
     override fun onStart() {
+        if (options.getString("mode") == "controls") {
+            NativeControlsSmoke.run(this)
+            return
+        }
         val appContext = targetContext.applicationContext
         val pkg = options.getString("targetPackage") ?: "com.xingin.xhs"
         val bridge = AppCommands(appContext, { true }, { recordLog(it) }, null)

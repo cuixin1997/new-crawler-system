@@ -39,6 +39,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    // Bundled offline Chinese recognizer also recognizes Latin text; no Play Services model download.
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }
 
 // 内嵌 Python：设备端 3.12（与构建机 buildPython 大版本须一致）；buildPython 仅构建期使用

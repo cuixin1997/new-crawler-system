@@ -38,11 +38,12 @@ public final class AppCommandsRegression {
         final File files;
         final Packages packages = new Packages();
         int starts;
+        Intent lastIntent;
         AppContext(File files) { this.files = files; files.mkdirs(); }
         public File getFilesDir() { return files; }
         public PackageManager getPackageManager() { return packages; }
         public String getPackageName() { return "com.crawler.executor"; }
-        public void startActivity(Intent intent) { starts++; }
+        public void startActivity(Intent intent) { starts++; lastIntent = intent; }
     }
     static final class StopRunner extends NativeCommandRunner {
         final AppContext context;
@@ -95,10 +96,29 @@ public final class AppCommandsRegression {
         JSONObject requested = json(commands.openApp(TARGET));
         require(requested.getBoolean("ok") && requested.getBoolean("requestAccepted")
                 && !requested.getBoolean("foregroundConfirmed") && "REQUESTED".equals(requested.getString("code")), "unconfirmed launch overclaimed");
+        String link = "xhsdiscover://item/abc123?from=script";
+        JSONObject urlRequested = json(commands.openUrl(TARGET, link));
+        require(urlRequested.getBoolean("requestAccepted") && !urlRequested.getBoolean("foregroundConfirmed")
+                && !urlRequested.getBoolean("businessPageConfirmed"), "URL request overclaimed navigation");
+        require(TARGET.equals(context.lastIntent.packageName) && link.equals(context.lastIntent.data.toString())
+                && Intent.ACTION_VIEW.equals(context.lastIntent.action), "URL wasn't explicitly scoped to package");
+        int startsBeforeInvalid = context.starts;
+        for (String invalid : Arrays.asList("file:///sdcard/data", "content://secret/data", "intent://item/#Intent;end",
+                "javascript:alert(1)", "data:text/html,hello", "tel:12345", "https://user:password@example.com/path",
+                "myapp://user%40host/path", "https:///missing-host", "https://example.com/\nnext",
+                "https://example.com/%0Anext", "relative/path", "https://example.com/%7fnext")) {
+            try { commands.openUrl(TARGET, invalid); throw new AssertionError("unsafe URL accepted"); }
+            catch (IllegalArgumentException expected) { require(!expected.getMessage().contains(invalid), "URL leaked in error"); }
+        }
+        require(context.starts == startsBeforeInvalid, "invalid URL reached activity launch");
+        require("NOT_INSTALLED".equals(json(commands.openUrl("com.example.missing", "https://example.com/item")).getString("code")), "URL skipped package check");
         AccessibilityBridge service = new AccessibilityBridge();
         AccessibilityBridge.instance = service;
         JSONObject opened = json(commands.openApp(TARGET));
         require("OPENED".equals(opened.getString("code")) && opened.getBoolean("foregroundConfirmed"), "foreground not checked");
+        JSONObject urlOpened = json(commands.openUrl(TARGET, "https://example.com/item/abc123"));
+        require(urlOpened.getBoolean("foregroundConfirmed") && !urlOpened.getBoolean("businessPageConfirmed")
+                && TARGET.equals(service.lastIntent.packageName), "URL confused foreground with business page");
         JSONObject stopped = json(commands.stopApp(TARGET));
         require(stopped.getBoolean("stoppedConfirmed") && "packageStoppedFlag".equals(stopped.getString("evidence")), "stop evidence missing");
         require(HookRegistry.INSTANCE.invalidations == 1, "stop retained dead process hook acknowledgement");
@@ -122,6 +142,7 @@ public final class AppCommandsRegression {
         require(json(hooked.openApp(TARGET)).getBoolean("hookReady"), "hook readiness missing");
         HookRegistry.INSTANCE.ready = false;
         require("HOOK_NOT_READY".equals(json(hooked.openApp(TARGET, 1)).getString("code")), "hook bypassed");
+        require("HOOK_NOT_READY".equals(json(hooked.openUrl(TARGET, link, 1)).getString("code")), "URL bypassed hook readiness");
         active.set(false);
         try { commands.stopApp(TARGET); throw new AssertionError("cached commands survived expiry"); }
         catch (CancellationException expected) { }
@@ -130,7 +151,8 @@ public final class AppCommandsRegression {
         try { commands.openApp(TARGET); throw new AssertionError("blocking on UI thread"); }
         catch (IllegalStateException expected) { }
         android.os.Looper.main = false;
-        for (String line : logs) require(!line.contains("su ") && !line.contains("token"), "sensitive logging");
+        for (String line : logs) require(!line.contains("su ") && !line.contains("token")
+                && !line.contains("://") && !line.contains("abc123"), "sensitive logging");
         rootLifecycle(context, active);
         shellGuards(context.files);
         System.out.println("AppCommands regression passed: launch evidence, hook gate, protected packages, current user, cancellation, ROOT guards and deadlines");

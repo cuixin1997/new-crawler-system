@@ -5,6 +5,12 @@ import org.json.JSONObject
 import java.io.File
 import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 private var checks = 0
 private fun verify(value: Boolean, message: String) { check(value) { message }; checks++ }
@@ -95,6 +101,63 @@ fun main(args: Array<String>) {
                 }
                 confirmFreshSync(app, version)
                 verify(HookRegistry.ready(app), "new scope accepts a fresh connection")
+            } finally { HookReceiver.stop() }
+        }
+        "poll" -> {
+            HookRegistry.open(File(directory, "poll"), "poll-scope")
+            val app = "com.poll.app"
+            val bridge = HookBridge(app)
+            HookReceiver.start()
+            try {
+                post(mirror(app, "/feed", "pending-before-ready"))
+                verify(bridge.poll(timeout_seconds = 0) == null, "poll never consumes a target before rule acknowledgement")
+                confirmFreshSync(app, HookRegistry.responseFor(app).getString("version"))
+                val immediate = bridge.poll(path = "/feed", timeout_seconds = 0)
+                verify(immediate != null && JSONObject(immediate).getString("app") == app, "zero-timeout poll attempts one immediate read")
+                verify(bridge.poll(timeout_seconds = 0) == null, "poll consumes the selected mirror once")
+                post(mirror(app, "/other", "selected"))
+                post(mirror("com.another.app", "/other", "other-app"))
+                verify(bridge.poll(path = "/absent", timeout_seconds = 0) == null, "poll leaves unmatched traffic buffered")
+                verify(bridge.latest(path = "/other") != null, "latest remains compatible and does not consume")
+                verify(bridge.poll(path = "/other", timeout_seconds = 0) != null, "matching traffic remains consumable after latest")
+                verify(HookReceiver.take("", "", "com.another.app") != null, "poll preserves another package's traffic")
+                val start = System.nanoTime()
+                verify(bridge.poll(timeout_seconds = 1) == null, "normal poll timeout returns null")
+                verify(System.nanoTime() - start < 2_500_000_000L, "poll respects bounded timeout")
+                try { bridge.wait(timeout_seconds = 0); error("wait must preserve timeout exception") }
+                catch (_: IllegalStateException) { checks++ }
+                val active = AtomicBoolean(false)
+                val cancelled = HookBridge(app) { active.get() }
+                val operations: List<() -> Unit> = listOf(
+                    { cancelled.await_ready(0) }, { cancelled.wait(timeout_seconds = 0) },
+                    { cancelled.poll(timeout_seconds = 0) }, { cancelled.latest() },
+                    { cancelled.clear() }, { cancelled.stats() },
+                )
+                for (operation in operations) {
+                    try { operation(); error("expired bridge must reject cached capability") }
+                    catch (_: CancellationException) { checks++ }
+                }
+                active.set(true)
+                val entered = CountDownLatch(1)
+                val failure = AtomicReference<Throwable>()
+                val waiting = HookBridge(app) { entered.countDown(); active.get() }
+                val worker = thread(name = "hook-poll-cancel", isDaemon = true) {
+                    try { waiting.poll(timeout_seconds = 30) }
+                    catch (error: Throwable) { failure.set(error) }
+                }
+                verify(entered.await(1, TimeUnit.SECONDS), "poll entered active wait")
+                active.set(false)
+                worker.join(1500)
+                verify(!worker.isAlive && failure.get() is CancellationException, "in-flight poll observes task cancellation promptly")
+                val unready = HookBridge("com.not.ready")
+                val interrupted = AtomicReference<Throwable>()
+                val awaiter = thread(name = "hook-ready-interrupt", isDaemon = true) {
+                    try { unready.await_ready(30) }
+                    catch (error: Throwable) { interrupted.set(error) }
+                }
+                awaiter.interrupt()
+                awaiter.join(1500)
+                verify(!awaiter.isAlive && interrupted.get() is CancellationException, "readiness wait respects thread interruption")
             } finally { HookReceiver.stop() }
         }
         else -> {

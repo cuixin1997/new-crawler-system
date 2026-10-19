@@ -37,6 +37,9 @@ class FakeBridge:
     def openApp(self, *args):
         return self._call("openApp", *args)
 
+    def openUrl(self, *args):
+        return self._call("openUrl", *args)
+
     def stopApp(self, *args):
         return self._call("stopApp", *args)
 
@@ -108,6 +111,16 @@ class NativeAppTests(unittest.TestCase):
         self.assertIs(True, self.app.wait_foreground("com.demo.app", timeout=3))
         self.assertEqual(("waitForeground", ("com.demo.app", 3)), self.bridge.calls[-1])
 
+    def test_open_url_maps_package_link_and_timeout_without_claiming_business_page(self):
+        link = "xhsdiscover://item/demo"
+        self.app.open_url("com.demo.app", link)
+        self.assertEqual(("openUrl", ("com.demo.app", link, 15)), self.bridge.calls[-1])
+        self.app.open_url("com.demo.app", link, timeout=4)
+        self.assertEqual(("openUrl", ("com.demo.app", link, 4)), self.bridge.calls[-1])
+        self.bridge.result = '{"ok":false,"code":"LAUNCH_REJECTED","message":"系统拒绝启动"}'
+        with self.assertRaisesRegex(RuntimeError, "LAUNCH_REJECTED"):
+            self.app.open_url("com.demo.app", link)
+
     def test_info_not_installed_is_successful_query(self):
         self.bridge.result = '{"ok":true,"installed":false,"package":"com.demo.app"}'
         result = self.app.info("com.demo.app")
@@ -131,6 +144,7 @@ class NativeAppTests(unittest.TestCase):
         error = NativeFailure("任务已取消")
         self.bridge.error = error
         for invoke in (lambda: self.app.open("com.demo.app"), lambda: self.app.stop("com.demo.app"),
+                       lambda: self.app.open_url("com.demo.app", "https://example.com/item"),
                        lambda: self.app.restart("com.demo.app"), lambda: self.app.info("com.demo.app"),
                        lambda: self.app.is_installed("com.demo.app"), self.app.foreground_package,
                        lambda: self.app.wait_foreground("com.demo.app")):

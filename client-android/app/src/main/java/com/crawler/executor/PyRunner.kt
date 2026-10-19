@@ -9,6 +9,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CancellationException
+import android.os.Looper
 
 /**
  * 任务执行上下文：暴露给 Python（BaseTask 包装它，脚本不直接触碰）。
@@ -24,6 +26,7 @@ class RunContext(
     private val onSpawn: (String, String, String, Long) -> Long,
 ) {
     private val active = AtomicBoolean(true)
+    @Volatile private var scriptDirectory: File? = null
     private val deadlineNanos = System.nanoTime() + timeoutSeconds.toLong() * 1_000_000_000L
 
     fun log(line: String) {
@@ -41,6 +44,35 @@ class RunContext(
 
     fun expire() {
         active.set(false)
+    }
+
+    internal fun bindScriptDirectory(directory: File) {
+        requireActive()
+        check(scriptDirectory == null) { "任务脚本目录已经绑定" }
+        scriptDirectory = directory.canonicalFile
+    }
+
+    fun getScriptDirectory(): String {
+        requireActive()
+        return (scriptDirectory ?: error("任务尚未绑定脚本目录")).absolutePath
+    }
+
+    fun sleepSeconds(seconds: Double) {
+        require(seconds.isFinite() && seconds in 0.0..3600.0) { "等待时间须为 0~3600 秒" }
+        check(Looper.myLooper() != Looper.getMainLooper()) { "等待须在后台线程调用" }
+        val stop = System.nanoTime() + (seconds * 1_000_000_000.0).toLong()
+        while (true) {
+            if (timeoutReached() || Thread.currentThread().isInterrupted) {
+                throw CancellationException("任务已取消或超时，停止等待")
+            }
+            val remaining = stop - System.nanoTime()
+            if (remaining <= 0) return
+            try { Thread.sleep(minOf(100L, maxOf(1L, remaining / 1_000_000L))) }
+            catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("任务等待已中断")
+            }
+        }
     }
 
     private fun requireActive() {
@@ -71,6 +103,11 @@ class RunContext(
     fun getApp(): Any {
         requireActive()
         return Capability.app(this) ?: error("APP 原生命令尚未初始化")
+    }
+
+    fun getVision(): Any {
+        requireActive()
+        return Capability.vision(this) ?: error("本地识图尚未初始化")
     }
 }
 
@@ -104,13 +141,21 @@ object Capability {
     /** @return null=该版本尚未提供此能力 */
     fun ui(ctx: RunContext): Any? =
         if (ctx.hasCapability("accessibility") && AccessibilityBridge.instance() != null)
-            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode)) } else null
+            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }) } else null
 
     fun hook(ctx: RunContext): Any? =
-        if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge(HookRegistry.targetFor(ctx.bizCode)) else null
+        if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge(HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }) else null
 
     fun app(ctx: RunContext): AppCommands? = appContext?.let {
         AppCommands(it, { !ctx.timeoutReached() }, { line -> ctx.log(line) }, HookRegistry.targetFor(ctx.bizCode))
+    }
+
+    fun vision(ctx: RunContext): NativeVision? = appContext?.let { context ->
+        NativeVision(context, { !ctx.timeoutReached() }, {
+            check(ctx.hasCapability("accessibility")) { "屏幕识别需声明 accessibility 能力" }
+            check(!ctx.timeoutReached()) { "任务已停止或超时" }
+            UiBridge(context, HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }).screenshot()
+        })
     }
 
     /** 运行前就绪检查：first=是否就绪，second=未就绪原因 */
@@ -139,7 +184,8 @@ object PyRunner {
         if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
         python = Python.getInstance()
         val dir = File(context.filesDir, "runtime").apply { mkdirs() }
-        for (name in listOf("base_task.py", "native_app.py", "pyrunner.py")) {
+        val builtins = listOf("native_app", "native_ui", "native_hook", "native_vision", "base_task")
+        for (name in builtins.map { "$it.py" } + "pyrunner.py") {
             File(dir, name).outputStream().use { out ->
                 context.assets.open("python/$name").use { it.copyTo(out) }
             }
@@ -148,8 +194,7 @@ object PyRunner {
         val sys = python.getModule("sys")
         sys.get("path")!!.callAttr("insert", 0, path)
         // Resolve built-ins before any business package is placed first on sys.path.
-        python.getModule("native_app")
-        python.getModule("base_task")
+        for (name in builtins) python.getModule(name)
         initialized = true
     }
 
@@ -198,6 +243,12 @@ object PyRunner {
         check(initialized) { "Python 运行时未初始化" }
         if (!busy.compareAndSet(false, true)) {
             return JSONObject().put("ok", false).put("error", "上一个 Python 脚本仍在运行")
+        }
+        try { ctx.bindScriptDirectory(scriptDir) }
+        catch (error: Exception) {
+            ctx.expire()
+            busy.set(false)
+            throw error
         }
         val future = try {
             worker.submit<String> {

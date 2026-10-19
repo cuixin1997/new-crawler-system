@@ -28,6 +28,34 @@ adb -s DEVICE_SERIAL exec-out run-as com.crawler.executor cat files/native-comma
 Runner 使用不抑制其他无障碍服务的 UiAutomation 标志；若系统因替换 APK 或测试重启将服务标为 crashed，
 应恢复执行器原有的无障碍连接后再测，并在测试结束后确认正常服务恢复。
 
+## 控件、触屏与视觉
+
+在 `client-android/` 运行：
+
+```powershell
+python -X utf8 -m unittest discover -s app/tests -p test_*.py -v
+python -X utf8 app/tests/run_ui_commands.py
+python -X utf8 app/tests/run_template_matcher.py
+python -X utf8 app/tests/run_hook_channel.py
+```
+
+UI 回归直接编译生产 AccessibilityBridge.kt 与 UiCommandSupport.java，验证真实手势 API 路径、选择器、
+2 万次偏移裁剪、取消与节点回收；Android 桩不等于手机收到触摸事件。模板回归使用实际像素数组测试透明遮罩、
+同尺寸定位、全像素相似度、低信息拒绝、候选筛选、预算和取消，不代表真实屏幕识别率。
+
+实体设备安装主 APK 与测试 APK、确认没有云端任务运行后，可执行专用页面检查：
+
+```powershell
+adb -s DEVICE_SERIAL shell am instrument -w -e mode controls com.crawler.executor.test/com.crawler.executor.NativeCommandSmokeRunner
+adb -s DEVICE_SERIAL exec-out run-as com.crawler.executor cat files/native-controls-smoke.json
+```
+
+此模式只打开主 APP debug 源集中的 NativeControlsFixtureActivity，不点击业务 APP；页面记录原始 MotionEvent，
+检查触屏 down/up/long press/swipe、坐标偏移、输入、模板 PNG/JSON 分发、中文/Latin OCR 与 Python 链路。
+页面与执行器同 UID 保持前台，避免 HyperOS 把纯后台测试进程冻结；Activity 不导出，release 构建不包含。
+仍需在 Instrumentation 重启执行器后恢复原有无障碍绑定，并在结束后恢复正常 APP/服务。
+读报告 passed/各项检查，不能只看 shell 退出码。测试不创建平台任务；临时图片和脚本按 UUID 目录中的已知文件清理。
+
 ## 启动流程离线回归
 
 脚本包初始化另有 `python -X utf8 -m unittest discover -s app/tests -p test_script_init.py -v`，

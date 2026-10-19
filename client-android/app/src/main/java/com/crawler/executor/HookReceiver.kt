@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Semaphore
+import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
@@ -244,16 +245,20 @@ object HookReceiver {
  *   data = json.loads(self.hook.wait("api.xxx.com", "/login", 20))
  *   req, resp = data["request"], data["response"]
  */
-class HookBridge(private val targetApp: String? = null) {
+class HookBridge @JvmOverloads constructor(
+    private val targetApp: String? = null,
+    private val active: () -> Boolean = { true },
+) {
 
     /** Confirms the target process acknowledged the current rule revision, not merely a listening socket. */
     @JvmOverloads
     fun await_ready(timeout_seconds: Int = 15): Boolean {
         val deadline = System.nanoTime() + timeout_seconds.coerceIn(0, 60) * 1_000_000_000L
         while (true) {
+            requireActive()
             if (HookReceiver.started && (targetApp == null || HookRegistry.ready(targetApp))) return true
             if (System.nanoTime() >= deadline) break
-            Thread.sleep(100)
+            pause(deadline)
         }
         error("目标 APP 尚未确认 HOOK 注入或初始化规则：${targetApp ?: "接收通道"}；请检查伴生模块版本、Vector 作用域并重启目标 APP")
     }
@@ -261,26 +266,43 @@ class HookBridge(private val targetApp: String? = null) {
     /** 阻塞等待一条匹配的镜像流量（消费掉），返回 JSON 串；超时抛错 */
     @JvmOverloads
     fun wait(host: String = "", path: String = "", timeout_seconds: Int = 15): String {
-        val deadline = System.nanoTime() + timeout_seconds.coerceIn(0, 3600) * 1_000_000_000L
-        while (System.nanoTime() < deadline) {
-            val hit = if (targetApp == null || HookRegistry.ready(targetApp)) HookReceiver.take(host, path, targetApp) else null
-            if (hit != null) return hit.toString()
-            Thread.sleep(100)
-        }
-        throw IllegalStateException(
+        return poll(host, path, timeout_seconds) ?: throw IllegalStateException(
             "等待镜像流量超时（${timeout_seconds}s，host=$host path=$path）：确认目标 App 已装伴生模块并产生了该请求")
+    }
+
+    /** Normal timeout is not an error. A zero timeout attempts one non-blocking read. */
+    @JvmOverloads
+    fun poll(host: String = "", path: String = "", timeout_seconds: Int = 3): String? {
+        val deadline = System.nanoTime() + timeout_seconds.coerceIn(0, 3600) * 1_000_000_000L
+        while (true) {
+            requireActive()
+            val hit = if (targetApp == null || HookRegistry.ready(targetApp)) HookReceiver.take(host, path, targetApp) else null
+            if (hit != null) {
+                requireActive()
+                return hit.toString()
+            }
+            if (System.nanoTime() >= deadline) return null
+            pause(deadline)
+        }
     }
 
     /** 看最新一条匹配镜像（不消费），无则返回 null */
     @JvmOverloads
-    fun latest(host: String = "", path: String = ""): String? =
-        HookReceiver.peekLatest(host, path, targetApp)?.toString()
+    fun latest(host: String = "", path: String = ""): String? {
+        requireActive()
+        return HookReceiver.peekLatest(host, path, targetApp)?.toString()
+    }
 
     /** 清空缓冲（任务开始时调用可避免拿到上个任务的旧流量） */
-    fun clear() = HookReceiver.clearBuffer(targetApp)
+    fun clear() {
+        requireActive()
+        HookReceiver.clearBuffer(targetApp)
+    }
 
     /** 通道状态：started/缓冲条数/最近活跃目标应用 */
-    fun stats(): String = JSONObject().apply {
+    fun stats(): String {
+        requireActive()
+        return JSONObject().apply {
         put("started", HookReceiver.started)
         put("buffered", HookReceiver.bufferedCount())
         put("lastApp", HookReceiver.lastApp)
@@ -289,5 +311,20 @@ class HookBridge(private val targetApp: String? = null) {
         put("targetReady", targetApp?.let { HookRegistry.ready(it) } ?: false)
         put("targets", HookRegistry.stats())
         put("dropped", HookReceiver.droppedCount())
-    }.toString()
+        }.toString()
+    }
+
+    private fun requireActive() {
+        if (!active() || Thread.currentThread().isInterrupted) throw CancellationException("任务已停止或超时，不能继续使用 HOOK 能力")
+    }
+
+    private fun pause(deadline: Long) {
+        requireActive()
+        try {
+            Thread.sleep(((deadline - System.nanoTime()) / 1_000_000L).coerceIn(1L, 100L))
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("HOOK 等待已中断")
+        }
+    }
 }

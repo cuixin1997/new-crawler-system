@@ -187,6 +187,93 @@ String resultJson = commands.openApp("com.xingin.xhs", 15);
 Python 脚本入口仍是 `TaskClass`；上述 Java 示例供 APP 源码调用。停止成功会使旧进程的 HOOK 确认失效，
 重启后须重新收到确认；初始化拦截规则不受影响。重启前会检查桌面入口，不会先停止已知无法启动的应用。
 
+`self.app.open_url(package_name, url, timeout=15)` 对应 Java `openUrl`，用指定包处理 HTTP(S) 或自定义深链；
+不支持 file/content/intent/javascript 等入口，不接受 URL 凭据或控制字符。结果仍区分请求接受、前台与 HOOK 确认，
+`businessPageConfirmed=False`：进入前台不等于已经打开正确笔记/用户页，业务脚本须检查目标页面。
+
+### Python 与原生无障碍的分工
+
+业务流程、条件判断、数据解析和页面组合都可以写在 Python；不需要为每条流程编译 APP。
+Android 的无障碍服务必须由 APP 注册和运行，截图、触屏、控件树等系统调用由 Java/Kotlin 桥接，Python 使用 `self.ui` 调用。
+脚本包仍需声明 `accessibility`，并确保系统服务实际已连接。Python 不能靠导入一个普通包替代 Android 服务授权和生命周期。
+
+### 控件选择器与真实触屏
+
+```python
+field = self.ui.wait_for({"editable": True, "enabled": True}, timeout=10)
+if field is None:
+    raise RuntimeError("输入框未出现")
+self.ui.set_text({"editable": True, "enabled": True}, "沙发")
+self.ui.click_center({"text": "搜索", "enabled": True}, jitter_px=3)
+self.sleep(0.5)  # 原生分段等待，任务取消/超时立即退出
+```
+
+| 新方法 | 行为 |
+|---|---|
+| `ui.find_all(selector)` | 返回匹配节点字典列表，含文字、ID、描述、类型、editable/enabled/selected/visible 与数字 bounds |
+| `ui.wait_for(selector, timeout=10)` | 等待第一个匹配节点；超时返回 None，0 秒立即查询一次，范围 0~120 秒 |
+| `ui.set_text(selector, value, index=0)` | 向选中的可编辑控件输入；不误选同 ID 的普通按钮 |
+| `ui.click_center(selector, index=0, jitter_px=3)` | 在控件实际可见区域中点附近注入触屏手势 |
+| `ui.tap(x, y, jitter_px=3)` | 坐标点击；基础坐标越界返回 False |
+| `ui.swipe(x1, y1, x2, y2, duration_ms=300, jitter_px=3)` | 注入滑动，起终点及中间控制点小幅随机变化，裁剪到屏幕内 |
+| `ui.long_press(x, y, duration_ms=600, jitter_px=3)` | 注入静止的长按，不额外拖动 |
+| `ui.scroll_down(jitter_px=3)` / `scroll_up(jitter_px=3)` | 选择可见纵向容器后用真实滑动，无法定位容器时在屏幕中部滑动 |
+| `self.sleep(seconds)` | 0~3600 秒可中断等待；不超过任务自身有效期 |
+| `hook.poll(host="", path="", timeout=3)` | 返回解析后的镜像字典，正常超时返回 None；0 秒即时尝试，原 `wait` 的 JSON 字符串/超时抛错语义不变 |
+
+选择器字段为 `text`、`text_contains`、`id`、`desc`、`desc_contains`、`class_name`、
+`editable`、`enabled`、`selected`、`clickable`、`visible`，多条件按 AND 匹配；未知字段或类型错误会报错。
+字符串字段精确匹配，只有 `*_contains` 为包含；布尔字段传 Python True/False。
+节点 `bounds` 是 `{left,top,right,bottom}`，右/下边界不包含；原 `dump()` 仍为 JSON 字符串、旧 bounds 文本兼容，并增加 `bounds_px`。
+查询有界为最多 2000 节点、25 层、400 个结果，不承诺导出无限长列表的所有内容。
+
+旧 `click_text/id/desc`、`tap`、上下滚动也已切换到 `dispatchGesture`，不再直接调用控件 ACTION_CLICK/ACTION_SCROLL。
+这里的真实点击指系统注入的触屏事件，不是物理手指；完成回调只说明手势完成，脚本仍须检查页面结果。
+默认偏移半径 3 像素，可在有 `jitter_px` 的方法中设为 0；滑动此时为直线。半径范围 0~64 像素，时长 1~10000 毫秒。
+控件点击会与屏幕及可见祖先区域相交，偏移不会越过这个矩形范围；输入仍使用无障碍 ACTION_SET_TEXT。
+UI/HOOK 对象即便被脚本缓存，也在每次调用/等待检查任务有效期。已交给 Android 的单次手势可能完成，取消后不再发送后续动作。
+这些原生方法须在后台任务线程调用，也可由 Java 直接调用公开方法；UiBridge 保留现有 snake_case 名称和旧重载。
+
+### 本地识图与中文 OCR（`self.vision`）
+
+```python
+hit = self.vision.find_image("images/search.json", threshold=0.95)
+if hit:
+    self.vision.click_image("images/search.json", threshold=0.95, jitter_px=3)
+words = self.vision.ocr()
+label = self.vision.find_text("搜索", contains=False)
+self.vision.click_text("搜索", contains=False, jitter_px=3)
+```
+
+| 方法 | 返回/行为 |
+|---|---|
+| `find_image(template, threshold=0.9, region=None, screenshot_path=None)` | 同尺寸模板匹配；匹配返回 x/y、bounds、score、完整图像 width/height；未找到返回 None |
+| `click_image(template, threshold=0.9, region=None, jitter_px=3)` | 新截屏找图后，在匹配区域内真实点击；未命中不点击并返回 False |
+| `ocr(screenshot_path=None, region=None)` | 离线识别中文与 Latin；返回全文、完整图像尺寸和 blocks/lines/elements 文字框 |
+| `find_text(text, contains=False, index=0, region=None, screenshot_path=None)` | OCR 找文字，优先词框，返回 text/x/y/bounds 或 None；跳过无坐标结果 |
+| `click_text(text, contains=False, index=0, region=None, jitter_px=3)` | 新截屏 OCR 后在对应文字框内真实点击，未命中不点击 |
+
+OCR 使用随 APK 打包的 [ML Kit 中文模型](https://developers.google.com/ml-kit/vision/text-recognition/v2/android)，
+官方中文识别器同时支持 [Chinese 与 Latin](https://developers.google.com/android/reference/com/google/mlkit/vision/text/chinese/ChineseTextRecognizerOptions)。
+设备识别不调用云端、不使用账号 Key；首次初始化与设备负载影响耗时，单次识图/OCR 总预算 15 秒。
+本能力没有新增脚本 capability：识别已有私有图片不需无障碍；省略 screenshot_path 自动截屏或点击时，需要 `accessibility` 且服务已连接。
+自动生成的截图会清理；显式传入的图片不删除。图片路径可为设备绝对路径，或相对当前任务版本目录。
+
+模板匹配当前为单尺度 RGB 像素相似度，支持 PNG 透明遮罩；分数是相似度，不是识别置信概率。
+应使用包含主体边缘/纹理的紧凑模板，纯色/低信息模板会被拒绝；主题、DPI、缩放变化需重新裁剪或调整模板。
+算法以探针筛选候选后验证全部有效像素，近似匹配可能因筛选漏检，不保证找到所有阈值以上候选。
+`region` 为完整图像坐标内 `{left,top,right,bottom}`；截屏最多 800 万像素、模板最多 100 万像素、单文件最多 32 MiB，
+超出时间或比较预算会明确报错，建议缩小 region。OCR 文字及框有误差，应优先用无障碍控件，无法取节点时再用视觉定位。
+
+当前云端脚本仓库只下发 UTF-8 文件，不直接上传二进制 PNG。可将模板作为 `images/search.json`：
+
+```json
+{"image_base64":"PNG文件字节的标准Base64字符串"}
+```
+
+JSON 文件不超过仓库单文件 512 KiB；`find_image` 自动解码 PNG 并按内容指纹缓存到本任务版本目录 `.vision-templates/`。
+也支持直接传已经落在手机上的 PNG 路径。图像/OCR结果只返回给当前脚本，是否保存或上报由脚本决定。
+
 ## HOOK 伴生模块（:xposed）部署
 
 模块用 libxposed API 102（编译依赖 `io.github.libxposed:api:102.0.0`），需支持该 API 的框架（如 Vector）；旧版 LSPosed 1.x 不作为兼容目标。

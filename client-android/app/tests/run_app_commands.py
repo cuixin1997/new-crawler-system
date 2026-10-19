@@ -16,7 +16,14 @@ public abstract class Context {
 }""",
     "android/content/Intent.java": """package android.content;
 public class Intent {public static final int FLAG_ACTIVITY_NEW_TASK=1,FLAG_ACTIVITY_RESET_TASK_IF_NEEDED=2;
+ public static final String ACTION_VIEW="android.intent.action.VIEW";
+ public String action,packageName;public android.net.Uri data;
+ public Intent(){}public Intent(String action,android.net.Uri data){this.action=action;this.data=data;}
+ public Intent setPackage(String pkg){packageName=pkg;return this;}
  public Intent addFlags(int flags){return this;}}""",
+    "android/net/Uri.java": """package android.net;
+public class Uri {final String value;private Uri(String value){this.value=value;}
+ public static Uri parse(String value){return new Uri(value);}public String toString(){return value;}}""",
     "android/content/pm/ApplicationInfo.java": """package android.content.pm;
 public class ApplicationInfo {public static final int FLAG_SYSTEM=1,FLAG_UPDATED_SYSTEM_APP=128,FLAG_STOPPED=2097152;
  public int flags,uid=10123;public boolean enabled=true;}""",
@@ -44,8 +51,8 @@ public class AccessibilityNodeInfo {public String pkg;
 public class AccessibilityBridge {
  public static final Companion Companion=new Companion();public static AccessibilityBridge instance;
  public static class Companion {public AccessibilityBridge instance(){return instance;}}
- public String foreground="";public int starts;public boolean reveal=true;
- public void startActivity(android.content.Intent intent){starts++;if(reveal)foreground="com.example.target";}
+ public String foreground="";public int starts;public boolean reveal=true;public android.content.Intent lastIntent;
+ public void startActivity(android.content.Intent intent){starts++;lastIntent=intent;if(reveal)foreground="com.example.target";}
  public android.view.accessibility.AccessibilityNodeInfo getRootInActiveWindow(){
   android.view.accessibility.AccessibilityNodeInfo node=new android.view.accessibility.AccessibilityNodeInfo();node.pkg=foreground;return node;}
 }""",

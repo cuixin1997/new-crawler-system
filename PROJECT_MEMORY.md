@@ -194,3 +194,21 @@ python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
 测试环境记录：首轮无障碍未绑定，单独停止的一次 10 秒请求超时，后续重启成功；第二轮恢复连接后应用方法均成功，但开始时的连接前置检查仍失败。系统把安装/Instrumentation 重启后的执行器无障碍标记为 crashed；只移除并恢复原有列表里的执行器组件、保留其他项后，最终一轮连接与前台检查全通过。Runner 使用不抑制无障碍的 UiAutomation 标志，仍需核对实际绑定。测试包已卸载，临时源文件已清理。
 
 恢复时不能用裸 `am start-foreground-service ... START` 替代 APP 的 `TaskLoopService.start()`：裸命令不记录 `desiredRunning`，被拒绝时曾触发一次前台服务超时。已恢复正常 APP，结束核对无障碍绑定、执行器前台服务、后端 `/docs` 与 `/ui/` HTTP 200。仅为当次状态，不承诺常驻。报告、指纹与截图只保存在已忽略的 `backend/out/native-commands-20261019/`。
+
+## 11. 2026-10-19 原生触屏、选择器与本地视觉
+
+- 用户批准补充内置方法，并要求点击/滑动有像素随机偏移。新增 `ui.find_all/wait_for/set_text/click_center/swipe/long_press`、`app.open_url`、`hook.poll` 与 `self.sleep`；Python 门面支持 dict 选择器和原生结果解码，旧方法/JSON 字符串保持兼容，编辑器补全和安卓 README 已更新。
+- UiBridge 原有点击、tap、上下滚动一并改用 `dispatchGesture`，不再通过 ACTION_CLICK/ACTION_SCROLL 驱动。默认随机半径 3px，可调 0~64px（0 为精确/直线），滑动有受控中间曲线点，点击限制在控件可见祖先矩形/屏幕内；时长 1~10000ms。系统手势注入不等于物理手指，也不保证业务页成功。已发给系统的手势无法撤回，但任务取消后拒绝新动作、等待停止、迟到回调不再交付。
+- 选择器多条件 AND，支持文字/包含文字、资源 ID、描述/包含描述、类名及 editable/enabled/selected/clickable/visible；未知字段/类型报错，遍历最多 2000 节点、25 层、400 结果。新增节点 bounds 为数字矩形，旧 dump 文本 bounds 兼容并补 bounds_px。输入仍用 ACTION_SET_TEXT，业务流程可全部在 Python 编排；APP 必须提供 Android 无障碍服务/权限与原生桥，不能靠普通 Python 包替代系统服务。
+- 新增 `self.vision.find_image/click_image/ocr/find_text/click_text`。NativeVision 使用 `com.google.mlkit:text-recognition-chinese:16.0.1` bundled 中文及 Latin 模型，不需云 Key/运行时下载模型；只增加安卓依赖，后端仍零依赖。屏幕识别/点击需 accessibility，识别已有图片不需新 capability。
+- 模板为单尺度、带透明遮罩的 RGB 像素相似度，候选采样后全有效像素确认，不是概率置信度，也不保证找出所有近似候选。拒绝纯色/低变化模板（含已复现的白底单黑点误匹配）；图像最大 800 万像素、模板 100 万、单文件 32MiB，单次视觉预算 15s/有限比较量。OCR 优先词框定位，跳过空/倒置框；识别文字和位置仍可能误差，节点能定位时优先节点。
+- 仓库继续仅下发 UTF-8 文本，无二进制数据库/后端格式改造。PNG 可作为 `{"image_base64":"..."}` 的 JSON 模板资产（单文件512KiB），运行时按内容 SHA 缓存在当前版本 `.vision-templates/`，也可读取手机已有 PNG。RunContext 在任务开始前绑定版本目录，内置 Python 模块先于业务导入，防止业务同名文件覆盖运行时。
+- UI/HOOK 缓存对象现在每次调用/等待都检查任务取消；poll 正常超时返回 None、0秒立即尝试，原 wait 仍返回 JSON 串且超时抛错。open_url 指定包处理 HTTP(S)/深链，拒绝危险 scheme、凭据与控制字符；前台成功不代表正确业务页。
+
+验证结果：Python 26 例、小红书业务合成 19 例通过；原生命令 JVM 回归、真实生产 UiBridge 与 20000 次几何随机裁剪、模板像素 23 项、HOOK 113 项通过；前端构建通过，主 APK 和 Instrumentation APK 最终离线构建通过。首次完整打包在线补齐 ML Kit 及已有传递依赖缓存，不把 dependency report 或编译单独当作真机成功。
+
+实体小米 13 / Android 16 重新确认无云端运行任务后覆盖安装。最终执行器 APK/base.apk SHA256 一致：`f853a2c5503d58a7893fd122ac9fdc9c26779886ed3b3f2b16f3029737bc4234`。专用页面下真实 Chaquopy/BaseTask 链路 24 项全通过，7.045 秒完成：原始 MotionEvent 验证点击/长按/滑动与偏移，模板 PNG/JSON、中文/Latin OCR、识别后两次点击均实际收到触屏事件，过期 UI/休眠拒绝调用。此为本设备本次结果，不代表其他机型/版本或小红书真实新采集。
+
+测试过程的限制已处理：首版独立测试页被 HyperOS 跨应用弹窗阻拦，独立 test APK 也没有 Kotlin 运行类，随后改为纯 Java。独立 test UID 在前台时，厂商 Greeze 曾冻结后台 instrumentation 宿主；日志明确记录发诊断信号后 THAW，解冻后 OCR 各次约120ms且整轮成功，不能误判为 OCR 死锁。最终 fixture 移到主 APP 的 debug 源集，保持同 UID 可见，Activity 不导出、release 不包含；最终整轮未发解冻信号。长按检查还修正为等待新的事件计数，避免读到上一次点击的旧节点快照。
+
+Instrumentation 结束后测试包已卸载，临时脚本、截图、模板与版本内模板缓存按已知文件清理。恢复原无障碍绑定并从正常启动入口重试，最终核对前台服务、无障碍已连接，后端 HTTP8080/WS8081 在线、`/docs` `/ui/` HTTP200。云端 xhs_sofa v9 未改动、未创建采集任务。报告与截图仅留在已忽略的 `backend/out/native-controls-20261019/`；既有 wrapper 修改和根目录用户 PNG 保留，不混入提交。

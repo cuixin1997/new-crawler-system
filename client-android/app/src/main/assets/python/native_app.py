@@ -35,6 +35,11 @@ class NativeApp:
         raw = self._bridge.stopApp(str(package_name), int(timeout))
         return self._result(raw, "stop")
 
+    def open_url(self, package_name, url, timeout=15):
+        """用指定应用打开链接；前台确认不代表已经进入目标业务页面。"""
+        raw = self._bridge.openUrl(str(package_name), str(url), int(timeout))
+        return self._result(raw, "open_url")
+
     def restart(self, package_name, timeout=20):
         """在同一次总超时内强停再打开应用，返回前台/HOOK 确认状态。"""
         raw = self._bridge.restartApp(str(package_name), int(timeout))

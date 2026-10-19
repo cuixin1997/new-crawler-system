@@ -17,8 +17,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executor
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 无障碍能力桥：脚本包声明 accessibility 且用户开启服务后，经 BaseTask.ui 使用。
@@ -31,28 +34,46 @@ import java.util.concurrent.TimeUnit
  *   nodes = json.loads(self.ui.dump())
  *   path = self.ui.screenshot()
  */
-class UiBridge(private val context: Context, private val hookTarget: String? = null) {
+class UiBridge @JvmOverloads constructor(
+    private val context: Context,
+    private val hookTarget: String? = null,
+    private val active: () -> Boolean = { true },
+) {
 
     companion object {
         private const val XHS_PACKAGE = "com.xingin.xhs"
         private val PACKAGE_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")
         private val XHS_DEEP_LINK = Regex("xhsdiscover://(item|user)/[A-Za-z0-9_-]{1,128}")
+        private const val MAX_VISITED = 2000
+        private const val MAX_RESULTS = 400
     }
 
     private val svc: AccessibilityBridge
-        get() = AccessibilityBridge.instance()
+        get() {
+            checkActive()
+            return AccessibilityBridge.instance()
             ?: throw IllegalStateException("无障碍服务未连接（APP 状态页可跳转系统设置开启）")
+        }
 
     // ---------------- 页面入口 ----------------
 
     /** 启动已安装应用的桌面入口；仅接受包名，找不到可启动入口时返回 false。 */
     fun launch_app(package_name: String): Boolean {
+        requireWorker()
         require(PACKAGE_NAME.matches(package_name)) { "无效的应用包名" }
         val intent = context.packageManager.getLaunchIntentForPackage(package_name) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
             svc.startActivity(intent)
-            if (hookTarget == package_name) HookBridge(hookTarget).await_ready(15)
+            if (hookTarget == package_name) {
+                val deadline = SystemClock.elapsedRealtime() + 15_000L
+                while (!HookReceiver.started || !HookRegistry.ready(package_name)) {
+                    checkActive()
+                    if (SystemClock.elapsedRealtime() >= deadline) return false
+                    pause(deadline)
+                }
+            }
+            checkActive()
             true
         } catch (_: ActivityNotFoundException) {
             false
@@ -63,6 +84,7 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
 
     /** 只允许小红书笔记/用户页的标准链接，并强制交给小红书处理。 */
     fun open_xhs_deeplink(url: String): Boolean {
+        requireWorker()
         require(XHS_DEEP_LINK.matches(url)) {
             "仅支持 xhsdiscover://item/<id> 或 xhsdiscover://user/<id>"
         }
@@ -71,6 +93,7 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             svc.startActivity(intent)
+            checkActive()
             true
         } catch (_: ActivityNotFoundException) {
             false
@@ -80,91 +103,154 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
     }
 
     /** 当前无障碍活动窗口的包名；窗口切换期间可能为空。 */
-    fun foreground_package(): String = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
+    fun foreground_package(): String {
+        requireWorker()
+        val root = svc.rootInActiveWindow ?: return ""
+        return try { root.packageName?.toString().orEmpty() } finally { root.recycle() }
+    }
 
     // ---------------- 点击 ----------------
 
     /** 按文案点击（contains=true 改为包含匹配；index=同文案第几个，0 起）。成功返回 true */
     @JvmOverloads
-    fun click_text(text: String, contains: Boolean = false, index: Int = 0): Boolean =
-        clickNode(findNodes({ containsText(it, text, contains) }, index))
+    fun click_text(text: String, contains: Boolean = false, index: Int = 0, jitter_px: Int = 3): Boolean =
+        clickQuery(JSONObject().put(if (contains) "text_contains" else "text", text), index, jitter_px)
 
     /** 按资源 id 点击，如 "com.android.settings:id/title" */
     @JvmOverloads
-    fun click_id(viewId: String, index: Int = 0): Boolean =
-        clickNode(findById(viewId, index))
+    fun click_id(viewId: String, index: Int = 0, jitter_px: Int = 3): Boolean =
+        clickQuery(JSONObject().put("id", viewId), index, jitter_px)
 
     /** 按内容描述点击 */
     @JvmOverloads
-    fun click_desc(desc: String, contains: Boolean = false, index: Int = 0): Boolean =
-        clickNode(findNodes({ n ->
-            val d = n.contentDescription?.toString()
-            d != null && (if (contains) d.contains(desc) else d == desc)
-        }, index))
+    fun click_desc(desc: String, contains: Boolean = false, index: Int = 0, jitter_px: Int = 3): Boolean =
+        clickQuery(JSONObject().put(if (contains) "desc_contains" else "desc", desc), index, jitter_px)
 
     /** 按屏幕像素坐标轻触；越界返回 false，脚本线程等待手势完成 */
-    fun tap(x: Int, y: Int): Boolean {
-        val metrics = context.resources.displayMetrics
-        if (x !in 0 until metrics.widthPixels || y !in 0 until metrics.heightPixels) return false
-        val path = android.graphics.Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val gesture = android.accessibilityservice.GestureDescription.Builder()
-            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 80))
-            .build()
-        return dispatchAndWait(gesture)
+    @JvmOverloads
+    fun tap(x: Int, y: Int, jitter_px: Int = 3): Boolean {
+        requireWorker()
+        val bounds = screenBounds()
+        if (x !in bounds.left until bounds.right || y !in bounds.top until bounds.bottom) return false
+        val point = randomPoint(x, y, jitter_px, bounds)
+        return gesture(point, point, 80)
+    }
+
+    @JvmOverloads
+    fun click_center(selectorJson: String, index: Int = 0, jitter_px: Int = 3): Boolean =
+        clickQuery(UiCommandSupport.selector(selectorJson), index, jitter_px)
+
+    @JvmOverloads
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, duration_ms: Int = 300, jitter_px: Int = 3): Boolean {
+        requireWorker()
+        validateDuration(duration_ms)
+        val bounds = screenBounds()
+        if (!bounds.valid()) return false
+        return swipeGesture(randomPoint(x1, y1, jitter_px, bounds), randomPoint(x2, y2, jitter_px, bounds),
+            duration_ms, jitter_px, bounds)
+    }
+
+    @JvmOverloads
+    fun long_press(x: Int, y: Int, duration_ms: Int = 600, jitter_px: Int = 3): Boolean {
+        requireWorker()
+        validateDuration(duration_ms)
+        val bounds = screenBounds()
+        if (!bounds.valid()) return false
+        val point = randomPoint(x, y, jitter_px, bounds)
+        return gesture(point, point, duration_ms)
     }
 
     // ---------------- 输入 ----------------
 
     @JvmOverloads
     fun set_text_by_id(viewId: String, value: String, index: Int = 0): Boolean =
-        setText(findById(viewId, index), value)
+        setTextQuery(JSONObject().put("id", viewId), value, index)
 
     @JvmOverloads
     fun set_text_by_text(text: String, value: String, contains: Boolean = false, index: Int = 0): Boolean =
-        setText(findNodes({ containsText(it, text, contains) }, index), value)
+        setTextQuery(JSONObject().put(if (contains) "text_contains" else "text", text), value, index)
+
+    @JvmOverloads
+    fun set_text(selectorJson: String, value: String, index: Int = 0): Boolean =
+        setTextQuery(UiCommandSupport.selector(selectorJson), value, index)
+
+    /** Numeric bounds are returned here; dump() keeps its legacy bounds text too. */
+    fun find_all(selectorJson: String): String {
+        requireWorker()
+        val query = UiCommandSupport.selector(selectorJson)
+        val out = JSONArray()
+        visitNodes { _, node ->
+            if (UiCommandSupport.matches(query, node)) out.put(node)
+            out.length() < MAX_RESULTS
+        }
+        checkActive()
+        return out.toString()
+    }
+
+    /** JSON for the first matching node, or null when the bounded wait expires. */
+    @JvmOverloads
+    fun wait_for(selectorJson: String, timeout: Int = 10): String? {
+        requireWorker()
+        val query = UiCommandSupport.selector(selectorJson)
+        val deadline = waitDeadline(timeout)
+        while (true) {
+            var found: JSONObject? = null
+            visitNodes { _, node ->
+                if (UiCommandSupport.matches(query, node)) found = node
+                found == null
+            }
+            checkActive()
+            if (found != null) return found.toString()
+            if (SystemClock.elapsedRealtime() >= deadline) return null
+            pause(deadline)
+        }
+    }
 
     // ---------------- 等待（轮询，300ms 间隔） ----------------
 
     /** 等文案出现 */
     @JvmOverloads
     fun wait_text(text: String, timeoutSeconds: Int = 10): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutSeconds.coerceAtLeast(0) * 1000L
-        while (true) {
-            if (findNodes({ containsText(it, text, true) }, 0) != null) return true
-            val remaining = deadline - SystemClock.elapsedRealtime()
-            if (remaining <= 0) return false
-            Thread.sleep(minOf(300L, remaining))
-        }
+        return wait_for(JSONObject().put("text_contains", text).toString(), timeoutSeconds) != null
     }
 
     /** 等文案消失（如加载框） */
     @JvmOverloads
     fun wait_gone_text(text: String, timeoutSeconds: Int = 10): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutSeconds.coerceAtLeast(0) * 1000L
+        requireWorker()
+        val deadline = waitDeadline(timeoutSeconds)
+        val query = JSONObject().put("text_contains", text)
         while (true) {
-            // 窗口切换时 root 可能短暂为空，不能把“取不到窗口”当作文案已消失。
-            val root = svc.rootInActiveWindow
-            if (root != null && findAll({ containsText(it, text, true) }, root).isEmpty()) return true
-            val remaining = deadline - SystemClock.elapsedRealtime()
-            if (remaining <= 0) return false
-            Thread.sleep(minOf(300L, remaining))
+            var found = false
+            val knownWindow = visitNodes { _, node ->
+                if (UiCommandSupport.matches(query, node)) found = true
+                !found
+            }
+            checkActive()
+            if (knownWindow && !found) return true
+            if (SystemClock.elapsedRealtime() >= deadline) return false
+            pause(deadline)
         }
     }
 
     // ---------------- 滚动 / 全局键 ----------------
 
-    /** 向下滚动一屏：优先滚动可滚动容器，无容器用手势滑屏 */
-    fun scroll_down(): Boolean = scroll(true)
+    /** 在可见纵向容器内触屏滑动；无法识别容器时使用屏幕中部。 */
+    @JvmOverloads
+    fun scroll_down(jitter_px: Int = 3): Boolean = scroll(true, jitter_px)
 
-    fun scroll_up(): Boolean = scroll(false)
+    @JvmOverloads
+    fun scroll_up(jitter_px: Int = 3): Boolean = scroll(false, jitter_px)
 
     /** 全局返回键 */
     fun back() {
+        requireWorker()
         svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
     }
 
     /** 回到桌面 */
     fun home() {
+        requireWorker()
         svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
     }
 
@@ -175,23 +261,16 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
      * className/clickable/scrollable/bounds。限制 400 个节点防大页面拖垮。
      */
     fun dump(): String {
+        requireWorker()
         val out = JSONArray()
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || out.length() >= 400 || depth > 25) return
-            out.put(JSONObject().apply {
-                put("text", node.text?.toString() ?: "")
-                put("id", node.viewIdResourceName ?: "")
-                put("desc", node.contentDescription?.toString() ?: "")
-                put("class", node.className?.toString() ?: "")
-                put("clickable", node.isClickable)
-                put("scrollable", node.isScrollable)
-                val r = android.graphics.Rect()
-                node.getBoundsInScreen(r)
-                put("bounds", r.toShortString())
-            })
-            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        visitNodes { node, snapshot ->
+            val bounds = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+            snapshot.put("bounds_px", snapshot.getJSONObject("bounds"))
+            snapshot.put("bounds", bounds.toShortString())
+            out.put(snapshot)
+            out.length() < MAX_RESULTS
         }
-        walk(svc.rootInActiveWindow, 0)
+        checkActive()
         return out.toString()
     }
 
@@ -201,9 +280,27 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
      */
     @JvmOverloads
     fun screenshot(name: String = ""): String {
+        requireWorker()
         if (Build.VERSION.SDK_INT < 30) {
             throw IllegalStateException("截屏需要 Android 11+（当前 API ${Build.VERSION.SDK_INT}）")
         }
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        while (true) {
+            try { return screenshotOnce(name, deadline) }
+            catch (_: ScreenshotIntervalException) {
+                checkActive()
+                if (SystemClock.elapsedRealtime() >= deadline) throw IllegalStateException("截屏频率受限，5 秒内重试未成功")
+                val retryAt = minOf(deadline, SystemClock.elapsedRealtime() + 350L)
+                while (SystemClock.elapsedRealtime() < retryAt) pause(retryAt)
+            }
+        }
+    }
+
+    private class ScreenshotIntervalException : RuntimeException()
+
+    private fun screenshotOnce(name: String, deadline: Long): String {
+        checkActive()
+        if (SystemClock.elapsedRealtime() >= deadline) throw IllegalStateException("截屏超时")
         val latch = CountDownLatch(1)
         val lock = Any()
         var pending: AccessibilityService.ScreenshotResult? = null
@@ -215,7 +312,7 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
             svc.takeScreenshot(0, Executor { it.run() }, object : AccessibilityService.TakeScreenshotCallback {
                 override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                     synchronized(lock) {
-                        if (accepting) {
+                        if (accepting && active()) {
                             pending = screenshot
                             latch.countDown()
                         } else {
@@ -233,9 +330,18 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
                     }
                 }
             })
-            if (!latch.await(5, TimeUnit.SECONDS)) throw IllegalStateException("截屏超时")
+            while (!latch.await(50, TimeUnit.MILLISECONDS)) {
+                checkActive()
+                if (SystemClock.elapsedRealtime() >= deadline) throw IllegalStateException("截屏超时")
+            }
+            checkActive()
             shot = synchronized(lock) { pending.also { pending = null } }
-                ?: throw IllegalStateException("截屏失败（错误码 ${failureCode ?: "未知"}）")
+            if (shot == null) {
+                if (failureCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    throw ScreenshotIntervalException()
+                }
+                throw IllegalStateException("截屏失败（错误码 ${failureCode ?: "未知"}）")
+            }
             val result = shot!!
             val bitmap = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
                 ?: throw IllegalStateException("截屏数据转换失败")
@@ -248,11 +354,13 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
                         .resolve((if (name.isBlank()) "shot" else name.replace(Regex("[^A-Za-z0-9_\\-.]"), "_"))
                             + "-" + System.currentTimeMillis() + ".png")
                     try {
+                        checkActive()
                         file.outputStream().use {
                             if (!soft.compress(Bitmap.CompressFormat.PNG, 100, it)) {
                                 throw IllegalStateException("PNG 截图写入失败")
                             }
                         }
+                        checkActive()
                     } catch (e: Exception) {
                         file.delete()
                         throw e
@@ -276,99 +384,261 @@ class UiBridge(private val context: Context, private val hookTarget: String? = n
 
     // ---------------- 内部：查找与操作 ----------------
 
-    private fun containsText(node: AccessibilityNodeInfo, text: String, contains: Boolean): Boolean {
-        val t = node.text?.toString() ?: return false
-        return if (contains) t.contains(text) else t == text
+    private fun checkActive() {
+        if (!active() || Thread.currentThread().isInterrupted) {
+            throw CancellationException("任务已停止或超时，不能继续使用无障碍能力")
+        }
     }
 
-    private fun findAll(
-        matcher: (AccessibilityNodeInfo) -> Boolean,
-        root: AccessibilityNodeInfo? = svc.rootInActiveWindow,
-    ): List<AccessibilityNodeInfo> {
-        val out = ArrayList<AccessibilityNodeInfo>()
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || out.size >= 200 || depth > 25) return
-            if (matcher(node)) out.add(node)
-            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+    private fun requireWorker() {
+        checkActive()
+        check(Looper.myLooper() != Looper.getMainLooper()) { "无障碍命令必须在后台线程调用" }
+    }
+
+    private fun waitDeadline(timeout: Int): Long {
+        require(timeout in 0..120) { "等待时间必须为 0 到 120 秒" }
+        return SystemClock.elapsedRealtime() + timeout * 1000L
+    }
+
+    private fun pause(deadline: Long) {
+        checkActive()
+        try { Thread.sleep(minOf(100L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L))) }
+        catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("无障碍等待已中断")
+        }
+        checkActive()
+    }
+
+    private fun screenBounds(): UiCommandSupport.Bounds {
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        val display = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(metrics)
+        return UiCommandSupport.Bounds(0, 0, metrics.widthPixels, metrics.heightPixels)
+    }
+
+    private fun rawBounds(node: AccessibilityNodeInfo): UiCommandSupport.Bounds {
+        val rect = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+        return UiCommandSupport.Bounds(rect.left, rect.top, rect.right, rect.bottom)
+    }
+
+    /** Clip to every visible ancestor so a partially hidden list item cannot receive an off-item touch. */
+    private fun visibleBounds(node: AccessibilityNodeInfo): UiCommandSupport.Bounds? {
+        checkActive()
+        if (!node.isVisibleToUser) return null
+        var bounds = rawBounds(node).intersect(screenBounds())
+        var parent = node.parent
+        var depth = 0
+        try {
+            while (parent != null && depth++ < 25 && bounds.valid()) {
+                checkActive()
+                val current = parent
+                if (!current.isVisibleToUser) return null
+                val parentBounds = rawBounds(current)
+                if (parentBounds.valid()) bounds = bounds.intersect(parentBounds)
+                parent = current.parent
+                current.recycle()
+            }
+        } finally { parent?.recycle() }
+        return bounds.takeIf { it.valid() }
+    }
+
+    private fun snapshot(node: AccessibilityNodeInfo, screen: UiCommandSupport.Bounds): JSONObject {
+        val bounds = rawBounds(node)
+        return JSONObject().apply {
+            put("text", node.text?.toString().orEmpty())
+            put("id", node.viewIdResourceName.orEmpty())
+            put("desc", node.contentDescription?.toString().orEmpty())
+            put("class", node.className?.toString().orEmpty())
+            put("class_name", node.className?.toString().orEmpty())
+            put("package", node.packageName?.toString().orEmpty())
+            put("editable", node.isEditable)
+            put("enabled", node.isEnabled)
+            put("selected", node.isSelected)
+            put("clickable", node.isClickable)
+            put("scrollable", node.isScrollable)
+            put("focused", node.isFocused)
+            put("checked", node.isChecked)
+            put("visible", node.isVisibleToUser && bounds.intersect(screen).valid())
+            put("bounds", JSONObject().put("left", bounds.left).put("top", bounds.top)
+                .put("right", bounds.right).put("bottom", bounds.bottom))
+        }
+    }
+
+    /** Own and recycle every fetched handle, including early exit, depth/visit limit, and cancellation. */
+    private fun visitNodes(visitor: (AccessibilityNodeInfo, JSONObject) -> Boolean): Boolean {
+        checkActive()
+        val screen = screenBounds()
+        val root = svc.rootInActiveWindow ?: return false
+        var visited = 0
+        var keepGoing = true
+        var truncated = false
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            try {
+                checkActive()
+                if (!keepGoing) return
+                if (visited >= MAX_VISITED || depth > 25) {
+                    truncated = true
+                    return
+                }
+                visited++
+                keepGoing = visitor(node, snapshot(node, screen))
+                for (i in 0 until minOf(node.childCount, MAX_VISITED)) {
+                    if (!keepGoing) break
+                    if (visited >= MAX_VISITED) {
+                        truncated = true
+                        break
+                    }
+                    node.getChild(i)?.let { walk(it, depth + 1) }
+                }
+            } finally { node.recycle() }
         }
         walk(root, 0)
-        return out
+        return !truncated
     }
 
-    private fun findNodes(matcher: (AccessibilityNodeInfo) -> Boolean, index: Int): AccessibilityNodeInfo? =
-        findAll(matcher).getOrNull(index)
-
-    private fun findById(viewId: String, index: Int): AccessibilityNodeInfo? =
-        svc.rootInActiveWindow?.findAccessibilityNodeInfosByViewId(viewId)?.getOrNull(index)
-
-    /** 点击节点本身；不可点则向上找最近的可点击祖先 */
-    private fun clickNode(node: AccessibilityNodeInfo?): Boolean {
-        var n = node ?: return false
-        var hop = 0
-        while (!n.isClickable && n.parent != null && hop++ < 6) n = n.parent ?: return false
-        return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-    }
-
-    private fun setText(node: AccessibilityNodeInfo?, value: String): Boolean {
-        val n = node ?: return false
-        if (!n.isEditable) return false
-        val args = Bundle()
-        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-        return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    private fun scroll(down: Boolean): Boolean {
-        val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-        else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        val metrics = context.resources.displayMetrics
-        val candidates = findAll({ it.isScrollable && it.isVisibleToUser }).mapNotNull { node ->
-            val className = node.className?.toString().orEmpty()
-            val recycler = className.endsWith("RecyclerView")
-            val verticalWidget = recycler ||
-                (className.endsWith("ScrollView") && !className.endsWith("HorizontalScrollView")) ||
-                className.endsWith("ListView") || className.endsWith("GridView")
-            if (!verticalWidget) return@mapNotNull null
-            val bounds = android.graphics.Rect()
-            node.getBoundsInScreen(bounds)
-            if (!bounds.intersect(0, 0, metrics.widthPixels, metrics.heightPixels)) return@mapNotNull null
-            // 横向卡片列表通常又宽又矮；优先占据大块屏幕的纵向列表。
-            if (bounds.height() < metrics.heightPixels / 4 ||
-                (recycler && bounds.height() * 5 < bounds.width() * 4)) return@mapNotNull null
-            node to bounds.width().toLong() * bounds.height()
-        }.sortedByDescending { it.second }
-        for ((node, _) in candidates) {
-            if (node.performAction(action)) return true
+    private fun withNode(query: JSONObject, index: Int, action: (AccessibilityNodeInfo) -> Boolean): Boolean {
+        requireWorker()
+        require(index in 0 until MAX_RESULTS) { "节点序号必须为 0 到 ${MAX_RESULTS - 1}" }
+        var matches = 0
+        var operated = false
+        var result = false
+        visitNodes { node, data ->
+            if (UiCommandSupport.matches(query, data) && matches++ == index) {
+                checkActive()
+                result = action(node)
+                operated = true
+            }
+            !operated
         }
-        // 没有合适的纵向容器或节点滚动失败：在屏幕中部执行纵向手势。
-        val h = metrics.heightPixels
-        val w = metrics.widthPixels
+        checkActive()
+        return result
+    }
+
+    private fun randomPoint(x: Int, y: Int, jitter: Int, bounds: UiCommandSupport.Bounds): UiCommandSupport.Point =
+        UiCommandSupport.point(x, y, jitter, bounds, ThreadLocalRandom.current())
+
+    private fun clickQuery(query: JSONObject, index: Int, jitter: Int): Boolean {
+        require(jitter in 0..64) { "随机像素半径必须为 0 到 64" }
+        return withNode(query, index) { node ->
+            val bounds = visibleBounds(node)
+            if (!node.isEnabled || bounds == null) false
+            else {
+                val point = randomPoint(bounds.centerX(), bounds.centerY(), jitter, bounds)
+                gesture(point, point, 80)
+            }
+        }
+    }
+
+    private fun setTextQuery(query: JSONObject, value: String, index: Int): Boolean {
+        require(!query.has("editable") || query.getBoolean("editable")) { "set_text 仅支持 editable=true" }
+        query.put("editable", true)
+        return withNode(query, index) { node ->
+            if (!node.isEditable || !node.isEnabled || visibleBounds(node) == null) false
+            else {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                }
+                checkActive()
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+        }
+    }
+
+    private fun scroll(down: Boolean, jitter: Int): Boolean {
+        requireWorker()
+        require(jitter in 0..64) { "随机像素半径必须为 0 到 64" }
+        val screen = screenBounds()
+        var best: UiCommandSupport.Bounds? = null
+        var area = 0L
+        visitNodes { node, _ ->
+            if (node.isScrollable && node.isVisibleToUser && node.isEnabled) {
+                val name = node.className?.toString().orEmpty()
+                val recycler = name.endsWith("RecyclerView")
+                val vertical = recycler || (name.endsWith("ScrollView") && !name.endsWith("HorizontalScrollView"))
+                    || name.endsWith("ListView") || name.endsWith("GridView")
+                if (vertical) {
+                    val bounds = visibleBounds(node)
+                    if (bounds != null) {
+                        val width = bounds.right - bounds.left
+                        val height = bounds.bottom - bounds.top
+                        val candidate = width.toLong() * height
+                        if (height >= (screen.bottom - screen.top) / 4 && (!recycler || height * 5L >= width * 4L)
+                            && candidate > area) {
+                            area = candidate
+                            best = bounds
+                        }
+                    }
+                }
+            }
+            true
+        }
+        val bounds = best ?: screen
+        if (!bounds.valid()) return false
+        val height = bounds.bottom - bounds.top
+        val x = bounds.centerX()
+        val upper = bounds.top + (height * 0.3).toInt()
+        val lower = bounds.top + (height * 0.7).toInt()
+        return swipeGesture(randomPoint(x, if (down) lower else upper, jitter, bounds),
+            randomPoint(x, if (down) upper else lower, jitter, bounds), 300, jitter, bounds)
+    }
+
+    private fun swipeGesture(start: UiCommandSupport.Point, end: UiCommandSupport.Point, duration: Int,
+        jitter: Int, bounds: UiCommandSupport.Bounds): Boolean {
+        // A quadratic curve remains inside the convex rectangle when all three points are clipped.
+        val control = if (jitter == 0) null else randomPoint(
+            ((start.x.toLong() + end.x) / 2).toInt(), ((start.y.toLong() + end.y) / 2).toInt(), jitter, bounds)
+        return gesture(start, end, duration, control)
+    }
+
+    private fun validateDuration(duration: Int) {
+        require(duration in 1..10_000) { "手势时长必须为 1 到 10000 毫秒" }
+    }
+
+    private fun gesture(start: UiCommandSupport.Point, end: UiCommandSupport.Point, duration: Int,
+        control: UiCommandSupport.Point? = null): Boolean {
+        requireWorker()
+        validateDuration(duration)
         val path = android.graphics.Path().apply {
-            moveTo(w / 2f, if (down) h * 0.7f else h * 0.3f)
-            lineTo(w / 2f, if (down) h * 0.3f else h * 0.7f)
+            moveTo(start.x.toFloat(), start.y.toFloat())
+            if (control != null) quadTo(control.x.toFloat(), control.y.toFloat(), end.x.toFloat(), end.y.toFloat())
+            else if (start.x != end.x || start.y != end.y) lineTo(end.x.toFloat(), end.y.toFloat())
         }
-        val gesture = android.accessibilityservice.GestureDescription.Builder()
-            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 300))
+        val description = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, duration.toLong()))
             .build()
-        return dispatchAndWait(gesture)
-    }
-
-    private fun dispatchAndWait(gesture: android.accessibilityservice.GestureDescription): Boolean {
         val done = CountDownLatch(1)
-        var completed = false
-        val accepted = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+        val completed = AtomicBoolean(false)
+        val accepting = AtomicBoolean(true)
+        val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
-                completed = true
+                if (accepting.get()) completed.set(true)
                 done.countDown()
             }
-
             override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
                 done.countDown()
             }
-        }, null)
-        if (!accepted) return false
-        // 脚本在线程池执行；等待手势完成后再让后续查找读取新页面。
-        if (Looper.myLooper() == Looper.getMainLooper()) return true
-        return done.await(2, TimeUnit.SECONDS) && completed
+        }
+        try {
+            checkActive()
+            if (!svc.dispatchGesture(description, callback, null)) return false
+            val deadline = SystemClock.elapsedRealtime() + duration + 2_000L
+            while (!done.await(50, TimeUnit.MILLISECONDS)) {
+                checkActive()
+                if (SystemClock.elapsedRealtime() >= deadline) return false
+            }
+            checkActive()
+            return completed.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("触屏手势等待已中断")
+        } finally {
+            // A gesture already delivered to Android cannot be withdrawn; ignore any late callback.
+            accepting.set(false)
+            done.countDown()
+        }
     }
 }
 
