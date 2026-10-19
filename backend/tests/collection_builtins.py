@@ -114,15 +114,16 @@ final class CollectorDelivery {
     static boolean fail;
     static Runnable duringPublish;
     static Map<String,Object> last;
-    static Map<String,Object> route(String url) {
+    static Map<String,Object> route(String url,String targetApp) {
         routes++;
         if(!routeEnabled)throw new ApiException("RabbitMQ未启用");
         String endpoint=url==null||url.isEmpty()?"":QueueNames.endpoint(url);
         if(queueMode.equals("url")&&endpoint.isEmpty())throw new ApiException("URL队列模式需要sourceUrl");
         String queue=queueMode.equals("url")?QueueNames.name(url,queuePrefix):fixedQueue;
         if(queue.isEmpty())throw new ApiException("固定队列未配置");
-        return Map.of("mode",queueMode,"queueName",queue,"exchange","","routingKey",queue,"endpoint",endpoint,
-                "password","synthetic-credential-must-not-be-persisted");
+        Map<String,Object> route=new LinkedHashMap<>();route.put("mode",queueMode);route.put("queueName",queue);route.put("exchange","");route.put("routingKey",queue);route.put("endpoint",endpoint);
+        if(queueMode.equals("url")){route.put("exchange",QueueNames.exchange(targetApp));route.put("topologyVersion",2);route.put("exchangeType","direct");}
+        route.put("password","synthetic-credential-must-not-be-persisted");return route;
     }
     static Map<String,Object> publish(Map<String,Object> envelope) {
         if(Thread.holdsLock(Db.class)||Thread.holdsLock(AuthManager.class)||Db.transaction)throw new AssertionError("Network under authorization/database lock");
@@ -184,7 +185,7 @@ public final class CollectionTest {
         }
         CollectionStore.ensure();
         policy("rootbiz","app.one","post","none");policy("detailbiz","app.one","post","resource");policy("otherbiz","app.one","post","resource");
-        policy("otherapp","app.two","post","resource");policy("othertype","app.one","user","resource");policy("plain","","detail","none");
+        policy("otherapp","app.two","post","resource");policy("othertype","app.one","user","resource");policy("plain","app.one","detail","none");
         Db.execute("INSERT INTO crawler_device(name,username,enabled) VALUES ('phone','worker',1)");
         Db.execute("INSERT INTO crawler_device(name,username,enabled) VALUES ('foreign','bob',1)");
         task(1,0,0,"rootbiz","alice","phone",1,"running");task(2,1,1,"rootbiz","alice","phone",1,"running");
@@ -341,6 +342,9 @@ public final class CollectionTest {
         Map<String,Object> routed=uploadUrl(10,1,"","url-record","{\"ok\":true}","",sourceUrl);
         String queue="prod_api_example_com_v1_detail";
         check(queue.equals(routed.get("queueName")),"URL queue name not returned");
+        check("app_one".equals(routed.get("exchangeName")),"APP exchange name not returned");
+        Map<?,?> newRoute=(Map<?,?>)CollectorDelivery.last.get("deliveryRoute");
+        check(n(newRoute.get("topologyVersion"))==2&&"direct".equals(newRoute.get("exchangeType")),"Topology version/direct exchange not frozen");
         check("api.example.com/v1/detail".equals(CollectorDelivery.last.get("sourceEndpoint")),"Endpoint not canonical");
         String routeMetadata=(String)Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE message_id=?",routed.get("messageId"));
         check(!routeMetadata.contains("PRIVATE_")&&!routeMetadata.contains("password")&&!routeMetadata.contains("synthetic-credential"),"URL query/fragment or broker credential persisted");
@@ -348,6 +352,7 @@ public final class CollectionTest {
         CollectorDelivery.queuePrefix="changed";CollectorDelivery.queueMode="fixed";CollectorDelivery.fixedQueue="unrelated";
         Map<String,Object> routedDuplicate=uploadUrl(10,1,"","url-record","{\"ok\":true}","","https://api.example.com/v1/detail?other=value");
         check(queue.equals(routedDuplicate.get("queueName"))&&CollectorDelivery.routes==routeCalls&&CollectorDelivery.publishes==routedPublishes,"Confirmed retry changed its queue after mode/prefix change");
+        check("app_one".equals(routedDuplicate.get("exchangeName")),"Duplicate guessed current exchange instead of frozen route");
         denied(409,()->uploadUrl(10,1,"","url-record","{\"ok\":true}","","https://api.example.com/v2/detail"));
         // An unknown publish outcome retries the original frozen URL route, despite configuration edits.
         CollectorDelivery.queueMode="url";CollectorDelivery.queuePrefix="first";CollectorDelivery.fail=true;
@@ -356,6 +361,7 @@ public final class CollectionTest {
         CollectorDelivery.queueMode="fixed";CollectorDelivery.fixedQueue="new_fixed";CollectorDelivery.fail=false;
         Map<String,Object> routedRetry=uploadUrl(11,1,"","url-failure","{}","","https://API.EXAMPLE.com/v1/detail?secret=TWO#new");
         check("first_api_example_com_v1_detail".equals(routedRetry.get("queueName"))&&CollectorDelivery.routes==unknownRouteCalls,"Unconfirmed retry regenerated current route");
+        check("app_one".equals(routedRetry.get("exchangeName")),"Pending retry changed APP exchange");
         check(routedUnknownId.equals(routedRetry.get("messageId")),"URL retry changed message id");
         // Missing URL is an error only for a new URL-mode publication, not an already-collected resource.
         CollectorDelivery.queueMode="url";CollectorDelivery.queuePrefix="prod";
@@ -367,11 +373,28 @@ public final class CollectionTest {
             denied(400,()->uploadUrl(10,1,"","invalid-url","{}","",badUrl));
         }
         // The API never accepts a script-selected queue name as a routing instruction.
-        Map<String,Object> requested=(Map<String,Object>)new Request("worker","taskId",10L,"runCount",1,"device","phone","recordKey","queue-injection", "data","{}","sourceUrl","https://api.example.com/real","queueName","attacker_selected").uploadData();
+        Map<String,Object> requested=(Map<String,Object>)new Request("worker","taskId",10L,"runCount",1,"device","phone","recordKey","queue-injection", "data","{}","sourceUrl","https://api.example.com/real","queueName","attacker_selected","targetApp","attacker.package").uploadData();
         check("prod_api_example_com_real".equals(requested.get("queueName")),"Caller overrode server queue routing");
+        check("app_one".equals(requested.get("exchangeName")),"Caller overrode trusted business targetApp/exchange");
+        // Same URL means one shared queue across APP exchanges; resource IDs still belong to APP namespaces.
+        policy("plain_two","app.two","detail","none");task(1900,1,1,"plain_two","alice","phone",1,"running");
+        Map<String,Object> sharedQueue=uploadUrl(1900,1,"","shared-queue","{}","","https://api.example.com/real");
+        check(requested.get("queueName").equals(sharedQueue.get("queueName"))&&"app_two".equals(sharedQueue.get("exchangeName")),"Same endpoint did not share its queue across separate APP exchanges");
+        policy("no_target","","detail","none");task(1901,1,1,"no_target","alice","phone",1,"running");
+        denied(400,()->uploadUrl(1901,1,"","missing-app","{}","","https://api.example.com/x"));
+        // Previous URL-mode pending messages used the default exchange. Never migrate them to v2.
+        String v1Id=digest("delivery",10,1,"v1-pending"), v1Endpoint="api.example.com/legacy";
+        String v1Hash=digest("{}","","","plain","app.one","detail","none",v1Endpoint);
+        Map<String,Object> v1Route=Map.of("mode","url","exchange","","queueName","v1_api_example_com_legacy","routingKey","v1_api_example_com_legacy","endpoint",v1Endpoint);
+        Map<String,Object> v1Metadata=new LinkedHashMap<>();v1Metadata.put("messageId",v1Id);v1Metadata.put("taskId",10);v1Metadata.put("sourceEndpoint",v1Endpoint);v1Metadata.put("deliveryRoute",v1Route);
+        String v1Frozen=Json.write(v1Metadata);int beforeV1Routes=CollectorDelivery.routes;
+        Db.execute("INSERT INTO crawler_collection_delivery(message_id,task_id,run_count,record_key,data_hash,resource_key,metadata,state,created_at) VALUES(?,?,?,?,?,?,?,'pending',?)",v1Id,10,1,"v1-pending",v1Hash,"",v1Frozen,NOW);
+        Map<String,Object> v1Retry=uploadUrl(10,1,"","v1-pending","{}","","https://api.example.com/legacy?new=query");
+        check("".equals(v1Retry.get("exchangeName"))&&"v1_api_example_com_legacy".equals(v1Retry.get("queueName"))&&beforeV1Routes==CollectorDelivery.routes,"Old default-exchange route silently migrated to APP exchange");
+        check(!((Map<?,?>)CollectorDelivery.last.get("deliveryRoute")).containsKey("topologyVersion")&&v1Frozen.equals(Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE message_id=?",v1Id)),"Legacy route metadata/version was rewritten");
         // Upgrade compatibility: confirmed legacy records have no route to recover, and never republish.
         String legacyId=digest("delivery",10,1,"legacy-confirmed");
-        String legacyHash=digest("{}","","","plain","","detail","none");
+        String legacyHash=digest("{}","","","plain","app.one","detail","none");
         Db.execute("INSERT INTO crawler_collection_delivery(message_id,task_id,run_count,record_key,data_hash,resource_key,metadata,state,created_at) VALUES(?,?,?,?,?,?,?,'confirmed',?)",legacyId,10,1,"legacy-confirmed",legacyHash,"","{\"schemaVersion\":1}",NOW);
         Map<String,Object> legacy=upload(10,1,"","legacy-confirmed","{}","");
         check(Boolean.TRUE.equals(legacy.get("duplicate"))&&"".equals(legacy.get("queueName")),"Legacy confirmed retry hash or route compatibility lost");

@@ -19,14 +19,21 @@ final class CollectorDelivery {
     private CollectorDelivery() {}
     /** Frozen by CollectionStore before reserving a message. Contains no broker credentials. */
     static Map<String,Object> route(String sourceUrl) {
+        return route(sourceUrl, "");
+    }
+    static Map<String,Object> route(String sourceUrl, String targetApp) {
         Map<String,Object> c=CollectorSettings.object(CollectorSettings.snapshot().get("rabbit"));
         if(!CollectorSettings.bool(c,"enabled"))throw new ApiException("RabbitMQ未配置或未启用，数据未标记为已上传");
         String endpoint=QueueNames.endpoint(sourceUrl);
         boolean auto="url".equals(c.get("queueMode"));
-        String exchange=auto ? "" : CollectorSettings.str(c,"exchange","");
+        String exchange=auto ? QueueNames.exchange(targetApp) : CollectorSettings.str(c,"exchange","");
         String key=auto ? QueueNames.fromEndpoint(endpoint,CollectorSettings.str(c,"queuePrefix","")) : CollectorSettings.str(c,"routingKey","");
         if(key.isBlank())throw new ApiException("RabbitMQ固定投递模式需要routingKey");
-        return Map.of("mode",auto ? "url" : "fixed","queueName",exchange.isEmpty()?key:"", "exchange",exchange,"routingKey",key,"endpoint",endpoint);
+        Map<String,Object> route=new LinkedHashMap<>();
+        route.put("mode",auto ? "url" : "fixed");route.put("queueName",auto || exchange.isEmpty()?key:"");
+        route.put("exchange",exchange);route.put("routingKey",key);route.put("endpoint",endpoint);
+        if(auto){route.put("topologyVersion",2);route.put("exchangeType","direct");}
+        return route;
     }
     static Map<String,Object> publish(Map<String,Object> envelope) {
         Map<String,Object> c=CollectorSettings.object(CollectorSettings.snapshot().get("rabbit"));
@@ -41,13 +48,22 @@ final class CollectorDelivery {
         c.put("routingKey",CollectorSettings.str(route,"routingKey",""));
         if (CollectorSettings.str(c,"routingKey","").isBlank()) throw new ApiException("RabbitMQ投递记录缺少routingKey");
         String queue=CollectorSettings.str(route,"queueName","");
+        String exchange=CollectorSettings.str(route,"exchange","");
         if (mode.equals("url")) {
-            if (!queue.matches("[A-Za-z0-9_]{1,255}") || !queue.equals(c.get("routingKey")) || !"".equals(c.get("exchange"))) throw new ApiException("自动队列路由无效");
+            if (!queue.matches("[A-Za-z0-9_]{1,255}") || !queue.equals(c.get("routingKey"))) throw new ApiException("自动队列路由无效");
+            if (!exchange.isEmpty()) {
+                if (!(route.get("topologyVersion") instanceof Number version) || version.intValue()!=2
+                        || !"direct".equals(route.get("exchangeType")) || !exchange.matches("[A-Za-z0-9_]{1,255}")) throw new ApiException("APP交换机路由无效");
+                c.put("declareExchange",exchange);
+            } else if (route.containsKey("topologyVersion") || route.containsKey("exchangeType")) {
+                throw new ApiException("APP交换机路由快照缺少交换机名称");
+            }
+            // A previous version froze URL queues on the default exchange. Replay that route as-is.
             c.put("declareQueue",queue);
         }
         try {RabbitPublisher.publish(c,id,Json.write(envelope).getBytes(StandardCharsets.UTF_8));}
         catch(Exception e){notifyEvent("upload_failure",Map.of("taskId",envelope.getOrDefault("taskId",0),"targetApp",envelope.getOrDefault("targetApp","")));throw new ApiException(503,"RabbitMQ投递未获确认，请用相同recordKey重试；"+safeRabbitError(e));}
-        return Map.of("confirmed",true,"messageId",id,"queueName",queue);
+        return Map.of("confirmed",true,"messageId",id,"queueName",queue,"exchangeName",exchange);
     }
     static String safeRabbitError(Exception e) {
         String s=e.getMessage();

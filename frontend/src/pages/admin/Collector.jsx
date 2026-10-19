@@ -42,17 +42,17 @@ export default function Collector() {
         <FormControlLabel control={<Switch checked={r.enabled} onChange={(e) => update('rabbit', 'enabled', e.target.checked)} />} label={r.enabled ? '已启用' : '未启用'} />
       </Stack>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 1fr' }, gap: 2, mb: 2 }}>
-        <TextField select label="队列命名方式" value={r.queueMode || 'fixed'} onChange={(e) => update('rabbit', 'queueMode', e.target.value)}>
+        <TextField select label="命名与路由方式" value={r.queueMode || 'fixed'} onChange={(e) => update('rabbit', 'queueMode', e.target.value)}>
           <MenuItem value="fixed">固定队列 / 路由</MenuItem>
-          <MenuItem value="url">按拦截 URL 生成队列名</MenuItem>
+          <MenuItem value="url">按 APP / 接口自动命名</MenuItem>
         </TextField>
-        <TextField label="队列名前缀（可选）" value={r.queuePrefix || ''} disabled={!urlQueues} onChange={(e) => update('rabbit', 'queuePrefix', e.target.value)} error={prefixInvalid} slotProps={{ htmlInput: { maxLength: 64 } }} helperText="最多 64 位 ASCII 字母、数字或 _；留空即可" placeholder="例如 xhs_" />
+        <TextField label="队列环境前缀（可选）" value={r.queuePrefix || ''} disabled={!urlQueues} onChange={(e) => update('rabbit', 'queuePrefix', e.target.value)} error={prefixInvalid} slotProps={{ htmlInput: { maxLength: 64 } }} helperText="最多 64 位 ASCII 字母、数字或 _；不影响 APP 交换机，默认留空" placeholder="例如 prod_" />
       </Box>
       {urlQueues && <Box sx={{ p: 2, mb: 2, bgcolor: 'action.hover', borderRadius: 2 }}>
-        <Typography variant="body2">按上传记录的来源 URL 取域名和路径，将 .、/ 及其它特殊字符转为 _，连续 _ 合并并去掉首尾 _；协议、查询参数和 # 片段不参与命名。</Typography>
-        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>示例：https://api.example.com/v1/detail?id=123 →</Typography>
-        <Typography variant="body2" component="code" sx={{ display: 'block', overflowWrap: 'anywhere', mt: 0.5 }}>{queueExample}</Typography>
-        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>前缀与域名用 _ 分隔，prod 和 prod_ 同名。超过 255 字节的名称会截断并附加哈希。a-b 与 a/b 等来源可能归一成同名并共用队列，可用消息中的 sourceEndpoint 区分。</Typography>
+        <Typography variant="body2">交换机从业务 targetApp 包名生成，队列从上传记录的接口 URL 生成；.、/ 及其它特殊字符转为 _，连续 _ 合并并去掉首尾 _。队列不拼 APP 包名，同一接口共用队列，可绑定多个 APP 交换机。</Typography>
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>示例接口：https://api.example.com/v1/detail?id=123；协议、查询参数和 # 片段不参与命名。</Typography>
+        <Typography variant="body2" component="pre" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', mt: 1, mb: 1 }}>{`APP com.xingin.xhs\n└─ Exchange com_xingin_xhs（durable direct）\n   └─ binding key = ${queueExample}\n      └─ Queue ${queueExample}（durable）`}</Typography>
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>业务需配置 targetApp。超过 255 字节的名称会截断并附加哈希。a-b 与 a/b 等来源可能归一成同名并共用队列，可用消息中的 sourceEndpoint 区分、targetApp 识别来源 APP。</Typography>
       </Box>}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 1fr 1fr' }, gap: 2 }}>
         <TextField label="RabbitMQ 主机" value={r.host} onChange={(e) => update('rabbit', 'host', e.target.value)} placeholder="rabbit.example.com" />
@@ -61,11 +61,11 @@ export default function Collector() {
         <TextField label="用户名" autoComplete="off" value={r.username} onChange={(e) => update('rabbit', 'username', e.target.value)} />
         <Stack><TextField label="密码" type="password" autoComplete="new-password" value={r.password || ''} disabled={!!r.clearPassword} onChange={(e) => update('rabbit', 'password', e.target.value)} helperText={r.hasPassword ? '已设置，留空保留' : '尚未设置'} /><FormControlLabel label="清除已保存密码" control={<Checkbox size="small" checked={!!r.clearPassword} onChange={(e) => { update('rabbit', 'clearPassword', e.target.checked); update('rabbit', 'password', ''); }} />} /></Stack>
         <TextField label="虚拟主机" value={r.virtualHost} onChange={(e) => update('rabbit', 'virtualHost', e.target.value)} />
-        <TextField label="Exchange" value={r.exchange} disabled={urlQueues} onChange={(e) => update('rabbit', 'exchange', e.target.value)} helperText={urlQueues ? '自动模式固定使用默认交换机，忽略此已保存值' : '留空使用默认交换机'} />
+        <TextField label="Exchange" value={r.exchange} disabled={urlQueues} onChange={(e) => update('rabbit', 'exchange', e.target.value)} helperText={urlQueues ? '自动模式从业务 targetApp 生成交换机，忽略此已保存值' : '留空使用默认交换机'} />
         <TextField label="Routing key" value={r.routingKey} disabled={urlQueues} onChange={(e) => update('rabbit', 'routingKey', e.target.value)} helperText={urlQueues ? '自动模式使用生成的队列名，忽略此已保存值' : '默认交换机时填写既有队列名'} />
         <TextField label="投递超时（秒）" type="number" value={r.timeoutSeconds} onChange={(e) => update('rabbit', 'timeoutSeconds', number(e.target.value))} />
       </Box>
-      <Stack direction="row" spacing={1} mt={2} alignItems="center"><Button variant="outlined" disabled={!!busy || dirty} onClick={() => test('Collector.TestRabbit', 'RabbitMQ 认证与确认通道正常；实际队列和路由在上传时验证')}>测试连接</Button><Typography variant="caption" color="text.secondary">{urlQueues ? '上传时声明持久、非独占、不自动删除的队列，再等待发布确认；连接测试不建队列。' : '使用已有交换机、队列与绑定，不自动创建拓扑。'}</Typography></Stack>
+      <Stack direction="row" spacing={1} mt={2} alignItems="center"><Button variant="outlined" disabled={!!busy || dirty} onClick={() => test('Collector.TestRabbit', 'RabbitMQ 认证与确认通道正常；实际声明、绑定和路由在上传时验证')}>测试连接</Button><Typography variant="caption" color="text.secondary">{urlQueues ? '上传时声明持久 direct 交换机和持久、非独占、不自动删除队列，以队列名为 key 绑定后发布；账号需有声明、绑定及发布权限。连接测试不创建或绑定。' : '使用已有交换机、队列与绑定，不自动创建拓扑。'}</Typography></Stack>
     </CardContent></Card>
     <Card><CardContent>
       <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}><Typography variant="h6">APP 请求额度</Typography><Button startIcon={<AddIcon />} onClick={() => { setForm({ ...form, limits: [...form.limits, { targetApp: '', requestLimit: 0, restSeconds: 0, dailyLimit: 0, timezone: 'Asia/Shanghai' }] }); setDirty(true); }}>添加 APP</Button></Stack>

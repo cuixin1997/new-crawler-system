@@ -269,7 +269,7 @@ public class Task extends Api {
 
     @Title("上传采集结果")
     @Desc("0/1/2级任务都可上传；去重按业务配置，MQ明确确认后才标记成功。不保存正文，失败需携原数据和recordKey重试；消费者按messageId幂等")
-    @ReturnNote("messageId/confirmed/published/duplicate/skipped/reason/queueName；skipped=已采资源仅补来源，未发送新消息")
+    @ReturnNote("messageId/confirmed/published/duplicate/skipped/reason/exchangeName/queueName；目标APP来自业务配置；skipped=已采资源仅补来源，未发送新消息")
     public Object uploadData() {
         return CollectionStore.upload(getUsername(), getToken(), getString("device"), getLong("taskId"), getInt("runCount"),
                 getString("resourceId"), getString("recordKey"), getString("data"), getString("sourceWord"), getString("sourceUrl"));

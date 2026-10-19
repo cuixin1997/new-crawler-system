@@ -149,7 +149,7 @@ export default function Bizs() {
           <TextField label="说明" value={form.descr}
             onChange={(e) => setForm({ ...form, descr: e.target.value })} />
           <TextField label="目标 APP 包名" value={form.targetApp} placeholder="com.example.app"
-            helperText="同一 APP 共用限流；开启资源去重时必填" onChange={(e) => setForm({ ...form, targetApp: e.target.value })} />
+            helperText="同一 APP 共用限流；自动交换机命名或资源去重时必填" onChange={(e) => setForm({ ...form, targetApp: e.target.value })} />
           <TextField label="资源类型" value={form.resourceType} helperText="例如 post、product；相同APP+类型+ID共用已采标识"
             onChange={(e) => setForm({ ...form, resourceType: e.target.value })} />
           <TextField select label="上传数据去重" value={form.dedupeMode} onChange={(e) => setForm({ ...form, dedupeMode: e.target.value })}>

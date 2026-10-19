@@ -43,10 +43,11 @@ def method(s, ch, cls, mid, fields=b''):
 
 
 class Peer:
-    def __init__(self, mode, expected_id='fixture-message', accept_timeout=5, queue_name=None):
+    def __init__(self, mode, expected_id='fixture-message', accept_timeout=5, queue_name=None, exchange_name=None):
         self.mode, self.error, self.body, self.headers = mode, None, b'', None
         self.expected_id = expected_id
         self.queue_name, self.declared = queue_name, False
+        self.exchange_name, self.exchange_declared, self.bound = exchange_name, False, False
         self.server = socket.socket()
         self.server.bind(('127.0.0.1', 0))
         self.server.listen(1)
@@ -81,6 +82,14 @@ class Peer:
                 if self.mode == 'check':
                     self.expect(s, 0, 10, 50)
                     return
+                if self.exchange_name:
+                    declaration = self.expect(s, 1, 40, 10)
+                    assert declaration == b'\0\0' + short(self.exchange_name) + short('direct') + b'\x02' + long(b'')
+                    self.exchange_declared = True
+                    if self.mode == 'exchange_error':
+                        method(s, 1, 20, 40, struct.pack('>H', 406) + short('inequivalent exchange') + struct.pack('>HH', 40, 10))
+                        return
+                    method(s, 1, 40, 11)
                 if self.queue_name:
                     declaration = self.expect(s, 1, 50, 10)
                     assert declaration == b'\0\0' + short(self.queue_name) + b'\x02' + long(b'')
@@ -92,8 +101,16 @@ class Peer:
                     method(s, 1, 50, 11, short(returned) + struct.pack('>II', 0, 0))
                     if self.mode == 'declare_mismatch':
                         return
+                    if self.exchange_name:
+                        binding = self.expect(s, 1, 50, 20)
+                        assert binding == b'\0\0' + short(self.queue_name) + short(self.exchange_name) + short(self.queue_name) + b'\0' + long(b'')
+                        self.bound = True
+                        if self.mode == 'bind_error':
+                            method(s, 1, 20, 40, struct.pack('>H', 403) + short('binding denied') + struct.pack('>HH', 50, 20))
+                            return
+                        method(s, 1, 50, 21)
                 pub = self.expect(s, 1, 60, 40)
-                assert pub == b'\0\0' + short('' if self.queue_name else 'events') + short(self.queue_name or 'captured') + b'\x01'
+                assert pub == b'\0\0' + short(self.exchange_name or ('' if self.queue_name else 'events')) + short(self.queue_name or 'captured') + b'\x01'
                 typ, ch, head = read_frame(s)
                 assert (typ, ch) == (2, 1)
                 cls, weight, n, flags = struct.unpack('>HHQH', head[:14])
@@ -157,16 +174,26 @@ public class Runner {
    c.put("host","127.0.0.1");c.put("port",Integer.parseInt(args[0]));c.put("username","fixture");c.put("password","test-only");
    c.put("exchange","events");c.put("routingKey","captured");c.put("timeoutSeconds",2);
    if(args.length>2){c.put("declareQueue",args[2]);c.put("exchange","");c.put("routingKey",args[2]);}
+   if(args.length>3){c.put("declareExchange",args[3]);c.put("exchange",args[3]);}
    if(args[1].equals("delivery")){
     c.put("enabled",true);c.put("queueMode","url");c.put("queuePrefix","");c.remove("declareQueue");
     CollectorSettings.save(framework.Json.write(Map.of("rabbit",c)));
-    Map<String,Object> route=CollectorDelivery.route("https://api.example.com/v1/detail?access_token=fixture-query-secret#fragment");
+    Map<String,Object> route=CollectorDelivery.route("https://api.example.com/v1/detail?access_token=fixture-query-secret#fragment","com.xingin.xhs");
     check(route.get("queueName").equals("api_example_com_v1_detail"));
     check(route.get("endpoint").equals("api.example.com/v1/detail"));
+    check(route.get("exchange").equals("com_xingin_xhs"));
     c.put("queueMode","fixed");c.put("exchange","changed");c.put("routingKey","changed");c.put("queuePrefix","changed");
     CollectorSettings.save(framework.Json.write(Map.of("rabbit",c)));
     Map<String,Object> reply=CollectorDelivery.publish(Map.of("messageId","fixture-message","body","x".repeat(12000),"deliveryRoute",route));
-    check(Boolean.TRUE.equals(reply.get("confirmed")));check("api_example_com_v1_detail".equals(reply.get("queueName")));
+    check(Boolean.TRUE.equals(reply.get("confirmed")));check("api_example_com_v1_detail".equals(reply.get("queueName")));check("com_xingin_xhs".equals(reply.get("exchangeName")));
+    System.out.println("CONFIRMED");return;
+   }
+   if(args[1].equals("legacy_delivery")){
+    c.put("enabled",true);c.put("queueMode","url");c.remove("declareQueue");
+    CollectorSettings.save(framework.Json.write(Map.of("rabbit",c)));
+    Map<String,Object> old=Map.of("mode","url","queueName","api_example_com_v1_detail","exchange","","routingKey","api_example_com_v1_detail","endpoint","api.example.com/v1/detail");
+    Map<String,Object> reply=CollectorDelivery.publish(Map.of("messageId","fixture-message","body","x".repeat(12000),"targetApp","com.changed.app","deliveryRoute",old));
+    check(Boolean.TRUE.equals(reply.get("confirmed")));check("".equals(reply.get("exchangeName")));
     System.out.println("CONFIRMED");return;
    }
    if(args[1].equals("check"))RabbitPublisher.check(c);else RabbitPublisher.publish(c,"fixture-message",("{\\"body\\":\\""+"x".repeat(12000)+"\\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -197,6 +224,9 @@ public class Runner {
   bad(()->QueueNames.endpoint("\\n"));bad(()->QueueNames.endpoint(" "));bad(()->QueueNames.endpoint("https://api.example.com/x\\n"));
   bad(()->QueueNames.endpoint("https://api.example.com/x"+(char)0x85));
   check(QueueNames.endpoint("").isEmpty());
+  check(QueueNames.exchange("com.xingin.xhs").equals("com_xingin_xhs"));
+  check(QueueNames.exchange("com.example/test-app").equals("com_example_test_app"));
+  bad(()->QueueNames.exchange(""));bad(()->QueueNames.exchange("..."));bad(()->QueueNames.exchange("com.example app"));
   System.out.println("NAMES_OK");
  }
  @SuppressWarnings("unchecked") static void settings() throws Exception {
@@ -220,7 +250,11 @@ public class Runner {
   bad(()->CollectorSettings.save("{\\"rabbit\\":{\\"queueMode\\":\\"bad\\"}}"));
   bad(()->CollectorSettings.save("{\\"rabbit\\":{\\"queuePrefix\\":\\"bad-prefix\\"}}"));
   CollectorSettings.save("{\\"rabbit\\":{\\"enabled\\":true,\\"host\\":\\"127.0.0.1\\",\\"username\\":\\"fixture\\",\\"queueMode\\":\\"url\\"}}");
-  check(CollectorDelivery.route("https://api.example.com/v1/detail?token=fixture").get("queueName").equals("api_example_com_v1_detail"));
+  Map<String,Object> appRoute=CollectorDelivery.route("https://api.example.com/v1/detail?token=fixture","com.first.app");
+  check(appRoute.get("queueName").equals("api_example_com_v1_detail"));check(appRoute.get("exchange").equals("com_first_app"));
+  Map<String,Object> secondRoute=CollectorDelivery.route("https://api.example.com/v1/detail?token=other","com.second.app");
+  check(appRoute.get("queueName").equals(secondRoute.get("queueName")));check(!appRoute.get("exchange").equals(secondRoute.get("exchange")));
+  bad(()->CollectorDelivery.route("https://api.example.com/v1/detail",""));
   bad(()->CollectorDelivery.route(""));
   denied(()->new Collector().get(),401);
   var users=framework.AuthManager.class.getDeclaredField("users");users.setAccessible(true);
@@ -240,16 +274,18 @@ public class Runner {
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def peer(self, mode, success=False, queue=None):
-        p = Peer(mode, queue_name=queue)
+    def peer(self, mode, success=False, queue=None, exchange=None):
+        p = Peer(mode, queue_name=queue, exchange_name=exchange)
         cp = __import__('os').pathsep.join([str(self.dir), str(ROOT / 'out')])
-        r = subprocess.run(['java', '-cp', cp, 'api.Runner', str(p.port), mode, *([queue] if queue else [])], cwd=self.dir, capture_output=True, text=True, timeout=8)
+        r = subprocess.run(['java', '-cp', cp, 'api.Runner', str(p.port), mode, *([queue] if queue else []), *([exchange] if exchange else [])], cwd=self.dir, capture_output=True, text=True, timeout=8)
         p.finish()
         self.assertEqual(r.returncode, 0 if success else 2, r.stderr)
         self.assertEqual(r.stdout.strip(), 'CONFIRMED' if success else 'FAILED')
-        if mode not in ('check', 'declare_error', 'declare_mismatch'):
+        if mode not in ('check', 'declare_error', 'declare_mismatch', 'exchange_error', 'bind_error'):
             self.assertEqual(len(json.loads(p.body)['body']), 12000)
-        self.assertEqual(p.declared, bool(queue))
+        self.assertEqual(p.declared, bool(queue) and mode != 'exchange_error')
+        self.assertEqual(p.exchange_declared, bool(exchange))
+        self.assertEqual(p.bound, bool(exchange) and mode not in ('exchange_error','declare_error','declare_mismatch'))
         self.assertNotIn(b'fixture-query-secret', p.body)
 
     def test_fragmented_persistent_message_confirm(self): self.peer('ack', True)
@@ -265,7 +301,13 @@ public class Runner {
     def test_queue_declaration_failure_never_publishes(self): self.peer('declare_error', False, 'api_example_com_v1_detail')
     def test_queue_declaration_mismatch_rejected(self): self.peer('declare_mismatch', False, 'api_example_com_v1_detail')
     def test_auto_queue_lost_confirm_is_failure(self): self.peer('drop', False, 'api_example_com_v1_detail')
-    def test_frozen_route_survives_config_change(self): self.peer('delivery', True, 'api_example_com_v1_detail')
+    def test_frozen_route_survives_config_change(self): self.peer('delivery', True, 'api_example_com_v1_detail', 'com_xingin_xhs')
+    def test_legacy_default_route_stays_default(self): self.peer('legacy_delivery', True, 'api_example_com_v1_detail')
+    def test_app_direct_exchange_queue_and_bind_confirm(self): self.peer('ack', True, 'api_example_com_v1_detail', 'com_xingin_xhs')
+    def test_exchange_declaration_failure_never_publishes(self): self.peer('exchange_error', False, 'api_example_com_v1_detail', 'com_xingin_xhs')
+    def test_binding_failure_never_publishes(self): self.peer('bind_error', False, 'api_example_com_v1_detail', 'com_xingin_xhs')
+    def test_queue_failure_after_exchange_never_publishes(self): self.peer('declare_error', False, 'api_example_com_v1_detail', 'com_xingin_xhs')
+    def test_app_exchange_lost_confirm_is_failure(self): self.peer('drop', False, 'api_example_com_v1_detail', 'com_xingin_xhs')
     def test_endpoint_names_and_boundaries(self):
         cp = __import__('os').pathsep.join([str(self.dir), str(ROOT / 'out')])
         r = subprocess.run(['java', '-cp', cp, 'api.Runner', 'names'], cwd=self.dir, capture_output=True, text=True, timeout=8)

@@ -47,6 +47,7 @@ public class CollectionLive {
   AuthManager.load();var method=TaskManager.class.getDeclaredMethod("ensureTables");method.setAccessible(true);method.invoke(null);CollectionStore.ensure();
   String token=AuthManager.login("admin","admin123").token;
   for(String code:List.of("one","two","raw"))CollectionStore.saveBusiness("admin",token,0,code,"isolated","","{}",true,"com.fixture.target","post",code.equals("raw")?"none":"resource");
+  CollectionStore.saveBusiness("admin",token,0,"otherapp","isolated","","{}",true,"com.fixture.other","post","none");
   Db.execute("INSERT INTO crawler_device (name,username,enabled) VALUES (?, ?, 1)","fixture","admin");
   long root1=task("one",0,0),root2=task("two",0,0),raw=task("raw",0,0);running(root1,1);running(root2,1);running(raw,1);
   broker(Integer.parseInt(args[1]));
@@ -76,12 +77,19 @@ public class CollectionLive {
   broker(Integer.parseInt(args[5]));Map<String,Object> auto=CollectorSettings.object(CollectorSettings.snapshot().get("rabbit"));auto.put("queueMode","url");auto.put("queuePrefix","prod");CollectorSettings.save(Json.write(Map.of("rabbit",auto)));
   Map<String,Object> routed=CollectionStore.upload("admin",token,"fixture",raw,1,"","url-record","{\"title\":\"url\"}","","https://API.EXAMPLE.com:443/v1/detail?token=PRIVATE_QUERY#PRIVATE_FRAGMENT");
   ok(Boolean.TRUE.equals(routed.get("confirmed"))&&"prod_api_example_com_v1_detail".equals(routed.get("queueName")),"URL-derived queue must confirm and return name");
+  ok("com_fixture_target".equals(routed.get("exchangeName")),"APP package determines direct exchange");
   String metadata=String.valueOf(Db.cell("SELECT metadata FROM crawler_collection_delivery WHERE message_id=?",routed.get("messageId")));
   ok(metadata.contains("api.example.com/v1/detail")&&!metadata.contains("PRIVATE_")&&!metadata.contains("test-only"),"only credential-free canonical endpoint may persist");
   auto.put("queueMode","fixed");auto.put("queuePrefix","changed");auto.put("routingKey","other-fixed");CollectorSettings.save(Json.write(Map.of("rabbit",auto)));
   Map<String,Object> sameRoute=CollectionStore.upload("admin",token,"fixture",raw,1,"","url-record","{\"title\":\"url\"}","","https://api.example.com/v1/detail?new=QUERY");
   ok(Boolean.TRUE.equals(sameRoute.get("duplicate"))&&routed.get("queueName").equals(sameRoute.get("queueName")),"confirmed duplicate must retain frozen queue after config changes");
+  ok("com_fixture_target".equals(sameRoute.get("exchangeName")),"confirmed duplicate must return frozen APP exchange");
   reject(()->CollectionStore.upload("admin",token,"fixture",raw,1,"","url-record","{\"title\":\"url\"}","","https://api.example.com/v2/detail"));
+  long otherApp=task("otherapp",0,0);running(otherApp,1);broker(Integer.parseInt(args[6]));
+  Map<String,Object> sharedAuto=CollectorSettings.object(CollectorSettings.snapshot().get("rabbit"));sharedAuto.put("queueMode","url");sharedAuto.put("queuePrefix","prod");CollectorSettings.save(Json.write(Map.of("rabbit",sharedAuto)));
+  Map<String,Object> sharedQueue=CollectionStore.upload("admin",token,"fixture",otherApp,1,"","shared-url","{}","","https://api.example.com/v1/detail");
+  ok(Boolean.TRUE.equals(sharedQueue.get("confirmed"))&&routed.get("queueName").equals(sharedQueue.get("queueName")),"same URL shares one queue across APPs");
+  ok("com_fixture_other".equals(sharedQueue.get("exchangeName")),"second APP uses its own exchange");
   AuthManager.logout(token);reject(()->CollectionStore.runtimeConfig("admin",token,root1));
   System.out.println("LIVE_CHECKS_OK "+checks);
  }
@@ -128,7 +136,8 @@ def main():
             print(run(['preflight'], folder, cp, env))
             isolated = True
             peers = [Peer('ack', expected_id=None, accept_timeout=30) for _ in range(4)]
-            peers.append(Peer('ack', expected_id=None, accept_timeout=30, queue_name='prod_api_example_com_v1_detail'))
+            peers.append(Peer('ack', expected_id=None, accept_timeout=30, queue_name='prod_api_example_com_v1_detail', exchange_name='com_fixture_target'))
+            peers.append(Peer('ack', expected_id=None, accept_timeout=30, queue_name='prod_api_example_com_v1_detail', exchange_name='com_fixture_other'))
             # Each later publisher starts after metadata SQL assertions. Allow peers to wait.
             for p in peers:
                 p.server.settimeout(25)
@@ -142,10 +151,14 @@ def main():
                 envelope = json.loads(p.body)
                 assert len(envelope['messageId']) == 64
                 assert envelope['level'] == 0
-            assert peers[-1].declared
-            auto_envelope = json.loads(peers[-1].body)
+            assert all(p.declared for p in peers[-2:])
+            auto_envelope = json.loads(peers[-2].body)
             assert auto_envelope['sourceEndpoint'] == 'api.example.com/v1/detail'
             assert auto_envelope['deliveryRoute']['queueName'] == 'prod_api_example_com_v1_detail'
+            assert auto_envelope['deliveryRoute']['exchange'] == 'com_fixture_target'
+            shared_envelope = json.loads(peers[-1].body)
+            assert shared_envelope['deliveryRoute']['exchange'] == 'com_fixture_other'
+            assert shared_envelope['deliveryRoute']['queueName'] == auto_envelope['deliveryRoute']['queueName']
         finally:
             if isolated:
                 print(run(['cleanup'], folder, cp, env))

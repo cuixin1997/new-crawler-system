@@ -294,3 +294,17 @@ Python门面40项、真实回环HTTP与RunContext38项、限流持久存储seam�
 验证：后端合成104项、真实MySQL随机前缀独立表＋5个受控AMQP确认26项、旧Bootstrap27项、协议/命名/配置16例均通过并清理临时表。覆盖声明拒绝/错名不发布、确认丢失、跨配置重试路由固定、规范端点去query、legacy hash兼容。Python46项、真实回环HTTP/RunContext49项、前端build与主APP离线build通过。真实浏览器检查自动模式及prod_预览为prod_api_example_com_v1_detail、exchange/key被禁用，无console error；未保存真实配置。依然没有真实RabbitMQ地址/凭据，不把受控对端当真实队列联调。
 
 同实体46bd3f89/fuxi/2211133C确认无运行任务后，仅主APP覆盖更新，最终SHA256 `909910d6dd182e8a7160010975a208ff4b7d37770ddd4a1ecaececca1af767ed`；伴生模块本轮无变更，保留上一节 `44bbb1ac...97f28e8`。后端最终PID55364监听8080/8081，/docs和/ui/ HTTP200，未登录PreviewQueue返回401。未触发目标业务APP、采集任务或通知，没有安装Instrumentation、改账号/作用域/既有云端xhs_sofa。装机恢复报告仅留backend/out/url-queue-20261019/，以报告中的当次状态为准；wrapper和用户PNG仍不提交。
+
+## 16. 2026-10-19 APP 包名作为交换机、接口共用队列
+
+用户进一步确认目标APP的包名生成交换机名，接口URL生成队列名，两者特殊字符均替换 `_`；用户在澄清中明确选择“队列仅按接口命名，同接口共用队列”。本节替代第15节对**新投递**使用默认交换机的设计；历史投递快照仍保留原路由。
+
+- URL自动模式首发从授权任务业务的 `targetApp` 生成交换机名，如 `com.xingin.xhs` → `com_xingin_xhs`；与队列相同，仅保留ASCII字母数字下划线、合并连续 `_` 并去首尾。交换机不加队列环境前缀。targetApp只读业务配置，不能由脚本上传参数覆盖；即便业务去重关闭，自动模式也必须配置包名。后台业务表单提示已同步。
+- 接口队列名规则不变，不拼APP包名；同一接口的消息可经不同APP交换机流入同一队列，消息targetApp字段用于区分来源。可选全局queuePrefix仍仅作用于接口队列，不代表按APP隔离。
+- 新v2自动路由依次声明 durable/non-auto-delete direct 交换机、durable/non-exclusive/non-auto-delete队列，以队列名为routingKey绑定；各阶段收到OK后才mandatory发布并等待confirm。交换机声明/队列声明/绑定失败都不发布，不回退默认或其它交换机。固定模式行为不改，连接测试仍不创建或绑定拓扑。
+- 路由快照增加topologyVersion=2、exchangeType=direct并冻结真实exchange；回执新增exchangeName，与queueName一起从实际历史metadata返回。旧无版本且exchange为空的URL记录保持原默认交换机路线重试，不凭新APP配置迁移，已确认/资源复用也不重发。PreviewQueue可额外传targetApp只读预览exchangeName，实际Upload仍只认业务配置。
+- 配置页和两份使用文档已同步交换机/队列/绑定示例、共享语义、权限和旧快照兼容；后端仍零依赖、修改仅api，未改框架。本轮无Android源码/APK变化，不重复装机或发布云端脚本。
+
+验证：后端合成113项、真实MySQL随机前缀独立表＋6个受控AMQP确认30项、Bootstrap27项、协议/命名/配置22例均通过，临时表已清理。覆盖两个APP交换机绑定同接口队列、交换机/绑定拒绝时不发布、原默认路线不迁移和实际回执。前端production build及diff检查通过，独立只读复核未发现阻断。
+
+确认没有运行任务后重启后端，最终PID35320监听8080/8081，/docs、/ui/ HTTP200，未登录PreviewQueue返回401；运行任务和测试残留表均0。这些仅为本次核验快照。没有真实RabbitMQ地址/凭据，未声明真实交换机/队列、发送业务采集或钉钉；受控协议和真实MySQL验证不替代真实RabbitMQ联调。手机恢复证据仅留backend/out/app-exchange-20261019/。用户既有wrapper修改和PNG继续保留，不提交。

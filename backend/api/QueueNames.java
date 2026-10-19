@@ -53,6 +53,18 @@ final class QueueNames {
         return fromEndpoint(endpoint(sourceUrl), prefix);
     }
 
+    static String exchange(String targetApp) {
+        if (targetApp == null || targetApp.isEmpty() || targetApp.length() > 255
+                || targetApp.codePoints().anyMatch(c -> Character.isISOControl(c)
+                        || Character.isWhitespace(c) || Character.isSpaceChar(c))) {
+            throw new ApiException("按APP/接口自动命名需要业务配置有效的targetApp包名");
+        }
+        String value = targetApp.replaceAll("[^A-Za-z0-9_]", "_").replaceAll("_+", "_")
+                .replaceAll("^_+|_+$", "");
+        if (value.isEmpty()) throw new ApiException("targetApp包名无法生成交换机名称");
+        return value;
+    }
+
     static String fromEndpoint(String endpoint, String prefix) {
         if (endpoint == null || endpoint.isEmpty()) throw new ApiException("自动生成队列名称需要本条拦截数据的 sourceUrl");
         if (prefix == null) prefix = "";
