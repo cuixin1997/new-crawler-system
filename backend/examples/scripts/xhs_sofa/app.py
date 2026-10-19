@@ -12,7 +12,9 @@ from pages.note import NotePage
 from pages.search import SearchPage
 from pages.user import UserPage
 from services.capture import CaptureSession
+from services.delivery import ResponseDelivery
 from services.parser import DETAIL, IMAGEFEED, POSTED, SEARCH, USER
+from services.scheduling import DetailScheduler
 from services.storage import save_records
 
 
@@ -23,6 +25,7 @@ ACTION_ALIASES = {
     "xhs_note_detail": "note",
     "user": "user",
     "xhs_user_detail": "user",
+    "detail_group": "detail_group",
 }
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 REQUIRED_ENDPOINTS = {
@@ -36,7 +39,7 @@ def resolve_action(params):
     raw = str(params.get("action") or params.get("platform_code") or "search").strip().lower()
     action = ACTION_ALIASES.get(raw)
     if action is None:
-        raise ValueError("action 只能是 search、note、user（兼容旧 platform_code）")
+        raise ValueError("action 只能是 search、note、user 或内部 detail_group（兼容旧 platform_code）")
     return action
 
 
@@ -73,18 +76,47 @@ class XhsSofaTask(BaseTask):
 
     def run(self):
         action = resolve_action(self.params)
+        if action == "detail_group":
+            if (self.level != 1 or self.params.get("_xhs_detail_group") != 1
+                    or self.params.get("_source_task_id") != self.parent_task_id
+                    or self.parent_task_id <= 0):
+                raise ValueError("detail_group 必须是脚本派生的一级详情分组")
+            return {"action": action, "parent_task_id": self.parent_task_id}
         target = resolve_target(self.params, action)
         mode = str(self.params.get("mode") or "auto").strip().lower()
         if action == "search" and mode not in ("auto", "guided", "manual"):
             raise ValueError("mode 只能是 auto、guided 或 manual")
 
+        spawn_details = self.params.get("spawn_details", action in ("search", "user") and self.level < 2)
+        if not isinstance(spawn_details, bool):
+            raise ValueError("spawn_details 必须是 true 或 false")
+        if spawn_details and (action not in ("search", "user") or self.level not in (0, 1)):
+            raise ValueError("只有0/1级搜索或用户列表任务可以派生笔记详情")
+        source_word = target if action == "search" else self.params.get("source_word", "")
+        if not isinstance(source_word, str) or len(source_word) > 256:
+            raise ValueError("source_word 必须是不超过256字的字符串")
+        detail_biz = self.params.get("detail_biz_code", "")
+        if not isinstance(detail_biz, str) or len(detail_biz) > 64:
+            raise ValueError("detail_biz_code 必须是不超过64字的字符串")
+        delivery = ResponseDelivery(self, action, target, source_word=source_word)
+        scheduling = DetailScheduler(self, enabled=spawn_details,
+                                     detail_biz_code=detail_biz, source_word=source_word)
+
+        def on_response(mirror, endpoint, records):
+            delivery.accept(mirror, endpoint, records)
+            if endpoint in (SEARCH, POSTED):
+                scheduling.schedule(records)
+
         session = CaptureSession(self, target if action == "search" else "",
-                                 target_action=action, target_id=target)
+                                 target_action=action, target_id=target, on_response=on_response)
         self.hook.clear()  # 隔离上一个任务的镜像，不读取请求头或凭据。
+        session.begin_window()
         self.log("开始 %s 任务；目标=%s；监测接口=%d 条" %
                  (action, target, len(session.endpoints)))
         bottom_reached = None
         scrolls = 0
+        failure = None
+        path = ""
         try:
             if action == "search":
                 if mode == "manual":
@@ -106,15 +138,25 @@ class XhsSofaTask(BaseTask):
                 bottom_reached, scrolls = NotePage(self).open_note_detail(target, session)
             else:
                 bottom_reached, scrolls = UserPage(self).open_user_detail(target, session)
-        finally:
-            # UI 失败时仍保存已解析的记录，任务错误由执行器如实上报。
-            try:
-                session.collect_for(2)
-            except Exception as exc:
-                self.log("收尾镜像读取失败：%s" % type(exc).__name__)
-            records = session.records()
+        except Exception as exc:
+            failure = exc
+        # UI/上传/派生失败时保留已解析的公开字段，不把失败变成成功摘要。
+        try:
+            if failure is None:
+                session.collect_for(4)  # 覆盖模块2秒同步周期，并消费最后一批响应。
+        except Exception as exc:
+            failure = exc
+        records = session.records()
+        try:
             path = save_records(__file__, self.task_id, records)
             self.log("采集文件：%s；解析记录=%d" % (path, len(records)))
+        except Exception as exc:
+            if failure is None:
+                failure = exc
+            else:
+                self.log("公开字段备份失败：%s" % type(exc).__name__)
+        if failure is not None:
+            raise failure
 
         summary = {
             "action": action,
@@ -135,6 +177,7 @@ class XhsSofaTask(BaseTask):
                 "body_omitted": summary["body_omitted"],
                 "parse_errors": summary["parse_errors"],
             }, ensure_ascii=False))
+            raise RuntimeError("响应体省略、截断或解析失败，未确认本轮采集完成")
 
         if bottom_reached is False:
             raise RuntimeError("页面未确认到底：已停止滚动并保留已解析记录，请检查风控、页面结构或任务超时")
@@ -145,6 +188,13 @@ class XhsSofaTask(BaseTask):
             raise RuntimeError("未收到目标接口镜像；请核对 Vector 作用域、小红书页面与 HOOK 通道")
         if not has_target_record(records, action, target):
             raise RuntimeError("目标接口已解析，但记录中的笔记或用户 ID 与本任务目标不符")
+        # 最后一个主响应确认后，后端才将整篇笔记/用户资料标记为已采。
+        session.assert_no_loss()
+        delivery.finalize()
+        uploaded = delivery.summary()
+        dispatched = scheduling.summary()
+        self.log("消息投递=%d；历史复用=%d；新详情=%d；详情复用=%d" % (
+            uploaded["uploaded"], uploaded["skipped"], dispatched["created"], dispatched["reused"]))
         # Task.Report.message 最多保存约 900 字；只返回能完整容纳的摘要。
         # 详细错误在任务日志，全部公开记录在 JSONL。
         return {
@@ -160,6 +210,10 @@ class XhsSofaTask(BaseTask):
             "note_count": summary["note_count"],
             "comment_count": summary["comment_count"],
             "user_count": summary["user_count"],
+            "uploaded": uploaded["uploaded"],
+            "skipped": uploaded["skipped"],
+            "details_created": dispatched["created"],
+            "details_reused": dispatched["reused"],
         }
 
 

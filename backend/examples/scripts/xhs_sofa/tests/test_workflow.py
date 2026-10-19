@@ -49,6 +49,15 @@ class FakeContext:
     def getTimeoutSeconds(self):
         return 180
 
+    def getRunCount(self):
+        return 1
+
+    def getLevel(self):
+        return 0
+
+    def getParentTaskId(self):
+        return 0
+
     def log(self, line):
         self.lines.append(line)
 
@@ -103,13 +112,19 @@ class RunnableContext(FakeContext):
 class StubCaptureSession:
     endpoints = (SEARCH,)
 
-    def __init__(self, task, keyword, target_action="", target_id=""):
+    def __init__(self, task, keyword, target_action="", target_id="", on_response=None):
         self.keyword = keyword
         self.action = app.resolve_action(task.params)
         self.target = app.resolve_target(task.params, self.action)
 
     def collect_for(self, seconds):
         return None
+
+    def begin_window(self):
+        pass
+
+    def assert_no_loss(self):
+        pass
 
     def has_parsed(self, endpoint):
         return True
@@ -131,6 +146,17 @@ class StubCaptureSession:
 
 
 class ActionDispatchTests(unittest.TestCase):
+    def setUp(self):
+        # 本组只验证页面路由；真实响应/上传/派生的集成另由test_pipeline覆盖。
+        delivery = mock.patch.object(app, "ResponseDelivery")
+        scheduling = mock.patch.object(app, "DetailScheduler")
+        self.delivery = delivery.start()
+        self.scheduling = scheduling.start()
+        self.addCleanup(delivery.stop)
+        self.addCleanup(scheduling.stop)
+        self.delivery.return_value.summary.return_value = {"uploaded": 0, "skipped": 0}
+        self.scheduling.return_value.summary.return_value = {"created": 0, "reused": 0}
+
     def test_three_business_actions_route_to_their_pages(self):
         cases = (
             ({"action": "search", "platform_code": "xhs_note_detail", "keyword": "沙发"},

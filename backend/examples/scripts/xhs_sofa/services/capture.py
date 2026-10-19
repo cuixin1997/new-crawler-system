@@ -4,7 +4,7 @@ import json
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from services.parser import ALIASES, COMMENTS, ENDPOINTS, POSTED, SEARCH, parse_response
+from services.parser import ALIASES, COMMENTS, DETAIL, ENDPOINTS, IMAGEFEED, POSTED, SEARCH, USER, parse_response
 
 
 TARGET_APP = "com.xingin.xhs"
@@ -13,11 +13,12 @@ TARGET_APP = "com.xingin.xhs"
 class CaptureSession:
     endpoints = ENDPOINTS
 
-    def __init__(self, task, keyword, target_action="", target_id=""):
+    def __init__(self, task, keyword, target_action="", target_id="", on_response=None):
         self.task = task
         self.keyword = keyword
         self.target_action = target_action
         self.target_id = target_id
+        self.on_response = on_response
         self.started_ms = int(time.time() * 1000)
         self._seen = set()
         self._parsed = set()
@@ -28,6 +29,33 @@ class CaptureSession:
         self._records = {}
         self._hits = {endpoint: 0 for endpoint in ENDPOINTS}
         self._keyword_unverified = False
+        self._loss_baseline = None
+
+    def _channel_stats(self):
+        raw = self.task.hook.stats()
+        stats = json.loads(str(raw)) if not isinstance(raw, dict) else raw
+        if (not isinstance(stats, dict) or stats.get("started") is not True
+                or type(stats.get("dropped")) is not int or stats["dropped"] < 0
+                or not isinstance(stats.get("targets"), list)
+                or type(stats.get("buffered")) is not int or stats["buffered"] < 0):
+            raise RuntimeError("HOOK 完整性统计不可用，不能确认资源采集完成")
+        target_dropped = 0
+        for target in stats["targets"]:
+            if isinstance(target, dict) and target.get("app") == TARGET_APP:
+                if type(target.get("dropped")) is not int or target["dropped"] < 0:
+                    raise RuntimeError("目标 HOOK 丢包统计无效")
+                target_dropped += target["dropped"]
+        return (stats["dropped"], target_dropped), stats
+
+    def begin_window(self):
+        self._loss_baseline, _ = self._channel_stats()
+
+    def assert_no_loss(self):
+        counts, stats = self._channel_stats()
+        if self._loss_baseline is None or counts != self._loss_baseline:
+            raise RuntimeError("本轮 HOOK 镜像丢失或计数重置，不能标记资源已采")
+        if stats.get("targetReady") is not True or stats["buffered"] != 0:
+            raise RuntimeError("HOOK 目标未就绪或仍有未处理响应，不能标记资源已采")
 
     def collect_for(self, seconds):
         deadline = time.monotonic() + max(0, int(seconds))
@@ -44,10 +72,12 @@ class CaptureSession:
                     continue
                 raise
             try:
-                self._accept(json.loads(raw))
+                mirror = json.loads(raw)
             except (TypeError, ValueError):
                 # 非法单条镜像不能终止整轮采集；不输出原始内容。
                 continue
+            # 上传/派生失败必须传到任务层，不能当作无效镜像吞掉。
+            self._accept(mirror)
 
     def _accept(self, mirror):
         if not isinstance(mirror, dict) or mirror.get("app") != TARGET_APP:
@@ -63,12 +93,20 @@ class CaptureSession:
         endpoint = urlsplit(url).path.strip("/")
         if endpoint not in ENDPOINTS:
             return
+        allowed = {"search": (SEARCH,), "note": (DETAIL, IMAGEFEED, COMMENTS),
+                   "user": (USER, POSTED)}.get(self.target_action, ENDPOINTS)
+        if endpoint not in allowed:
+            return
         if endpoint == SEARCH and (not self.keyword or not self._is_keyword_request(request, url)):
+            return
+        target_values = self._target_request_values(endpoint, request, url)
+        if target_values and any(value != self.target_id for value in target_values):
             return
         self._seen.add(endpoint)
         self._hits[endpoint] += 1
 
-        if response.get("bodyOmitted"):
+        flags = ("bodyOmitted", "bodyTruncated", "truncated", "body_omitted", "body_truncated")
+        if any(response.get(flag) or mirror.get(flag) for flag in flags):
             self._omitted.add(endpoint)
             size = self._content_length(response.get("headers"))
             if size is not None:
@@ -95,8 +133,10 @@ class CaptureSession:
         if not recognized:
             self._errors[endpoint] = "JSON 字段结构未识别"
             return
+        if not self._response_belongs_to_target(endpoint, target_values, records):
+            return
         self._parsed.add(endpoint)
-        self._errors.pop(endpoint, None)
+        # 后续一页成功不能掩盖先前漏掉的页，否则会错误确认整条详情已采。
         if self._explicit_page_end(payload) and self._end_belongs_to_target(
                 endpoint, request, url, records):
             self._ended.add(endpoint)
@@ -117,6 +157,41 @@ class CaptureSession:
                         })
                     elif field not in ("kind", "id", "sources") and value and not previous.get(field):
                         previous[field] = value
+        if self.on_response is not None:
+            self.on_response(mirror, endpoint, records)
+
+    def _target_request_values(self, endpoint, request, url):
+        if not self.target_id:
+            return []
+        if self.target_action == "note":
+            return self._request_values(request, url, ("note_id", "noteId"))
+        if self.target_action == "user":
+            return self._request_values(request, url, ("user_id", "userId", "uid"))
+        return []
+
+    def _response_belongs_to_target(self, endpoint, values, records):
+        if not self.target_id or self.target_action in ("", "search"):
+            return True
+        if self.target_action == "note":
+            if endpoint in (DETAIL, IMAGEFEED):
+                return any(row.get("kind") == "note" and row.get("id") == self.target_id
+                           for row in records)
+            if values and any(row.get("note_id") and row["note_id"] != self.target_id for row in records):
+                self._errors[endpoint] = "评论正文的笔记ID与请求目标冲突"
+                return False
+            return bool(values) or any(row.get("note_id") == self.target_id for row in records)
+        if self.target_action == "user":
+            if endpoint == USER:
+                return any(row.get("kind") == "user" and row.get("id") == self.target_id
+                           for row in records)
+            if values and any(isinstance(row.get("author"), dict) and row["author"].get("id")
+                              and row["author"]["id"] != self.target_id for row in records):
+                self._errors[endpoint] = "笔记列表作者ID与请求目标冲突"
+                return False
+            return bool(values) or any(isinstance(row.get("author"), dict)
+                                       and row["author"].get("id") == self.target_id
+                                       for row in records)
+        return False
 
     @staticmethod
     def _explicit_page_end(payload):
@@ -153,9 +228,10 @@ class CaptureSession:
                                       ("keyword", "query", "search_key", "searchKey"))
         if values:
             return all(value == self.keyword for value in values)
-        # 请求体不可读取时，搜索 UI 操作和 clear() 提供本轮关联，但标记为未核实。
+        # UI与clear()不能证明这条请求的关键词；不可据此写入永久来源关联。
         self._keyword_unverified = True
-        return True
+        self._errors[SEARCH] = "搜索请求缺少可核实关键词，未上传或派生详情"
+        return False
 
     @staticmethod
     def _request_values(request, url, keys):
