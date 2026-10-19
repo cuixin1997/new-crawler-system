@@ -73,13 +73,13 @@ class BaseTask:
         cap = self.ctx.getHook()
         if cap is None:
             raise RuntimeError(
-                "HOOK 能力不可用：脚本包需声明 capabilities 含 hook，且伴生模块已连接")
+                "HOOK 能力不可用：脚本包需声明 capabilities 含 hook，且执行器接收通道已启动")
         return cap
 
     # ---- 生命周期 ----
 
     def setup(self):
-        """可选：登录、初始化，在 run() 之前调用。"""
+        """可选：单次任务准备，在 run() 之前调用。进程启动初始化放在 init.py。"""
 
     def teardown(self, error=None):
         """可选：清理，在 run() 之后调用（无论成败）。"""

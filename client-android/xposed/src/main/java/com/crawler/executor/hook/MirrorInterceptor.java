@@ -1,20 +1,19 @@
 package com.crawler.executor.hook;
 
 import android.util.Log;
+import android.os.Process;
 import org.json.JSONObject;
 
-import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -34,6 +33,7 @@ public final class MirrorInterceptor implements InvocationHandler {
     private static final int ENVELOPE_MAX = 3_500_000;
     private static final long PENDING_BYTES_MAX = 8_000_000;
     private static final AtomicLong PENDING_BYTES = new AtomicLong();
+    private static final AtomicLong DROPPED = new AtomicLong();
     private static final AtomicBoolean ERROR_LOGGED = new AtomicBoolean(false);
     private static final ThreadPoolExecutor SENDER = new ThreadPoolExecutor(
             1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(4), task -> {
@@ -44,12 +44,14 @@ public final class MirrorInterceptor implements InvocationHandler {
 
     private final ClassLoader hostLoader;
     private final HostIdentity host;
+    private final HookRules rules;
     private final Method chainRequest;
     private final Method chainProceed;
 
-    private MirrorInterceptor(ClassLoader hostLoader, HostIdentity host) throws ReflectiveOperationException {
+    private MirrorInterceptor(ClassLoader hostLoader, HostIdentity host, HookRules rules) throws ReflectiveOperationException {
         this.hostLoader = hostLoader;
         this.host = host;
+        this.rules = rules;
         Class<?> chain = Class.forName("okhttp3.Interceptor$Chain", false, hostLoader);
         Class<?> request = Class.forName("okhttp3.Request", false, hostLoader);
         chainRequest = chain.getMethod("request");
@@ -57,9 +59,13 @@ public final class MirrorInterceptor implements InvocationHandler {
     }
 
     static Object create(ClassLoader hostLoader, HostIdentity host) throws ReflectiveOperationException {
+        return create(hostLoader, host, new HookRules());
+    }
+
+    static Object create(ClassLoader hostLoader, HostIdentity host, HookRules rules) throws ReflectiveOperationException {
         Class<?> interceptor = Class.forName("okhttp3.Interceptor", false, hostLoader);
         return Proxy.newProxyInstance(hostLoader, new Class<?>[]{interceptor},
-                new MirrorInterceptor(hostLoader, host));
+                new MirrorInterceptor(hostLoader, host, rules));
     }
 
     @Override
@@ -92,6 +98,7 @@ public final class MirrorInterceptor implements InvocationHandler {
         try {
             mirror(request, response);
         } catch (Throwable e) {
+            DROPPED.incrementAndGet();
             // Exception messages can include request URLs or credentials.
             if (ERROR_LOGGED.compareAndSet(false, true)) {
                 Log.w("CxHook", "mirror failed: " + e.getClass().getSimpleName());
@@ -101,13 +108,20 @@ public final class MirrorInterceptor implements InvocationHandler {
     }
 
     private void mirror(Object request, Object response) throws Exception {
-        JSONObject json = host.envelope("req");
-        json.put("ts", System.currentTimeMillis());
-
         Class<?> requestType = Class.forName("okhttp3.Request", false, hostLoader);
+        Object url = requestType.getMethod("url").invoke(request);
+        HookRules.Snapshot ruleSnapshot = rules.current();
+        int ruleLimit = ruleSnapshot.limit(url.toString());
+        // Reject before accessing any headers or bodies, including the request body.
+        if (ruleLimit == 0) return;
+        JSONObject json = host.envelope("req");
+        json.put("id", UUID.randomUUID().toString());
+        json.put("process", host.processName);
+        json.put("pid", Process.myPid());
+        json.put("ruleVersion", ruleSnapshot.version);
+        json.put("ts", System.currentTimeMillis());
         JSONObject req = new JSONObject();
         req.put("method", requestType.getMethod("method").invoke(request));
-        Object url = requestType.getMethod("url").invoke(request);
         req.put("url", url.toString());
         req.put("headers", headers(requestType.getMethod("headers").invoke(request)));
         req.put("body", readRequestBody(requestType.getMethod("body").invoke(request)));
@@ -125,8 +139,9 @@ public final class MirrorInterceptor implements InvocationHandler {
         } else {
             Class<?> bodyType = Class.forName("okhttp3.ResponseBody", false, hostLoader);
             long length = (long) bodyType.getMethod("contentLength").invoke(body);
-            boolean selectedJson = isSelectedXhsJson(url.toString(), responseHeaders);
-            int max = selectedJson ? XHS_JSON_BODY_MAX : BODY_MAX;
+            boolean selectedJson = ruleLimit > 0 ? isJson(responseHeaders)
+                    : isSelectedXhsJson(url.toString(), responseHeaders);
+            int max = ruleLimit > 0 ? ruleLimit : (selectedJson ? XHS_JSON_BODY_MAX : BODY_MAX);
             if (length == 0) {
                 resp.put("body", "");
             } else if (length > max) {
@@ -163,14 +178,17 @@ public final class MirrorInterceptor implements InvocationHandler {
         try {
             String path = new URI(url).getRawPath();
             if (!selectedXhsPath(path)) return false;
-            String contentType = headerIgnoreCase(responseHeaders, "Content-Type");
-            if (contentType == null) return false;
-            String type = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
-            return type.equals("application/json")
-                    || (type.startsWith("application/") && type.endsWith("+json"));
+            return isJson(responseHeaders);
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    private static boolean isJson(JSONObject responseHeaders) {
+        String contentType = headerIgnoreCase(responseHeaders, "Content-Type");
+        if (contentType == null) return false;
+        String type = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        return type.equals("application/json") || (type.startsWith("application/") && type.endsWith("+json"));
     }
 
     private static String headerIgnoreCase(JSONObject headers, String wanted) {
@@ -278,27 +296,32 @@ public final class MirrorInterceptor implements InvocationHandler {
         byte[] bytes = json.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > ENVELOPE_MAX) {
             JSONObject response = json.optJSONObject("response");
-            if (response == null) return;
+            if (response == null) { DROPPED.incrementAndGet(); return; }
             try {
                 omitBody(response, "[镜像封包超过上限]", "envelope-size-limit");
                 bytes = json.toString().getBytes(StandardCharsets.UTF_8);
             } catch (Exception ignored) {
+                DROPPED.incrementAndGet();
                 return;
             }
-            if (bytes.length > ENVELOPE_MAX) return;
+            if (bytes.length > ENVELOPE_MAX) { DROPPED.incrementAndGet(); return; }
         }
-        if (!reservePending(bytes.length)) return;
+        if (!reservePending(bytes.length)) { DROPPED.incrementAndGet(); return; }
         byte[] payload = bytes;
         try {
             SENDER.execute(() -> {
-                try { post(payload); }
-                catch (Throwable ignored) { /* Receiver may be stopped. */ }
+                try {
+                    if (!HookTransport.retry(payload, MirrorInterceptor::post)) DROPPED.incrementAndGet();
+                }
                 finally { PENDING_BYTES.addAndGet(-payload.length); }
             });
         } catch (RejectedExecutionException ignored) {
             PENDING_BYTES.addAndGet(-payload.length);
+            DROPPED.incrementAndGet();
         }
     }
+
+    static long dropped() { return DROPPED.get(); }
 
     private static boolean reservePending(int size) {
         while (true) {
@@ -309,18 +332,6 @@ public final class MirrorInterceptor implements InvocationHandler {
     }
 
     static void post(byte[] body) throws Exception {
-        // Raw loopback TCP avoids the target App's cleartext HTTP network policy.
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", 9517), 500);
-            socket.setSoTimeout(1000);
-            OutputStream output = socket.getOutputStream();
-            String headers = "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:9517\r\n"
-                    + "Content-Type: application/json; charset=utf-8\r\n"
-                    + "Content-Length: " + body.length + "\r\nConnection: close\r\n\r\n";
-            output.write(headers.getBytes(StandardCharsets.US_ASCII));
-            output.write(body);
-            output.flush();
-            socket.getInputStream().read();
-        }
+        HookTransport.post(body, 4096);
     }
 }

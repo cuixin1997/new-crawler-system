@@ -53,8 +53,14 @@ const HOOK_MEMBERS = [
   ['latest', 'latest()', '读取最新镜像，不消费'],
   ['clear', 'clear()', '清空旧镜像'],
   ['stats', 'stats()', '查看镜像统计'],
+  ['await_ready', 'await_ready(${1:15})', '等待目标 APP 确认当前 HOOK 规则'],
+];
+const INIT_MEMBERS = [
+  ['getBizCode', 'getBizCode()', '当前初始化脚本的业务编码'],
+  ['log', 'log("${1:消息}")', '写入执行器启动日志（初始化阶段没有任务日志）'],
 ];
 const SNIPPETS = [
+  ['包初始化', 'HOOK = None\n\ndef initialize(ctx):\n    ctx.log("${1:初始化完成}")', 'init.py：每个执行器进程、包版本初始化一次'],
   ['任务入口', 'from base_task import BaseTask\n\nclass ${1:AppTask}(BaseTask):\n    def run(self):\n        ${2:pass}\n\nTaskClass = ${1:AppTask}', '带 TaskClass 的 app.py 入口'],
   ['页面类', 'class ${1:PageName}:\n    def __init__(self, task):\n        self.task = task\n\n    def collect(self):\n        ${2:pass}', '独立页面文件的类模板'],
 ];
@@ -155,6 +161,12 @@ export default function ScriptCodeEditor({ path, value, files, onChange, onSave,
           return { suggestions: projectModules(filesRef.current).filter((name) => name.startsWith(typed))
             .map((name) => ({ label: name, kind: monaco.languages.CompletionItemKind.Module,
               insertText: name, detail: '项目内 Python 模块', range: importRange })) };
+        }
+        if (model.uri.path.endsWith('/init.py') && /\bctx\.\w*$/.test(before)) {
+          return { suggestions: INIT_MEMBERS.map(([label, insertText, detail]) => ({
+            label, kind: monaco.languages.CompletionItemKind.Method, insertText, detail, range,
+            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          })) };
         }
         const memberMatch = before.match(/\b(self\.task|self|task)\.(ui\.|hook\.)?\w*$/);
         if (memberMatch) {

@@ -17,6 +17,18 @@ import ScriptFileTree from './ScriptFileTree.jsx';
 const ScriptCodeEditor = lazy(() => import('./ScriptCodeEditor.jsx'));
 
 const TEMPLATE = [
+  { path: 'init.py', content: `# 执行器启动/脚本版本更新时加载；不依赖任务被认领。
+# 需要 HOOK 时请在项目配置勾选 hook，并设置目标包与精确 URL 路径。
+HOOK = None
+# HOOK = {
+#     "package": "com.example.app",
+#     "rules": [{"host": "api.example.com", "path": "/api/items", "maxBodyBytes": 2097152}],
+# }
+
+def initialize(ctx):
+    # 每个执行器进程、每个包版本调用一次；仅有 getBizCode/log 可用。
+    ctx.log("脚本初始化完成：" + ctx.getBizCode())
+` },
   { path: 'app.py', content: `from base_task import BaseTask
 from pages.home import HomePage
 

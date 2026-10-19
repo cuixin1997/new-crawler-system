@@ -13,6 +13,9 @@ import java.security.MessageDigest
 class ScriptStore(context: Context) {
 
     private val root = File(context.filesDir, "scripts")
+    private val sourceScope = Config.load(context.getSharedPreferences("config", Context.MODE_PRIVATE)).let {
+        HookRegistry.digest(it.serverUrl + "\n" + it.username)
+    }
 
     /** 本地当前版本（没有包返回 0，用于 Script.Pull 比对） */
     fun versionOf(bizCode: String): Int = meta(bizCode)?.optInt("version") ?: 0
@@ -23,7 +26,8 @@ class ScriptStore(context: Context) {
     fun meta(bizCode: String): JSONObject? {
         val f = metaFile(bizCode)
         if (!f.isFile) return null
-        return runCatching { JSONObject(f.readText()) }.getOrNull()
+        return runCatching { JSONObject(f.readText()) }
+            .getOrNull()?.takeIf { it.optString("sourceScope") == sourceScope }
     }
 
     @Synchronized
@@ -53,6 +57,7 @@ class ScriptStore(context: Context) {
         metaFile(bizCode).writeText(
             JSONObject().apply {
                 put("id", script.getLong("id"))
+                put("sourceScope", sourceScope)
                 put("version", version)
                 put("entry", script.optString("entry", "main.py"))
                 put("language", script.optString("language", "python"))
@@ -82,6 +87,7 @@ class ScriptStore(context: Context) {
         val cur = meta(bizCode) ?: return
         val patched = JSONObject().apply {
             put("id", cur.optLong("id"))
+            put("sourceScope", sourceScope)
             put("version", cur.optInt("version"))
             put("entry", resp.optString("entry", cur.optString("entry", "main.py")))
             put("language", resp.optString("language", cur.optString("language", "python")))

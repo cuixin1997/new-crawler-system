@@ -10,6 +10,7 @@ frontend/dist/
 
 # 安卓执行器（构建产物与本机配置不入库；gradlew/wrapper 必须入库）
 client-android/.gradle/
+client-android/.kotlin/
 client-android/build/
 client-android/app/build/
 client-android/xposed/build/

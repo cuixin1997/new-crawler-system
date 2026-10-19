@@ -1,4 +1,4 @@
-"""Compile the production identity/mirror classes and run a JVM lifecycle regression.
+"""Compile production hook helpers and run JVM identity/rule/cache/loopback regressions.
 
 Uses the JSON jar already cached by Android Gradle; downloads no test dependencies.
 Set JSON_JAR to an existing org.json jar if it is not in the Gradle cache.
@@ -18,12 +18,16 @@ def main():
     if not json_jar or not Path(json_jar).is_file():
         raise SystemExit("A cached org.json jar is required; set JSON_JAR to its path.")
     sources = [source / "HostIdentity.java", source / "MirrorInterceptor.java",
-               tests / "HostIdentityRegression.java", *sorted((tests / "stubs").rglob("*.java"))]
+               source / "HookRules.java", source / "HookTransport.java",
+               tests / "HostIdentityRegression.java", tests / "HookRulesRegression.java",
+               *sorted((tests / "stubs").rglob("*.java"))]
     with tempfile.TemporaryDirectory(prefix="cx-hook-identity-") as output:
         subprocess.run(["javac", "-encoding", "UTF-8", "-cp", json_jar,
                         "-d", output, *map(str, sources)], check=True)
         subprocess.run(["java", "-cp", os.pathsep.join([output, json_jar]),
                         "com.crawler.executor.hook.HostIdentityRegression"], check=True)
+        subprocess.run(["java", "-cp", os.pathsep.join([output, json_jar]),
+                        "com.crawler.executor.hook.HookRulesRegression"], check=True)
 
 
 if __name__ == "__main__":

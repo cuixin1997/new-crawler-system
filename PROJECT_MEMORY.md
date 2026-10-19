@@ -1,6 +1,6 @@
 # 项目开发记忆
 
-整理日期：2026-10-19。实现基线：`fdb1393`。
+整理日期：2026-10-19。本轮前基线：`7bb584b`；脚本启动初始化与安卓界面改进随本文件一并提交。
 
 这份文件用于接续「新版爬虫系统」的开发，来源为本项目对话、相关历史记忆、源码、README 和 Git 记录。只保留项目决策与验证结论，不包含完整聊天、其他项目记忆、账号口令、密钥、会话或原始抓包。实时状态需要重新检查，历史结论不能替代当前设备实测。
 
@@ -35,7 +35,9 @@
 
 - 可配置入口 `app.py`，入口必须导出 `TaskClass`；任务类继承执行器内置的 `base_task.BaseTask`，业务包不应重复打入 `base_task.py`。
 - `pages/` 放各页面处理，`services/` 放镜像筛选、解析、存储等共用逻辑。页面分层与后端任务级别是两个维度，用任务参数 `action` 选择业务流程。
-- 草稿保存不下发；发布完整版本后，执行器下次领任务时比对并热更新。
+- 草稿保存不下发；发布完整版本后，执行器启动及运行期间约每 60 秒预加载/比对，领任务时也再次比对。
+- 可选 `init.py` 提供 `HOOK = {package, rules:[{host,path,maxBodyBytes}]}` 和 `initialize(ctx)`。初始化上下文只有 `getBizCode/log`，与每任务 `BaseTask.setup/run/teardown` 分离；按进程、业务与包版本初始化，15 秒未完成会等待实际 Python 线程退出，不能在其中写抓取循环。没有 init 的旧包仍兼容。
+- 只读 `Task.Bootstrap(taskIds)` 复用执行授权，返回关注任务及两层已启用后代的业务编码，不认领任务，也不返回参数。执行器先恢复同服务器/账号/订阅范围的初始化缓存，再联网检查；明确停用/删除/撤权会撤销规则，IO/5xx 暂故保留缓存。脚本文件的 `sourceScope` 隔离服务器与账号，旧缓存升级后需完整拉取一次；原有 captures 不删除。
 - 声明 `accessibility`、`hook` 等 capabilities，脚本通过 `self.ui`、`self.hook` 使用桥接能力。
 - 当前已实现 `BaseTask.spawn_child(...)` → `RunContext.spawnChild(...)` → `Task.Spawn`。只创建相邻下级，任务级别最多到 2。早期记忆中的“安卓未暴露派生桥”已过时。
 - 新示例和实际业务包见 `backend/examples/scripts/demo_app/`、`backend/examples/scripts/xhs_sofa/`；根目录 `examples/scripts/` 仍有旧示例。不能沿用旧记忆说后端示例目录不存在。
@@ -52,6 +54,13 @@
 | 进程守护 | `RootWatchdog.kt`；独立 ROOT 守护约每 2 秒检查，检测 PID 变化、单实例启动、确认与失败退避；用户点击停止或关闭选项时撤销恢复意图 |
 | 刘海与系统栏 | `MainActivity.kt` 使用 safeDrawing；悬浮窗按 currentWindowMetrics 四边 Insets 限制位置，横竖屏均需关注 |
 | HOOK 身份 | 伴生模块固定首次目标应用包身份，避免加载系统共享包后把镜像来源改成共享包名 |
+| 脚本启动配置 | `ScriptBootstrap.kt`、`HookRegistry.kt`；启动恢复、定时更新、规则持久化，按包名隔离任务缓冲读取与清理 |
+| 规则同步 | 伴生模块约每 2 秒通过回环 sync 获取规则并确认 SHA256 版本；目标 APP 私有目录缓存配置，重启先恢复。已注册构建器 hook 且版本一致才确认就绪，接收端监听与实际流量分别展示 |
+| 安卓界面 | 浅灰蓝控制台、深蓝运行卡、底部三页导航、指标及能力卡片；日志搜索/异常筛选/复制、配置分组、密码显隐；保留 safeDrawing 与 IME 处理 |
+
+2026-10-19 新契约要求执行器与 HOOK 伴生模块同时更新，并发布包含 `init.py` 的完整脚本包。仓库示例不会自动改写数据库中已发布的版本。初始化指定目标后，UI bridge 启动该目标时最多等待 15 秒确认规则再继续页面操作。
+
+规则在读 headers/body 前筛选，host 非空精确匹配且忽略大小写，path 精确原始路径且区分大小写；合并最多 256 条、正文最多 2 MiB。后台发送最多 3 次有界尝试，固定 id 去重；长时间停机、队列满仍可能丢失，未把原始镜像落盘。模块仍只覆盖加载时发现的未混淆 OkHttp 构建器，不能追补已创建客户端或承诺覆盖动态类加载。
 
 守护恢复的是执行器进程与服务，不能保证进程死亡时正在运行的 Python 任务从原位置继续。厂商强停策略、ROOT 守护自身被杀等情况仍需按设备验证。
 
@@ -77,7 +86,7 @@ api/sns/v4/note/user/posted
 - 自动流程必须取得明确的结束提示或分页 `has_more=false` 才能报告到底；达到最大滚动次数、超时或界面暂时不变都不等于完成。
 - `guided` 和 `manual` 模式不承诺搜索到底。出现安全验证时停止，已解析数据保存，需由用户在设备上处理后再继续。
 - JSONL 保存到执行器私有目录 `files/scripts/xhs_sofa/captures/`。后端只存任务状态、日志和短结果摘要，尚无完整采集数据存储表或文件下载接口。
-- 普通响应镜像上限 64 KiB，六条目标 JSON 接口上限 2 MiB；检查 `body_omitted`、`seen`、`parsed`，不能只看 HOOK 通道“已就绪”。
+- 普通旧包响应镜像上限 64 KiB，六条目标 JSON 接口兼容上限 2 MiB；新增 `xhs_sofa/init.py` 显式声明六条规则与正文上限。检查 `body_omitted`、`seen`、`parsed`，不能只看接收通道或规则确认。
 - HOOK 面向未混淆的 OkHttp3/4；Cronet、裸 socket、改名网络库没有通用覆盖。
 - 原框架的每日成功次数上限、限流冷却与连续限流停机规则尚未迁到调度层，重复业务启用前需要补齐。
 
@@ -140,3 +149,11 @@ python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
 > 继续这个项目。先阅读 AGENTS.md 和 PROJECT_MEMORY.md，再核对当前 Git 与运行状态。保留既有本地修改，按我接下来的要求继续；不要把历史实测当成当前在线状态。
 
 这是一份可随仓库更新的项目记忆摘要，不是 Codex 全部个人记忆、原始会话数据库或自动同步备份。`AGENTS.md` 中加入了读取入口；关于项目说明的官方用法见 [OpenAI 文档](https://developers.openai.com/cookbook/examples/codex/iterating-development-workflows-with-codex)。
+
+## 9. 2026-10-19 初始化与界面改进验证
+
+- 后端 `javac`、前端 `npm.cmd run build`、安卓执行器与伴生模块离线 `assembleDebug` 通过；APK 内已核对打包了新的 Python 初始化入口。
+- 可复用回归：Python 初始化 5 例；脚本 Bootstrap/Store/Registry 11 个独立 JVM 场景、63 项检查；HOOK 接收协议/冷缓存/作用域 38 项；模块身份 17 项、规则与传输 50 项；只读 Task.Bootstrap 权限 27 项；既有启动流程 16 场景、小红书合成业务 19 例。命令见安卓 README 和 `backend/tests/task_bootstrap.py`。
+- 缓存回归覆盖同版本不重复初始化、更新与回滚、离线冷恢复、跨服务器/账号同包 id/版本、停用后离线不复活、撤权、IO/5xx/会话暂故、非法初始化禁用旧规则、恢复 legacy。通道回归使用生产接收代码与真实本机回环 socket；不等于 Vector 真机注入。
+- 本轮只读取 ADB 设备列表，未安装 APK、未启动模拟器、未修改云端已发布脚本或启动真实后端。手机上的 UI、目标冷启动接口、重启丢流窗口、真实 MySQL 权限拒绝场景仍待联调，不能沿用历史设备成功记录替代。
+- 构建保留既有 wrapper 本机修改；未将其或根目录用户 PNG 混入功能提交。后端没有新增构建工具、依赖或 framework 修改。

@@ -6,6 +6,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+class CloudApiException(val code: Int, message: String) : IllegalStateException(message)
+
 /** 云端 API 封装：?s=类名.方法 形式，{ret,data,msg} 解包；HttpURLConnection + org.json，零第三方依赖 */
 class CloudClient(private val baseUrl: String) {
 
@@ -45,7 +47,7 @@ class CloudClient(private val baseUrl: String) {
             }
             val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
             val j = JSONObject(text)
-            if (j.optInt("ret") != 200) error(j.optString("msg", "ret=${j.optInt("ret")}"))
+            if (j.optInt("ret") != 200) throw CloudApiException(j.optInt("ret"), j.optString("msg", "接口调用失败"))
             return j
         } finally {
             conn.disconnect()
@@ -69,6 +71,9 @@ class CloudClient(private val baseUrl: String) {
             "parentTaskId" to parentTaskId.toString(),
             "includeAncestors" to "1",
         )).getJSONArray("data")
+
+    fun bootstrap(taskIds: String): JSONArray =
+        call("Task.Bootstrap", mapOf("taskIds" to taskIds)).getJSONObject("data").getJSONArray("bizCodes")
 
     /** 父任务执行期间申报下级任务；服务端会校验级别、设备归属与数量上限。 */
     fun spawn(parentTaskId: Long, device: String, name: String, bizCode: String,

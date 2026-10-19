@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
@@ -32,6 +33,8 @@ object HookReceiver {
     private val buffer = ArrayDeque<Mirror>()
     private val connectionSlots = Semaphore(MAX_CONNECTIONS)
     private var bufferedBytes = 0
+    private val seenIds = linkedSetOf<String>()
+    private val dropped = AtomicLong()
 
     @Volatile
     var started = false
@@ -134,20 +137,40 @@ object HookReceiver {
                         read += n
                     }
                     val json = JSONObject(String(body, Charsets.UTF_8))
-                    if (json.optString("type") == "ping") {
+                    val response: String
+                    if (json.optString("type") == "sync") {
+                        HookRegistry.acknowledge(json)
                         lastPingAt = System.currentTimeMillis()
+                        response = HookRegistry.responseFor(json.optString("app")).toString()
+                    } else if (json.optString("type") == "ping") {
+                        lastPingAt = System.currentTimeMillis()
+                        response = "ok"
                     } else {
-                        lastApp = json.optString("app", lastApp)
-                        synchronized(buffer) {
-                            buffer.addLast(Mirror(json, contentLength))
-                            bufferedBytes += contentLength
-                            while (buffer.size > MAX_BUFFER || bufferedBytes > MAX_BUFFER_BYTES) {
-                                bufferedBytes -= buffer.removeFirst().bytes
+                        val app = json.optString("app")
+                        val request = json.optJSONObject("request")
+                        if (request != null && HookRegistry.accepts(app, request.optString("url"))) {
+                            lastApp = app
+                            val id = json.optString("id").take(128)
+                            val key = "$app:${json.optString("process")}:${json.optLong("pid")}:$id"
+                            synchronized(buffer) {
+                                if (id.isEmpty() || seenIds.add(key)) {
+                                    buffer.addLast(Mirror(json, contentLength))
+                                    bufferedBytes += contentLength
+                                    while (seenIds.size > 2048) seenIds.remove(seenIds.first())
+                                    while (buffer.size > MAX_BUFFER || bufferedBytes > MAX_BUFFER_BYTES) {
+                                        bufferedBytes -= buffer.removeFirst().bytes
+                                        dropped.incrementAndGet()
+                                    }
+                                }
                             }
                         }
+                        response = "ok"
                     }
+                    val responseBytes = response.toByteArray(Charsets.UTF_8)
                     s.getOutputStream().use {
-                        it.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray())
+                        it.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                            + "Content-Length: ${responseBytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                        it.write(responseBytes)
                     }
                 }
             } catch (_: Exception) {
@@ -161,11 +184,12 @@ object HookReceiver {
     // ---------------- 给 HookBridge 的缓冲操作（均在锁内） ----------------
 
     /** 取走最早一条匹配的镜像（host/path 为包含匹配，空串=不限）；无匹配返回 null */
-    fun take(host: String, path: String): JSONObject? {
+    fun take(host: String, path: String, app: String? = null): JSONObject? {
         synchronized(buffer) {
             val it = buffer.iterator()
             while (it.hasNext()) {
                 val item = it.next()
+                if (app != null && item.json.optString("app") != app) continue
                 val url = item.json.optJSONObject("request")?.optString("url") ?: continue
                 if ((host.isEmpty() || url.contains(host, ignoreCase = true))
                     && (path.isEmpty() || url.contains(path, ignoreCase = true))
@@ -180,9 +204,10 @@ object HookReceiver {
     }
 
     /** 只看不清（最新一条匹配） */
-    fun peekLatest(host: String, path: String): JSONObject? {
+    fun peekLatest(host: String, path: String, app: String? = null): JSONObject? {
         synchronized(buffer) {
             for (item in buffer.reversed()) {
+                if (app != null && item.json.optString("app") != app) continue
                 val url = item.json.optJSONObject("request")?.optString("url") ?: continue
                 if ((host.isEmpty() || url.contains(host, ignoreCase = true))
                     && (path.isEmpty() || url.contains(path, ignoreCase = true))
@@ -192,14 +217,21 @@ object HookReceiver {
         }
     }
 
-    fun clearBuffer() {
+    fun clearBuffer(app: String? = null) {
         synchronized(buffer) {
-            buffer.clear()
-            bufferedBytes = 0
+            val iterator = buffer.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (app == null || item.json.optString("app") == app) {
+                    iterator.remove()
+                    bufferedBytes -= item.bytes
+                }
+            }
         }
     }
 
     fun bufferedCount(): Int = synchronized(buffer) { buffer.size }
+    fun droppedCount(): Long = dropped.get()
 }
 
 /**
@@ -209,14 +241,26 @@ object HookReceiver {
  *   data = json.loads(self.hook.wait("api.xxx.com", "/login", 20))
  *   req, resp = data["request"], data["response"]
  */
-class HookBridge {
+class HookBridge(private val targetApp: String? = null) {
+
+    /** Confirms the target process acknowledged the current rule revision, not merely a listening socket. */
+    @JvmOverloads
+    fun await_ready(timeout_seconds: Int = 15): Boolean {
+        val deadline = System.nanoTime() + timeout_seconds.coerceIn(0, 60) * 1_000_000_000L
+        while (true) {
+            if (HookReceiver.started && (targetApp == null || HookRegistry.ready(targetApp))) return true
+            if (System.nanoTime() >= deadline) break
+            Thread.sleep(100)
+        }
+        error("目标 APP 尚未确认 HOOK 注入或初始化规则：${targetApp ?: "接收通道"}；请检查伴生模块版本、Vector 作用域并重启目标 APP")
+    }
 
     /** 阻塞等待一条匹配的镜像流量（消费掉），返回 JSON 串；超时抛错 */
     @JvmOverloads
     fun wait(host: String = "", path: String = "", timeout_seconds: Int = 15): String {
-        val deadline = System.currentTimeMillis() + timeout_seconds * 1000L
-        while (System.currentTimeMillis() < deadline) {
-            val hit = HookReceiver.take(host, path)
+        val deadline = System.nanoTime() + timeout_seconds.coerceIn(0, 3600) * 1_000_000_000L
+        while (System.nanoTime() < deadline) {
+            val hit = if (targetApp == null || HookRegistry.ready(targetApp)) HookReceiver.take(host, path, targetApp) else null
             if (hit != null) return hit.toString()
             Thread.sleep(100)
         }
@@ -227,10 +271,10 @@ class HookBridge {
     /** 看最新一条匹配镜像（不消费），无则返回 null */
     @JvmOverloads
     fun latest(host: String = "", path: String = ""): String? =
-        HookReceiver.peekLatest(host, path)?.toString()
+        HookReceiver.peekLatest(host, path, targetApp)?.toString()
 
     /** 清空缓冲（任务开始时调用可避免拿到上个任务的旧流量） */
-    fun clear() = HookReceiver.clearBuffer()
+    fun clear() = HookReceiver.clearBuffer(targetApp)
 
     /** 通道状态：started/缓冲条数/最近活跃目标应用 */
     fun stats(): String = JSONObject().apply {
@@ -238,5 +282,9 @@ class HookBridge {
         put("buffered", HookReceiver.bufferedCount())
         put("lastApp", HookReceiver.lastApp)
         put("lastPingAt", HookReceiver.lastPingAt)
+        put("targetApp", targetApp ?: JSONObject.NULL)
+        put("targetReady", targetApp?.let { HookRegistry.ready(it) } ?: false)
+        put("targets", HookRegistry.stats())
+        put("dropped", HookReceiver.droppedCount())
     }.toString()
 }

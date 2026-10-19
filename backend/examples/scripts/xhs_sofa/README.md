@@ -1,18 +1,21 @@
 # 小红书任务脚本包
 
 这个脚本包把旧 AScript 的三类任务迁移到当前执行器：关键词搜索、笔记详情、用户主页。
-入口为 `app.py`，页面操作分别位于 `pages/search.py`、`pages/note.py`、`pages/user.py`；
+启动配置为 `init.py`（目标包与六条精确 URL 规则），任务入口为 `app.py`，页面操作分别位于 `pages/search.py`、`pages/note.py`、`pages/user.py`；
 HOOK 镜像筛选、字段解析和 JSONL 落盘位于 `services/`。建议业务码为 `xhs_sofa`。
 
 ## 发布与设备准备
 
-1. 在 `/ui/` 建立业务与脚本项目。把本目录的 `app.py`、`pages/`、`services/` 放在 ZIP 根目录导入草稿，入口设为 `app.py`，能力勾选 `accessibility`、`hook`，保存并发布。`README.md` 和 `tests/` 只用于本地说明、测试，不必上传。
+1. 在 `/ui/` 建立业务与脚本项目。把本目录的 `init.py`、`app.py`、`pages/`、`services/` 放在 ZIP 根目录导入草稿，入口设为 `app.py`，能力勾选 `accessibility`、`hook`，保存并发布。`README.md` 和 `tests/` 只用于本地说明、测试，不必上传。
 2. 在目标安卓设备（真机或 MuMu）上运行执行器并开启其无障碍服务；在 Vector 中给 HOOK 伴生模块勾选小红书 `com.xingin.xhs` 作用域，然后重启小红书。
 3. 配置执行器连接当前后端并关注相应任务编号。新版本执行器会启动小红书；首次联调时先在目标设备上确认小红书可以正常打开和登录。
 
 执行器负责登录、`Task.Pull` 认领、`Script.Pull` 热更新、`Task.Report` 回报及任务日志。
 脚本自身不再读取旧框架的 `content://` 配置、`shared_prefs`、`api_token`，也不调用旧 `/api/spider/pull`、`/api/spider/finish` 或钉钉机器人。
-草稿不会下发；发布后，设备下次领任务时才会拿到新版本。
+草稿不会下发。首次联网启动先通过只读 `Task.Bootstrap` 获取关注任务的业务码并拉取已发布
+包，加载 `init.py`；以后重启优先恢复缓存，有网每 60 秒刷新，任务执行前也会比对版本。
+初始化不认领任务，已完成且启用的任务也会恢复监听；停用节点及其分支不参与初始化。
+`initialize(ctx)` 每执行器进程、包版本运行一次，只有 `getBizCode/log`，任务操作仍放在 `app.py`。
 
 ## 任务参数
 
@@ -77,7 +80,9 @@ HOOK 镜像筛选、字段解析和 JSONL 落盘位于 `services/`。建议业�
 HOOK 只覆盖目标 App 中未混淆的 OkHttp3/4 客户端；Cronet、裸 socket 或改名后的网络库不在覆盖范围。
 普通正文镜像上限为 64 KiB，六条目标 JSON 接口的完整正文上限为 2 MiB。
 超过上限或读取失败会标记 `body_omitted`；应依据合法样本调整 `services/parser.py`，不能把省略正文当作完整 JSON。
-执行器的 HOOK 通道“已就绪”只表示本地接收端口启动，应以本轮 `seen` 和 `parsed` 判断是否真的注入并采到数据。
+六条路径由已发布包的 `init.py` 下发，HOOK 模块不再写死小红书路径。执行器接收端启动、
+目标 APP 已注入和进程确认当前规则会分别显示；作用域变更仍需重启目标 APP。最终仍应以
+本轮 `seen`、`parsed` 和 `body_omitted` 判断是否实际采到完整且可解析的数据。
 
 ## 本地检查
 

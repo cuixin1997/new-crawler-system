@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
  *   nodes = json.loads(self.ui.dump())
  *   path = self.ui.screenshot()
  */
-class UiBridge(private val context: Context) {
+class UiBridge(private val context: Context, private val hookTarget: String? = null) {
 
     companion object {
         private const val XHS_PACKAGE = "com.xingin.xhs"
@@ -52,6 +52,7 @@ class UiBridge(private val context: Context) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
             svc.startActivity(intent)
+            if (hookTarget == package_name) HookBridge(hookTarget).await_ready(15)
             true
         } catch (_: ActivityNotFoundException) {
             false

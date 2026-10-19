@@ -68,6 +68,16 @@ class RunContext(
     }
 }
 
+/** Startup code cannot claim/complete tasks or use UI automation. */
+class ScriptInitContext(private val bizCode: String) {
+    private val active = AtomicBoolean(true)
+    fun getBizCode(): String = bizCode
+    fun log(line: String) {
+        if (active.get()) ExecutorState.log("初始化 $bizCode：${line.take(300)}")
+    }
+    fun expire() { active.set(false) }
+}
+
 /** 能力服务注册表：M3 无障碍 / M4 HOOK 在此接入，未接入的能力返回 null 并说明原因 */
 object Capability {
 
@@ -88,10 +98,10 @@ object Capability {
     /** @return null=该版本尚未提供此能力 */
     fun ui(ctx: RunContext): Any? =
         if (ctx.hasCapability("accessibility") && AccessibilityBridge.instance() != null)
-            appContext?.let { UiBridge(it) } else null
+            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode)) } else null
 
     fun hook(ctx: RunContext): Any? =
-        if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge() else null
+        if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge(HookRegistry.targetFor(ctx.bizCode)) else null
 
     /** 运行前就绪检查：first=是否就绪，second=未就绪原因 */
     fun isReady(context: Context, cap: String): Pair<Boolean, String> = when (cap) {
@@ -132,6 +142,39 @@ object PyRunner {
 
     /** 超时的 Python 线程不能强杀；在它真正退出前禁止领取下一任务。 */
     fun isBusy(): Boolean = busy.get()
+
+    fun initializeScript(scriptDir: File, purgeRoot: File, bizCode: String): JSONObject {
+        check(initialized) { "Python 运行时未初始化" }
+        check(busy.compareAndSet(false, true)) { "Python 脚本仍在运行，暂不能初始化" }
+        val ctx = ScriptInitContext(bizCode)
+        val future = try {
+            worker.submit<String> {
+                try {
+                    python.getModule("pyrunner").callAttr("initialize_script",
+                        scriptDir.absolutePath, purgeRoot.absolutePath, ctx).toString()
+                } finally {
+                    ctx.expire()
+                    busy.set(false)
+                }
+            }
+        } catch (e: Exception) {
+            ctx.expire()
+            busy.set(false)
+            throw e
+        }
+        return try {
+            JSONObject(future.get(15, TimeUnit.SECONDS))
+        } catch (_: TimeoutException) {
+            ctx.expire()
+            error("init.py 初始化超过 15 秒，等待脚本自行退出；初始化函数不能运行抓取循环")
+        } catch (e: InterruptedException) {
+            ctx.expire()
+            throw e
+        } catch (e: Exception) {
+            ctx.expire()
+            throw e
+        }
+    }
 
     /**
      * 执行脚本包：返回 {ok, result|error}。

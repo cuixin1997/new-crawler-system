@@ -1,8 +1,8 @@
 # client-android · 爬虫执行器 APP
 
-自研安卓执行器：内嵌 Python（Chaquopy），登录云端 → 轮询拉任务（拉模式）→ 按业务码自动
-下载/热更新脚本包 → 按脚本包声明的能力（capabilities）启用无障碍 / HOOK 服务 → 执行 →
-日志/结果回报。**脚本在 /ui/ 脚本管理发布，设备下次领任务自动生效，无需碰设备。**
+自研安卓执行器：内嵌 Python（Chaquopy），启动时恢复已缓存脚本的初始化规则 → 登录云端并预加载关注任务的脚本 →
+轮询拉任务（拉模式）→ 按脚本包能力（capabilities）检查无障碍 / HOOK → 执行 → 日志/结果回报。
+**脚本在 /ui/ 发布；启动时及运行期间约每 60 秒检查更新，不必等待任务到期。领任务时也会再次比对版本。**
 
 ```bat
 :: 构建（三个产物，含联调测试 App）
@@ -23,7 +23,36 @@ gradlew.bat assembleDebug
    - 账号/密码（**一机一号**：账号名默认即设备名；建议给每台设备建专用账号）
    - 关注的跟任务编号（逗号分隔，执行器只轮询这些跟任务及其下级任务）
 2. 「测试连接」→「保存配置」。默认在配置完整时自动准备无障碍并启动执行器（前台服务常驻，通知栏可见）；以后打开 APP，以及手机开机后首次解锁时，都会自动启动，无需再点状态页「启动执行器」。
-3. 脚本项目在 /ui/ 脚本管理绑定业务；草稿编辑不会下发，发布完整版本后执行器领到任务时自动比对版本并热更新。新项目默认 `app.py` 入口与 `pages/` 页面文件，旧 `main.py` 包继续可用。
+3. 脚本项目在 /ui/ 脚本管理绑定业务；草稿不会下发，发布后执行器启动预加载或定时检查时更新。新项目包含 `init.py`、`app.py` 与 `pages/`，没有初始化文件的旧包仍兼容。
+
+## 脚本启动初始化
+
+`init.py` 与任务入口分开。初始化不依赖某个任务正在执行，适合声明常驻 URL 监听规则：
+
+```python
+HOOK = {
+    "package": "com.xingin.xhs",
+    "rules": [
+        {"host": "", "path": "/api/sns/v10/search/notes", "maxBodyBytes": 2 * 1024 * 1024},
+    ],
+}
+
+def initialize(ctx):
+    ctx.log("启动配置已加载：" + ctx.getBizCode())
+```
+
+- `HOOK` 可省略或设为 `None`，保留旧版全流量模式；声明对象时脚本能力必须勾选 `hook`。`rules=[]` 明确关闭该目标的采集。
+- `host` 空表示任意主机，非空时精确匹配（忽略大小写）；`path` 精确匹配 URL 的原始路径，区分大小写，不包含查询参数。单个目标合并后最多 256 条规则，`maxBodyBytes` 是 1~2097152 的整数。
+- `initialize(ctx)` 可省略，按当前执行器进程、业务与包版本执行；`ctx` 只提供 `log`、`getBizCode`。它不能执行抓取循环，15 秒未返回会阻止继续运行任务，直到旧初始化线程实际退出。
+- `app.py` 继续导出 `TaskClass`，`BaseTask.setup/run/teardown` 仍按每次任务执行。
+
+执行器调用只读 `Task.Bootstrap` 获取关注任务及其两层已启用后代的授权业务，不认领任务。首次需要联网下载并初始化；之后重启先使用本地缓存，网络暂故保留已知规则，服务明确停用/删除脚本或撤销授权则停止相应规则。缓存身份区分服务器、账号及订阅范围；升级旧执行器后首次会重新获取一次完整脚本包，既有 `captures/` 不删除。
+
+规则保存在执行器私有目录，也通过回环通道同步到目标 APP 中的伴生模块；模块只在目标 APP 私有目录缓存规则，不把镜像或请求凭据写入这个缓存。目标 APP 重启可先加载自己的缓存，再约每 2 秒同步并回报规则版本。
+
+使用新契约需同时更新执行器 APK 和 HOOK 伴生模块 APK，并发布包含 `init.py` 的完整脚本包。仓库示例变化不会直接改写云端已发布版本。初始化脚本指定目标时，`self.ui.launch_app(...)` 会在启动目标后等待模块确认规则，随后再继续页面操作；等待最多 15 秒，确认失败会报告原因。
+
+APP 使用浅色控制台界面，底部提供设备概览、运行日志和执行配置。概览区分接收端监听、目标规则确认和最近流量；日志可搜索/筛选并复制，配置按连接、订阅与保活分组，密码默认隐藏。
 
 「配置」页提供五个默认开启的选项，升级前未保存过这些选项的设备也按开启处理：
 
@@ -86,7 +115,9 @@ ROOT 命令还会在写设置前检查请求有效期，超时后才放行的授
 脚本仍应通过 `foreground_package()` 和页面节点确认真正到达目标页。窗口切换期间包名可能为空。
 
 **HookBridge（`self.hook`）**：`wait(host, path, timeout_seconds)`（阻塞等一条匹配镜像，消费掉）、
-`latest()`（只看不清）、`clear()`（任务开始丢弃旧流量）、`stats()`。
+`latest()`（只看不清）、`clear()`（任务开始丢弃旧流量）、`stats()`、`await_ready(timeout_seconds=15)`。
+声明初始化目标后，读取/清理仅针对该目标，不会清掉其他 APP 的缓冲；`wait` 会确认当前规则版本。
+`stats` 包含目标规则确认、丢弃计数等诊断。未声明目标的旧包维持原有缓冲访问方式。
 镜像 JSON：`{app, ts, request:{method,url,headers,body}, response:{status,headers,body}}`。
 
 **派生下级任务**：跟任务或一级任务的脚本中调用
@@ -109,7 +140,11 @@ hook 点为目标 App 的 `okhttp3.OkHttpClient$Builder.build()`——注入镜�
 2. 安装 `xposed-debug.apk` → Vector 管理器启用本模块 → 作用域勾选目标 App → 重启目标 App
 3. 执行器 APP 保持运行（HOOK 通道随之启动）；目标 App 发起 OkHttp 请求后，在脚本 `self.hook` 验证是否收到镜像
 
-限制：Cronet、裸 socket、混淆改名后的 OkHttp 不在覆盖范围；一般响应体仅镜像长度已知且不超过 64 KiB 的内容。对包名精确为 `com.xingin.xhs`、路径精确为 `/api/sns/v1/note/detailfeed`、`/api/sns/v4/note/user/posted`、`/api/sns/v3/user/info`、`/api/sns/v5/note/comment/list`、`/api/sns/v1/note/imagefeed`、`/api/sns/v10/search/notes` 且响应头 Content-Type 是 JSON 的请求，允许镜像长度未知但完整且不超过 2 MiB 的正文。超限、读取失败或镜像封包超过上限时，`response.bodyOmitted=true`，`response.bodyOmittedReason` 给出省略类别；脚本不能把 `response.body` 当完整 JSON 解析。请求体仍只读取确认可重复使用的内存类型；镜像队列有字节上限，繁忙时可能丢弃镜像。需要 root。响应快照读取位于目标 App 的请求链路中，遵循目标请求原有的网络超时，不额外缩短其超时；缓慢或持续不断的响应仍可能延迟目标 App，使用前应先在测试 App 验证目标版本。
+限制：Cronet、裸 socket、混淆改名后的 OkHttp 不在覆盖范围；只挂载加载时发现的构建器，动态类加载或挂载前已创建的客户端仍可能漏抓。规则确认说明构建器 hook 已注册且规则版本一致，实际正文仍须按镜像内容验证。
+
+有初始化规则时，在读取 headers/body 前按 host/path 过滤，并按规则大小镜像；仅命中的 JSON 响应允许读取未知长度正文。未声明规则的旧包仍保留原来 64 KiB 默认上限，以及小红书六条 JSON 接口的 2 MiB 兼容规则。超限或读取不完整以 `bodyOmitted/bodyOmittedReason` 标记，不能当完整 JSON 解析。请求体只读取确认可重复使用的内存类型。
+
+发送在后台有界排队，每条失败最多尝试 3 次，使用固定 id 在接收侧去重；短暂重启可重试，长时间停机、队列满或超出字节预算仍可能丢弃，不承诺零丢失。没有把原始镜像持久化到磁盘。响应快照仍位于目标请求链路中，遵循原请求超时，缓慢响应可能延迟目标 APP，需按版本实测。
 
 ### 没有 root 环境时怎么调试脚本？
 
@@ -160,5 +195,20 @@ curl -X POST http://127.0.0.1:19517/hook -H "Content-Type: application/json" \
 - 构建报 "not a valid Python 3.x command"：buildPython 与 `chaquopy.version` 大版本必须一致
 - HOOK 通道未运行：确认执行器已「启动」（通道随前台服务启动）；上面的端口法只验证接收通道，不能证明 Vector 已注入目标 App
 - 无障碍已开启但任务报未就绪：开关一次服务或重启 APP（`enabledInSettings` 与进程内连接状态不同步时）
+- 接收端监听但目标未确认规则：同时更新两个 APK，确认 Vector 作用域并重启目标 APP；规则握手不能替代本轮目标接口正文的真实验证
 - 悬浮窗未显示：确认「显示全局悬浮窗」已开启并保存、系统已允许悬浮窗权限，且执行器正在运行；部分系统还会单独限制后台弹出界面
 - 进程退出后没有恢复：查看状态页的「ROOT 守护」及日志，确认 ROOT 授权；手动停止、关闭守护选项或系统「强行停止」后的行为不可等同于进程意外退出
+
+### 离线回归
+
+在 `client-android/` 运行：
+
+```powershell
+python -X utf8 -m unittest discover -s app/tests -p test_script_init.py -v
+python -X utf8 app/tests/run_hook_channel.py
+python -X utf8 app/tests/run_script_bootstrap.py
+python -X utf8 app/tests/run_startup.py
+python -X utf8 xposed/tests/run_host_identity.py
+```
+
+测试使用生产 Python/Kotlin/Java 加载与通道代码、临时目录及本机回环 socket，不接设备或真实账号；JVM 桩不模拟 Vector 注入、Android 服务/文件系统全部语义或实际界面。真实 UI、冷启动目标接口和执行器重启窗口仍须真机验证。

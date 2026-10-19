@@ -101,6 +101,7 @@ class TaskLoopService : Service() {
         super.onCreate()
         Capability.init(this)
         store = ScriptStore(this)
+        HookRegistry.open(filesDir, HookRegistry.scopeOf(Config.load(getSharedPreferences("config", MODE_PRIVATE))))
         overlay = ExecutorOverlay(this) { ExecutorStartup.stop(this) }
         HookReceiver.start()
         mainHandler.post(statusTick)
@@ -242,6 +243,9 @@ class TaskLoopService : Service() {
     private fun loop(prepareAccessibility: Boolean) {
         try {
             val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
+            // The Service can survive a stop/start hand-off while the account or subscription changes.
+            store = ScriptStore(this)
+            HookRegistry.open(filesDir, HookRegistry.scopeOf(cfg))
             require(cfg.serverUrl.isNotBlank() && cfg.username.isNotBlank() && cfg.taskIdList().isNotEmpty()) {
                 "请先填写服务器、账号和跟任务编号"
             }
@@ -268,11 +272,14 @@ class TaskLoopService : Service() {
                         Thread.sleep(1000L)
                         continue
                     }
+                    ScriptBootstrap.restore(applicationContext, cfg, store)
                     if (client.token.isEmpty()) {
                         client.login(cfg.username, cfg.password)
                         ExecutorState.log("已登录：${cfg.username}（设备 $device）")
                         ExecutorState.update { it.copy(status = "已连接，等待任务") }
                     }
+                    ScriptBootstrap.refresh(client, cfg, store)
+                    if (PyRunner.isBusy()) continue
                     var didWork = false
                     for (id in cfg.taskIdList()) {
                         if (!loopFlag.get() || PyRunner.isBusy()) break
@@ -341,6 +348,7 @@ class TaskLoopService : Service() {
         try {
             val meta = ensureScript(client, bizCode)
                 ?: error("业务 $bizCode 没有可用的脚本包（云端 Script.Pull 失败）")
+            ScriptBootstrap.prepare(store, bizCode)
             val versionLine = "脚本版本：$bizCode v${meta.optInt("version")}"
             ExecutorState.log(versionLine)
             buffer.add(versionLine)
@@ -392,10 +400,7 @@ class TaskLoopService : Service() {
 
     /** 确保脚本包为云端最新（热更新），meta 变更（能力声明等）无版本也刷新；返回本地 meta */
     private fun ensureScript(client: CloudClient, bizCode: String): JSONObject? {
-        val resp = client.scriptPull(bizCode, store.versionOf(bizCode), store.scriptIdOf(bizCode))
-        if (resp.optBoolean("updated")) store.save(bizCode, resp.getJSONObject("script"))
-        else store.refreshMeta(bizCode, resp)
-        return store.meta(bizCode)
+        return ScriptBootstrap.pull(client, store, bizCode)
     }
 
     // ---------------- 杂项 ----------------

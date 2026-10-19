@@ -4,14 +4,18 @@ import framework.Api;
 import framework.ApiException;
 import framework.ApiParam;
 import framework.AuthManager;
+import framework.Db;
 import framework.Desc;
 import framework.ReturnNote;
 import framework.TaskManager;
 import framework.Title;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 爬虫任务接口：提交（跟任务/1级/2级）、列表、日志、立即执行、暂停/恢复、编辑、删除。
@@ -63,6 +67,10 @@ public class Task extends Api {
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id"),
                 new ApiParam("includeAncestors").type("int").def("0").min(0).max(1)
                         .desc("1=同时返回有待执行后代的已完成一级任务，供执行器遍历二级任务；默认 0 保持旧行为")
+        ));
+        rules.put("bootstrap", List.of(
+                new ApiParam("taskIds").require(true).min(1).max(2000)
+                        .desc("关注的任务编号，逗号分隔，最多 100 个正整数；只读初始化，不认领任务或注册设备")
         ));
         rules.put("spawn", List.of(
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id（当前执行的 run 的 taskId）"),
@@ -179,6 +187,82 @@ public class Task extends Api {
     @ReturnNote("数组：taskId/name/bizCode/level/status/nextRunAt/timeoutSeconds/intervalSeconds/params")
     public Object children() {
         return TaskManager.childTasks(getUsername(), getLong("parentTaskId"), getInt("includeAncestors") == 1);
+    }
+
+    @Title("初始化业务列表")
+    @Desc("只读获取关注任务及最多两层已启用子任务的业务编码，供执行器启动时拉取脚本包并恢复监听。"
+            + "任务执行权限与 Pull/Children 一致；已完成任务仍参与，停用节点不加入且不继续下探。不会认领任务、修改状态或注册设备")
+    @ReturnNote("bizCodes 去重后的业务编码数组；不含任务参数")
+    public Object bootstrap() {
+        String raw = getString("taskIds");
+        if (raw == null || raw.isBlank() || raw.length() > 2000) {
+            throw new ApiException("taskIds 必须为不超过 2000 字符的任务编号列表");
+        }
+        String[] parts = raw.split(",", -1);
+        if (parts.length > 100) throw new ApiException("taskIds 最多 100 个任务编号");
+        Set<Long> roots = new LinkedHashSet<>();
+        for (String part : parts) {
+            String value = part.trim();
+            if (!value.matches("[0-9]+")) throw new ApiException("taskIds 只接受逗号分隔的正整数");
+            try {
+                long id = Long.parseLong(value);
+                if (id <= 0) throw new NumberFormatException();
+                roots.add(id);
+            } catch (NumberFormatException e) {
+                throw new ApiException("taskIds 包含无效任务编号");
+            }
+        }
+        Set<String> bizCodes = new LinkedHashSet<>();
+        Set<Long> visited = new LinkedHashSet<>();
+        List<Long> frontier = new ArrayList<>();
+        // Reuse the engine's executor permission check, including ancestor grants.
+        // Match the authorization engine's AuthManager -> Db lock order.
+        synchronized (AuthManager.class) {
+            synchronized (Db.class) {
+                for (long id : roots) {
+                    TaskManager.childTasks(getUsername(), id, true);
+                    List<Map<String, Object>> rows = Db.query(
+                            "SELECT id, biz_code, enabled FROM crawler_task WHERE id = ?", id);
+                    if (rows.isEmpty()) throw new ApiException("任务不存在：" + id);
+                    Map<String, Object> row = rows.get(0);
+                    if (taskNumber(row.get("enabled")) != 1) continue;
+                    visited.add(id);
+                    frontier.add(id);
+                    addBootstrapBiz(bizCodes, row);
+                }
+                for (int depth = 0; depth < 2 && !frontier.isEmpty(); depth++) {
+                    String placeholders = String.join(",", java.util.Collections.nCopies(frontier.size(), "?"));
+                    List<Long> next = new ArrayList<>();
+                    for (Map<String, Object> row : Db.query(
+                            "SELECT id, biz_code FROM crawler_task WHERE enabled = 1 AND parent_id IN ("
+                                    + placeholders + ") ORDER BY id", frontier.toArray())) {
+                        long id = taskNumber(row.get("id"));
+                        if (!visited.add(id)) continue;
+                        try {
+                            TaskManager.childTasks(getUsername(), id, true);
+                        } catch (ApiException e) {
+                            if (e.ret == 403) continue;
+                            throw e;
+                        }
+                        addBootstrapBiz(bizCodes, row);
+                        next.add(id);
+                    }
+                    frontier = next;
+                }
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("bizCodes", new ArrayList<>(bizCodes));
+        return result;
+    }
+
+    private static long taskNumber(Object value) {
+        return value instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(value));
+    }
+
+    private static void addBootstrapBiz(Set<String> bizCodes, Map<String, Object> row) {
+        Object code = row.get("biz_code");
+        if (code != null && !code.toString().isBlank()) bizCodes.add(code.toString());
     }
 
     @Title("派生子任务")

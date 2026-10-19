@@ -1,5 +1,11 @@
 # 启动流程离线回归
 
+脚本包初始化另有 `python -X utf8 -m unittest discover -s app/tests -p test_script_init.py -v`，
+缓存与预加载生命周期运行 `python -X utf8 app/tests/run_script_bootstrap.py`，
+规则同步、接收端与重启缓存运行 `python -X utf8 app/tests/run_hook_channel.py`。
+这些命令均在 `client-android/` 执行；JVM 测试直接编译生产代码，使用独立桩、临时目录，
+HOOK 通道还使用本机真实回环 socket。它们不连接手机或真实账号，不模拟 Vector 注入。
+
 在 `client-android` 目录运行 `python -X utf8 app/tests/run_startup.py`。
 需要 JDK 17，以及当前 Android 工程已缓存的 Kotlin 编译器和编译器依赖；脚本不联网下载、不修改 Gradle 配置，也不连接设备。
 

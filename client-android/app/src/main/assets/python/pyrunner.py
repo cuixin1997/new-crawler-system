@@ -5,6 +5,7 @@
 """
 
 import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -26,6 +27,46 @@ def run_task(script_dir, purge_root, entry, ctx):
 
 
 def _run(script_dir, purge_root, entry, ctx):
+    _prepare(script_dir, purge_root)
+    name = entry[:-3] if entry.endswith(".py") else entry
+    mod = importlib.import_module(name)
+    cls = getattr(mod, "TaskClass", None)
+    if cls is None:
+        raise RuntimeError("入口 %s 未暴露 TaskClass（示例：TaskClass = MyTask）" % entry)
+    task = cls(ctx)
+    try:
+        task.setup()
+        return task.run()
+    finally:
+        task.teardown()
+
+
+def initialize_script(script_dir, purge_root, ctx):
+    """App lifecycle, separate from BaseTask.setup; missing init.py keeps old packages compatible."""
+    try:
+        _prepare(script_dir, purge_root)
+        path = os.path.join(script_dir, "init.py")
+        if not os.path.isfile(path):
+            return json.dumps({"ok": True, "hook": None})
+        # Load the actual package file, never an unrelated module named init on sys.path.
+        spec = importlib.util.spec_from_file_location("_crawler_script_init", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        initialize = getattr(mod, "initialize", None)
+        if initialize is not None:
+            if not callable(initialize):
+                raise TypeError("init.py initialize 必须是函数")
+            initialize(ctx)
+        hook = getattr(mod, "HOOK", None)
+        if hook is not None and not isinstance(hook, dict):
+            raise TypeError("init.py HOOK 必须是 dict 或 None")
+        return json.dumps({"ok": True, "hook": hook}, ensure_ascii=False, allow_nan=False)
+    except Exception:
+        return json.dumps({"ok": False, "error": traceback.format_exc()[-800:]}, ensure_ascii=False)
+
+
+def _prepare(script_dir, purge_root):
     script_dir = os.path.abspath(script_dir)
     if not os.path.isdir(script_dir):
         raise RuntimeError("脚本目录不存在：" + script_dir)
@@ -38,17 +79,6 @@ def _run(script_dir, purge_root, entry, ctx):
     ]
     sys.path.insert(0, script_dir)
     _purge(purge_root)
-    name = entry[:-3] if entry.endswith(".py") else entry
-    mod = importlib.import_module(name)
-    cls = getattr(mod, "TaskClass", None)
-    if cls is None:
-        raise RuntimeError("入口 %s 未暴露 TaskClass（示例：TaskClass = MyTask）" % entry)
-    task = cls(ctx)
-    try:
-        task.setup()
-        return task.run()
-    finally:
-        task.teardown()
 
 
 def _purge(purge_root):

@@ -1,0 +1,205 @@
+package com.crawler.executor
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+private const val BIZ = "sample"
+private const val APP = "com.example.target"
+private var checks = 0
+
+private fun verify(value: Boolean, message: String) { check(value) { message }; checks++ }
+
+private fun hook(path: String = "/v1") = JSONObject().put("package", APP).put("rules", JSONArray()
+    .put(JSONObject().put("host", "api.example.com").put("path", path).put("maxBodyBytes", 4096)))
+
+private fun published(version: Int = 1, declaration: JSONObject? = hook(), init: Boolean = true,
+                      result: JSONObject? = null, caps: Boolean = true, marker: String = "original"): JSONObject {
+    val contents = linkedMapOf("app.py" to "# $marker\nTaskClass = object\n")
+    if (init) {
+        contents["init.py"] = "# startup declaration\n"
+        contents["init-result.json"] = (result ?: JSONObject().put("ok", true)
+            .put("hook", declaration ?: JSONObject.NULL)).toString()
+    }
+    val manifest = contents.entries.sortedBy { it.key }.joinToString("") {
+        "${it.key}:${HookRegistry.digest(it.value)}\n"
+    }
+    return JSONObject().put("id", 7).put("version", version).put("entry", "app.py")
+        .put("language", "python").put("name", BIZ).put("sha256", HookRegistry.digest(manifest))
+        .put("capabilities", if (caps) JSONArray().put("hook") else JSONArray())
+        .put("files", JSONArray().apply {
+            for ((path, content) in contents) put(JSONObject().put("path", path).put("content", content))
+        })
+}
+
+private data class Fixture(val context: Context, val cfg: Config, val store: ScriptStore, val client: CloudClient)
+
+private fun fixture(directory: File, cfg: Config = Config(), script: JSONObject = published()): Fixture {
+    directory.mkdirs()
+    val context = Context(directory, cfg)
+    val store = ScriptStore(context)
+    HookRegistry.open(directory, HookRegistry.scopeOf(cfg))
+    ScriptBootstrap.restore(context, cfg, store)
+    val client = CloudClient().apply { publications[BIZ] = script }
+    return Fixture(context, cfg, store, client)
+}
+
+private fun refresh(f: Fixture) {
+    ScriptBootstrap::class.java.getDeclaredField("lastRefresh").apply {
+        isAccessible = true
+        setLong(null, 0L)
+    }
+    ScriptBootstrap.refresh(f.client, f.cfg, f.store)
+}
+
+private fun subscribed(directory: File) = JSONObject(File(directory, "script-startup.json").readText())
+    .getJSONArray("bizCodes").let { list -> (0 until list.length()).map { list.getString(it) } }
+
+private fun accepts(path: String = "/v1") = HookRegistry.accepts(APP, "https://api.example.com$path")
+
+private fun stopped(directory: File) {
+    verify(HookRegistry.targetFor(BIZ) == null, "rejected package must not expose an active target")
+    verify(!accepts(), "rejected package must disable old target traffic, not enter legacy mode")
+    verify(BIZ !in subscribed(directory), "rejected package must be removed from persisted startup manifest")
+}
+
+private fun expectFailure(action: () -> Unit) {
+    try { action(); error("expected authoritative failure") }
+    catch (error: CloudApiException) { checks++ }
+    catch (error: IOException) { checks++ }
+}
+
+fun main(args: Array<String>) {
+    val directory = File(args[0])
+    when (val scenario = args[1]) {
+        "lifecycle" -> {
+            val f = fixture(directory)
+            refresh(f)
+            verify(PyRunner.calls[BIZ] == 1, "first published version initializes once")
+            refresh(f)
+            ScriptBootstrap.prepare(f.store, BIZ)
+            verify(PyRunner.calls[BIZ] == 1, "same version refresh/task preparation does not reinitialize")
+            verify(f.client.pulls.last().version == 1 && f.client.pulls.last().scriptId == 7L,
+                "same source sends cached version and identity")
+            f.client.publications[BIZ] = published(2, hook("/v2"))
+            refresh(f)
+            verify(PyRunner.calls[BIZ] == 2, "new published version initializes again")
+            verify(accepts("/v2") && !accepts("/v1"), "version update replaces URL rules")
+            f.client.publications[BIZ] = published()
+            refresh(f)
+            verify(PyRunner.calls[BIZ] == 2, "already-initialized immutable version runs only once after rollback")
+            verify(accepts() && !accepts("/v2"), "rollback restores that version's declaration")
+        }
+        "scope" -> {
+            val first = fixture(directory)
+            refresh(first)
+            val server = fixture(directory, Config(serverUrl = "https://two.example"),
+                published(declaration = hook("/server"), marker = "server-two"))
+            verify(server.store.meta(BIZ) == null, "another server cannot read previous cache metadata")
+            refresh(server)
+            verify(server.client.pulls.single().version == 0 && server.client.pulls.single().scriptId == 0L,
+                "same id/version on another server forces full package pull")
+            verify(File(server.store.scriptDir(BIZ), "app.py").readText().contains("server-two"),
+                "another server executes its own package contents")
+            verify(accepts("/server") && !accepts(), "another server has its own URL declaration")
+            val account = fixture(directory, Config(serverUrl = "https://two.example", username = "different"),
+                published(declaration = hook("/account"), marker = "account-two"))
+            verify(account.store.meta(BIZ) == null, "another account cannot restore previous account metadata")
+            refresh(account)
+            verify(account.client.pulls.single().version == 0 && account.client.pulls.single().scriptId == 0L,
+                "same id/version on another account forces full package pull")
+            verify(accepts("/account") && !accepts("/server"), "another account has its own rules")
+        }
+        "cache-seed" -> {
+            val f = fixture(directory)
+            refresh(f)
+            verify(subscribed(directory) == listOf(BIZ), "successful initialization persists startup subscription")
+            verify(f.store.meta(BIZ) != null, "verified package metadata persisted")
+        }
+        "cache-restore" -> {
+            val f = fixture(directory)
+            verify(f.client.bootstrapCalls == 0 && f.client.pulls.isEmpty(), "cold restore does not require network")
+            verify(PyRunner.calls[BIZ] == 1, "cold process initializes the cached version once")
+            verify(HookRegistry.targetFor(BIZ) == APP && accepts(), "cold restore activates cached rules")
+            verify(!HookRegistry.ready(APP), "restored rules alone never claim target-process injection")
+        }
+        "disabled" -> {
+            val f = fixture(directory)
+            refresh(f)
+            f.client.pullFailures[BIZ] = CloudApiException(400, "script disabled")
+            refresh(f)
+            stopped(directory)
+            verify(f.store.meta(BIZ) != null, "disabled scenario retains files to test resurrection protection")
+        }
+        "revoked" -> {
+            val f = fixture(directory)
+            refresh(f)
+            f.client.bootstrapFailure = CloudApiException(403, "task execution permission revoked")
+            expectFailure { refresh(f) }
+            stopped(directory)
+        }
+        "disabled-restore", "revoked-restore" -> {
+            val f = fixture(directory)
+            verify(PyRunner.calls.isEmpty(), "cold process must not initialize revoked/disabled cached package")
+            verify(f.client.bootstrapCalls == 0 && f.client.pulls.isEmpty(), "rejection tombstone is enforced offline")
+            stopped(directory)
+        }
+        "temporary" -> {
+            val f = fixture(directory)
+            refresh(f)
+            for (failure in listOf(IOException("offline"), CloudApiException(500, "temporary server failure"),
+                CloudApiException(401, "session expired"))) {
+                f.client.bootstrapFailure = failure
+                expectFailure { refresh(f) }
+                verify(HookRegistry.targetFor(BIZ) == APP && accepts(), "bootstrap temporary failure preserves listening rules")
+                verify(subscribed(directory) == listOf(BIZ), "bootstrap temporary failure preserves startup cache")
+            }
+            f.client.bootstrapFailure = null
+            for (failure in listOf(IOException("offline"), CloudApiException(500, "database temporarily unavailable"))) {
+                f.client.pullFailures[BIZ] = failure
+                refresh(f)
+                verify(HookRegistry.targetFor(BIZ) == APP && accepts(), "package temporary failure preserves listening rules")
+                verify(subscribed(directory) == listOf(BIZ), "package temporary failure preserves startup cache")
+            }
+            f.client.pullFailures[BIZ] = CloudApiException(401, "session expired")
+            expectFailure { refresh(f) }
+            verify(accepts() && BIZ in subscribed(directory), "package session expiration preserves cache for relogin")
+            verify(PyRunner.calls[BIZ] == 1, "temporary failures do not rerun initialization")
+        }
+        "init-failure" -> {
+            val f = fixture(directory)
+            refresh(f)
+            f.client.publications[BIZ] = published(2, hook("invalid-path"))
+            refresh(f)
+            verify(HookRegistry.targetFor(BIZ) == null && !accepts(), "invalid new declaration disables old rules")
+            f.client.publications[BIZ] = published(3, result = JSONObject().put("ok", false).put("error", "synthetic init failure"))
+            refresh(f)
+            verify(HookRegistry.targetFor(BIZ) == null && !accepts(), "failed initialization cannot leave old rules active")
+            f.client.publications[BIZ] = published(4, caps = false)
+            refresh(f)
+            verify(HookRegistry.targetFor(BIZ) == null && !accepts(), "declaration without hook capability is rejected")
+            f.client.publications[BIZ] = published(5, hook("/fixed"))
+            refresh(f)
+            verify(HookRegistry.targetFor(BIZ) == APP && accepts("/fixed"), "later valid version recovers after init failures")
+        }
+        "legacy" -> {
+            val legacy = published(init = false)
+            val f = fixture(directory, script = legacy)
+            refresh(f)
+            verify(HookRegistry.responseFor(APP).isNull("rules"), "old package without init keeps legacy behavior")
+            f.client.publications[BIZ] = published(2)
+            refresh(f)
+            verify(!HookRegistry.responseFor(APP).isNull("rules") && accepts(), "new init upgrades legacy package")
+            HookRegistry.disable(BIZ)
+            verify(!accepts(), "explicit rejection disables even previously configured targets")
+            f.client.publications[BIZ] = legacy
+            refresh(f)
+            verify(HookRegistry.responseFor(APP).isNull("rules"), "valid no-init rollback restores legacy instead of staying disabled")
+            verify(accepts("/legacy-any-path"), "valid legacy rollback restores unrestricted compatibility")
+        }
+        else -> error("unknown scenario: $scenario")
+    }
+    println("PASS script bootstrap ${args[1]}: $checks checks")
+}

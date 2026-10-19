@@ -14,8 +14,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,25 +29,40 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,12 +71,23 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -66,73 +96,90 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 主界面：状态 / 日志 / 配置 三个页签 */
+/** 设备概览 / 运行日志 / 执行配置。界面不参与服务与任务的生命周期。 */
 class MainActivity : ComponentActivity() {
-
-    private val notifPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 主界面固定使用浅色主题；透明系统栏配深色图标，避免白色图标淹没在背景中。
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
             navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
         )
         if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        setContent { ExecutorApp() }
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        setContent { ExecutorTheme { ExecutorApp() } }
         ExecutorStartup.onAppOpened(applicationContext)
     }
 }
 
 @Composable
 fun ExecutorApp() {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     val state by ExecutorState.ui.collectAsState()
     val context = LocalContext.current
-
+    val labels = listOf("设备概览", "运行日志", "执行配置")
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().imePadding(),
+        containerColor = ConsoleColors.Background,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            // 自定义 topBar 不会像 Material TopAppBar 那样自动处理刘海和状态栏。
-            Column(Modifier.windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-            )) {
-                Row(modifier = Modifier.padding(16.dp)) {
-                    Text("爬虫执行器", style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        when {
-                            state.preparing -> "准备中"
-                            state.running && state.currentTask.isNotEmpty() -> "执行中"
-                            state.running -> "运行中"
-                            else -> "已停止"
-                        },
-                        color = when {
-                            state.preparing -> Color(0xFFB36B00)
-                            state.running -> Color(0xFF2E7D32)
-                            else -> Color.Gray
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+            Row(
+                Modifier.fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                Box(Modifier.size(41.dp).clip(RoundedCornerShape(13.dp)).background(ConsoleColors.Primary), contentAlignment = Alignment.Center) {
+                    ConsoleIcon(IconKind.Dashboard, Color.White, Modifier.size(22.dp))
                 }
-                TabRow(selectedTabIndex = tab) {
-                    listOf("状态", "日志", "配置").forEachIndexed { i, label ->
-                        Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) })
+                Column(Modifier.weight(1f)) {
+                    Text("爬虫执行器", style = MaterialTheme.typography.titleLarge)
+                    Text("${labels[tab]} · DEVICE CONSOLE", style = MaterialTheme.typography.labelSmall, color = ConsoleColors.Muted)
+                }
+                StatusPill(
+                    when {
+                        state.preparing -> "准备中"
+                        state.running && state.currentTask.isNotEmpty() -> "执行中"
+                        state.running -> "运行中"
+                        else -> "已停止"
+                    },
+                    when {
+                        state.preparing -> ConsoleColors.Warning
+                        state.running -> ConsoleColors.Success
+                        else -> ConsoleColors.Muted
+                    },
+                )
+            }
+        },
+        bottomBar = {
+            Surface(color = Color.White) {
+                Column {
+                    HorizontalDivider(color = ConsoleColors.Line)
+                    NavigationBar(
+                        containerColor = Color.White, tonalElevation = 0.dp,
+                        windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                    ) {
+                        labels.forEachIndexed { index, label ->
+                            NavigationBarItem(
+                                selected = tab == index, onClick = { tab = index },
+                                icon = { ConsoleIcon(listOf(IconKind.Dashboard, IconKind.Logs, IconKind.Settings)[index], if (tab == index) ConsoleColors.Primary else ConsoleColors.Muted, Modifier.size(22.dp)) },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = ConsoleColors.Primary, selectedTextColor = ConsoleColors.Primary,
+                                    unselectedTextColor = ConsoleColors.Muted, indicatorColor = Color(0xFFEAF0FA),
+                                ),
+                            )
+                        }
                     }
                 }
             }
         },
     ) { padding ->
         when (tab) {
-            0 -> StatusTab(
-                state, padding,
+            0 -> StatusTab(state, padding,
                 onStart = {
                     val cfg = Config.load(context.getSharedPreferences("config", Context.MODE_PRIVATE))
                     ExecutorStartup.requestStart(context, prepareAccessibility = cfg.autoRootAccessibility)
@@ -147,28 +194,78 @@ fun ExecutorApp() {
 
 @Composable
 fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Unit, onStop: () -> Unit) {
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
+    val buffered = remember(tick) { HookReceiver.bufferedCount() }
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .consumeWindowInsets(padding)
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Card {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("状态：${state.status}")
-                if (state.currentTask.isNotEmpty()) Text("当前任务：${state.currentTask}")
-                Text("成功 ${state.taskOk} 次 · 失败 ${state.taskFail} 次")
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(25.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF18345B), Color(0xFF2D568E)))).padding(21.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(7.dp).background(if (state.running) Color(0xFF7FE1C3) else Color(0xFFC3D2E8), CircleShape))
+                    Text("EXECUTOR / 运行中心", color = Color(0xFFCBD8EC), style = MaterialTheme.typography.labelMedium)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(when {
+                        state.preparing -> "正在准备运行"
+                        state.running && state.currentTask.isNotEmpty() -> "任务正在执行"
+                        state.running -> "执行器运行中"
+                        else -> "准备好，随时启动"
+                    }, style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                    Text(state.status, color = Color(0xFFD1DCEF), style = MaterialTheme.typography.bodyMedium)
+                }
+                if (state.currentTask.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .1f)).padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ConsoleIcon(IconKind.Task, Color(0xFFBBD7FF), Modifier.size(19.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("当前任务", style = MaterialTheme.typography.labelSmall, color = Color(0xFFBACBE3))
+                            Text(state.currentTask, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = onStart, enabled = !state.running && !state.preparing,
+                        modifier = Modifier.weight(1f).heightIn(min = 47.dp), shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White, contentColor = ConsoleColors.Primary,
+                            disabledContainerColor = Color.White.copy(alpha = .15f), disabledContentColor = Color.White.copy(alpha = .7f),
+                        )) {
+                        if (state.preparing) {
+                            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (state.preparing) "正在准备…" else if (state.running) "已启动" else "启动执行器")
+                    }
+                    OutlinedButton(onClick = onStop, enabled = state.running || state.preparing,
+                        modifier = Modifier.heightIn(min = 47.dp), shape = RoundedCornerShape(13.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .3f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = .35f))) { Text("停止") }
+                }
             }
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("成功任务", state.taskOk.toString(), ConsoleColors.Success, IconKind.Check, Modifier.weight(1f))
+            MetricCard("失败任务", state.taskFail.toString(), ConsoleColors.Error, IconKind.Alert, Modifier.weight(1f))
+            MetricCard("镜像缓冲", buffered.toString(), ConsoleColors.Primary, IconKind.Layers, Modifier.weight(1f))
+        }
         CapabilityCard(state)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onStart, enabled = !state.running && !state.preparing) {
-                Text(if (state.preparing) "正在准备…" else "启动执行器")
-            }
-            OutlinedButton(onClick = onStop, enabled = state.running || state.preparing) { Text("停止") }
+        Text("执行器保持后台运行时，将自动领取已关注的到期任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted, modifier = Modifier.padding(horizontal = 3.dp))
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun MetricCard(label: String, value: String, color: Color, icon: IconKind, modifier: Modifier) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            ConsoleIcon(icon, color, Modifier.size(19.dp))
+            Text(value, style = MaterialTheme.typography.headlineMedium)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = ConsoleColors.Muted)
         }
     }
 }
@@ -177,99 +274,120 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
 fun CapabilityCard(state: ExecutorState.Ui) {
     val context = LocalContext.current
     var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000)
-            refresh++
+    LaunchedEffect(Unit) { while (true) { delay(1000); refresh++ } }
+    val (a11y, a11yReason) = remember(refresh) { AccessibilityBridge.ready(context) }
+    val hook = remember(refresh) { HookReceiver.started }
+    val recentHook = remember(refresh) { HookReceiver.lastApp }
+    val overlayAllowed = remember(refresh) { Settings.canDrawOverlays(context) }
+    val hookSummary = remember(refresh) { HookRegistry.summary() }
+    SectionHeading("能力服务", "连接与权限")
+    ConsoleCard {
+        CapabilityHeader(IconKind.Accessibility, "无障碍自动化", if (a11y) "已连接" else "未就绪", a11y)
+        Text(if (a11y) "已连接，可执行页面点击、滚动与内容读取。" else a11yReason, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+        if (!a11y) {
+            OutlinedButton(enabled = !state.preparing, onClick = { ExecutorStartup.enableRootOnly(context) },
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Text(if (state.preparing) "正在等待 ROOT 授权与连接…" else "ROOT 开启无障碍")
+            }
         }
+        if (state.preparing) Text("首次使用请在 ROOT 弹窗中授权，连接最多等待 30 秒。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Warning)
+        state.rootResult?.let { result ->
+            Text(result.message, style = MaterialTheme.typography.bodySmall, color = if (result.connected) ConsoleColors.Success else ConsoleColors.Warning)
+        }
+        TextButton(onClick = { openSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS) }, contentPadding = PaddingValues(0.dp)) {
+            Text("打开系统无障碍设置", style = MaterialTheme.typography.labelMedium)
+        }
+        HorizontalDivider(color = ConsoleColors.Line)
+        CapabilityHeader(IconKind.Layers, "HOOK 流量通道", if (hook) "监听中" else "未运行", hook)
+        Text(when {
+            !hook -> "启动执行器后开启接收通道。"
+            recentHook.isNotEmpty() -> "最近流量来源：$recentHook"
+            else -> "接收通道已监听，尚未收到目标 App 流量。"
+        }, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+        Text(hookSummary, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
     }
-    Card {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("能力服务", style = MaterialTheme.typography.titleMedium)
-            val (a11y, a11yReason) = remember(refresh) { AccessibilityBridge.ready(context) }
-            Text(
-                if (a11y) "无障碍：已连接，可供声明 accessibility 的脚本使用"
-                else "无障碍：未就绪（$a11yReason）",
-                color = if (a11y) Color(0xFF2E7D32) else Color(0xFFB36B00),
-            )
-            OutlinedButton(
-                enabled = !a11y && !state.preparing,
-                onClick = { ExecutorStartup.enableRootOnly(context) },
-            ) { Text(if (state.preparing) "正在准备并等待连接…" else "ROOT 开启无障碍") }
-            if (state.preparing) {
-                Text("首次使用请在 ROOT 授权弹窗中允许本 APP；授权及连接最多等待 30 秒")
-            }
-            state.rootResult?.let { result ->
-                Text(
-                    result.message,
-                    color = if (result.connected) Color(0xFF2E7D32) else Color(0xFFB36B00),
-                )
-            }
-            val hook = remember(refresh) { HookReceiver.started }
-            val recentHook = remember(refresh) { HookReceiver.lastApp }
-            val buffered = remember(refresh) { HookReceiver.bufferedCount() }
-            Text(
-                if (hook) "HOOK 接收通道：已监听（缓冲 $buffered 条；${if (recentHook.isEmpty()) "尚未收到流量" else "最近收到 $recentHook 的流量"}；需在目标 App 验证注入）"
-                else "HOOK 接收通道：未运行（启动执行器后开启）",
-                color = if (hook) Color(0xFF2E7D32) else Color(0xFFB36B00),
-            )
-            val overlayAllowed = remember(refresh) { Settings.canDrawOverlays(context) }
-            Text(
-                if (overlayAllowed) "悬浮窗权限：已允许"
-                else "悬浮窗权限：未允许",
-                color = if (overlayAllowed) Color(0xFF2E7D32) else Color(0xFFB36B00),
-            )
-            if (!overlayAllowed) {
-                OutlinedButton(onClick = {
-                    try {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:${context.packageName}"),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    } catch (e: Exception) {
-                        Toast.makeText(context, "打开悬浮窗设置失败：${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("授权悬浮窗") }
-            }
-            Text(state.watchdogStatus)
-            Text("ROOT 守护约 2 秒检查进程；手动停止会关闭守护", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = {
-                try {
-                    context.startActivity(
-                        android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                } catch (e: Exception) {
-                    Toast.makeText(context, "打开系统设置失败：${e.message}", Toast.LENGTH_SHORT).show()
-                }
-            }) { Text("打开系统无障碍设置") }
+    ConsoleCard {
+        CapabilityHeader(IconKind.Window, "全局悬浮窗", if (overlayAllowed) "已授权" else "待授权", overlayAllowed)
+        Text("在其他 App 上方查看运行状态，快速打开或停止执行器。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+        if (!overlayAllowed) {
+            OutlinedButton(onClick = { openSettings(context, Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")) },
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("授权悬浮窗") }
         }
+        HorizontalDivider(color = ConsoleColors.Line)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            IconTile(IconKind.Shield)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("进程守护", style = MaterialTheme.typography.titleSmall)
+                Text(state.watchdogStatus, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            }
+        }
+        Text("ROOT 守护约 2 秒检查进程，手动停止执行器会同时关闭守护。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+    }
+}
+
+@Composable
+private fun CapabilityHeader(icon: IconKind, title: String, status: String, ready: Boolean) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        IconTile(icon)
+        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        StatusPill(status, if (ready) ConsoleColors.Success else ConsoleColors.Warning)
     }
 }
 
 @Composable
 fun LogTab(state: ExecutorState.Ui, padding: PaddingValues) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .consumeWindowInsets(padding)
-            .padding(horizontal = 12.dp),
-    ) {
-        if (state.logs.isEmpty()) {
-            item { Text("暂无日志", color = Color.Gray, modifier = Modifier.padding(16.dp)) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var errorsOnly by rememberSaveable { mutableStateOf(false) }
+    val visible = remember(state.logs, query, errorsOnly) {
+        state.logs.asReversed().filter { it.contains(query.trim(), ignoreCase = true) && (!errorsOnly || isProblemLog(it)) }
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            SectionHeading("运行日志", "最新在前 · ${state.logs.size} 条")
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(value = query, onValueChange = { query = it },
+                placeholder = { Text("搜索任务、模块或关键词", style = MaterialTheme.typography.bodyMedium) },
+                leadingIcon = { ConsoleIcon(IconKind.Search, ConsoleColors.Muted, Modifier.size(20.dp)) },
+                trailingIcon = if (query.isNotEmpty()) { { TextButton(onClick = { query = "" }) { Text("清除") } } } else null,
+                modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(15.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(selected = !errorsOnly, onClick = { errorsOnly = false }, label = { Text("全部日志") }, modifier = Modifier.weight(1f))
+                FilterChip(selected = errorsOnly, onClick = { errorsOnly = true }, label = { Text("异常 / 警告") }, modifier = Modifier.weight(1f))
+            }
+            Text("当前显示 ${visible.size} 条", style = MaterialTheme.typography.labelSmall, color = ConsoleColors.Muted)
         }
-        items(state.logs.asReversed()) { line ->
-            Text(
-                line, fontSize = 13.sp, fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(vertical = 2.dp),
-            )
+        if (visible.isEmpty()) item {
+            ConsoleCard {
+                Column(Modifier.fillMaxWidth().padding(vertical = 30.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Box(Modifier.size(56.dp).background(ConsoleColors.Background, CircleShape), contentAlignment = Alignment.Center) {
+                        ConsoleIcon(IconKind.Logs, ConsoleColors.Muted, Modifier.size(25.dp))
+                    }
+                    Text(if (state.logs.isEmpty()) "等待第一条运行记录" else "没有找到匹配日志", style = MaterialTheme.typography.titleMedium)
+                    Text(if (state.logs.isEmpty()) "启动执行器后，运行过程会显示在这里。" else "试试其他关键词，或切换至全部日志。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+                }
+            }
         }
-        item { Spacer(Modifier.height(24.dp)) }
+        items(visible) { line ->
+            val problem = isProblemLog(line)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(13.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                Box(Modifier.padding(top = 7.dp).size(5.dp).background(if (problem) ConsoleColors.Error else Color(0xFF9FB3D1), CircleShape))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val timestamp = line.take(8)
+                    val hasTime = timestamp.matches(Regex("\\d{2}:\\d{2}:\\d{2}"))
+                    if (hasTime) Text(timestamp, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = ConsoleColors.Muted)
+                    SelectionContainer {
+                        Text(if (hasTime) line.drop(8).trimStart() else line, fontSize = 12.sp, lineHeight = 19.sp,
+                            fontFamily = FontFamily.Monospace, color = if (problem) ConsoleColors.Error else ConsoleColors.Ink)
+                    }
+                }
+            }
+        }
     }
 }
+
+private fun isProblemLog(line: String): Boolean =
+    listOf("失败", "异常", "错误", "超时", "拒绝", "未就绪", "警告", "error", "exception", "warning", "failed").any { line.contains(it, ignoreCase = true) }
 
 @Composable
 fun ConfigTab(padding: PaddingValues) {
@@ -277,133 +395,165 @@ fun ConfigTab(padding: PaddingValues) {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("config", Context.MODE_PRIVATE) }
     val cfg = remember { Config.load(prefs) }
-    var serverUrl by remember { mutableStateOf(cfg.serverUrl) }
-    var username by remember { mutableStateOf(cfg.username) }
+    var serverUrl by rememberSaveable { mutableStateOf(cfg.serverUrl) }
+    var username by rememberSaveable { mutableStateOf(cfg.username) }
+    // 密码仅保留在界面内存中，不写入 savedInstanceState。
     var password by remember { mutableStateOf(cfg.password) }
-    var deviceName by remember { mutableStateOf(cfg.deviceName) }
-    var taskIds by remember { mutableStateOf(cfg.taskIds) }
-    var pollSeconds by remember { mutableStateOf(cfg.pollSeconds.toString()) }
-    var autoStartOnOpen by remember { mutableStateOf(cfg.autoStartOnOpen) }
-    var autoStartOnBoot by remember { mutableStateOf(cfg.autoStartOnBoot) }
-    var autoRootAccessibility by remember { mutableStateOf(cfg.autoRootAccessibility) }
-    var showOverlay by remember { mutableStateOf(cfg.showOverlay) }
-    var rootWatchdog by remember { mutableStateOf(cfg.rootWatchdog) }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var deviceName by rememberSaveable { mutableStateOf(cfg.deviceName) }
+    var taskIds by rememberSaveable { mutableStateOf(cfg.taskIds) }
+    var pollSeconds by rememberSaveable { mutableStateOf(cfg.pollSeconds.toString()) }
+    var autoStartOnOpen by rememberSaveable { mutableStateOf(cfg.autoStartOnOpen) }
+    var autoStartOnBoot by rememberSaveable { mutableStateOf(cfg.autoStartOnBoot) }
+    var autoRootAccessibility by rememberSaveable { mutableStateOf(cfg.autoRootAccessibility) }
+    var showOverlay by rememberSaveable { mutableStateOf(cfg.showOverlay) }
+    var rootWatchdog by rememberSaveable { mutableStateOf(cfg.rootWatchdog) }
     var msg by remember { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .consumeWindowInsets(padding)
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        OutlinedTextField(
-            value = serverUrl, onValueChange = { serverUrl = it },
-            label = { Text("服务器地址（如 http://192.168.1.10:8080）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
-        OutlinedTextField(
-            value = username, onValueChange = { username = it },
-            label = { Text("账号（一机一号，默认即设备名）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
-        OutlinedTextField(
-            value = password, onValueChange = { password = it },
-            label = { Text("密码") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
-        OutlinedTextField(
-            value = deviceName, onValueChange = { deviceName = it },
-            label = { Text("设备名（可空，默认用账号名）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
-        OutlinedTextField(
-            value = taskIds, onValueChange = { taskIds = it },
-            label = { Text("关注的跟任务编号（逗号分隔，如 12,15）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
-        OutlinedTextField(
-            value = pollSeconds, onValueChange = { pollSeconds = it },
-            label = { Text("轮询间隔秒数（2-60）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("打开 APP 自动启动执行器", modifier = Modifier.weight(1f))
-            Switch(checked = autoStartOnOpen, onCheckedChange = { autoStartOnOpen = it })
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("手机开机后自动启动执行器", modifier = Modifier.weight(1f))
-            Switch(checked = autoStartOnBoot, onCheckedChange = { autoStartOnBoot = it })
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("启动前用 ROOT 自动开启无障碍", modifier = Modifier.weight(1f))
-            Switch(checked = autoRootAccessibility, onCheckedChange = { autoRootAccessibility = it })
-        }
-        Text("无 ROOT 或只运行 HTTP 脚本时，可关闭自动开启无障碍。修改后请保存配置。")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("显示全局悬浮窗", modifier = Modifier.weight(1f))
-            Switch(checked = showOverlay, onCheckedChange = { showOverlay = it })
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("ROOT 进程守护", modifier = Modifier.weight(1f))
-            Switch(checked = rootWatchdog, onCheckedChange = { rootWatchdog = it })
-        }
-        Text("悬浮窗需在状态页授权。ROOT 守护约 2 秒检查进程，异常退出后尝试恢复；手动停止会关闭守护。")
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = {
-                Config(
-                    serverUrl = serverUrl,
-                    username = username,
-                    password = password,
-                    deviceName = deviceName,
-                    taskIds = taskIds,
-                    pollSeconds = (pollSeconds.toIntOrNull() ?: 3).coerceIn(2, 60),
-                    autoStartOnOpen = autoStartOnOpen,
-                    autoStartOnBoot = autoStartOnBoot,
-                    autoRootAccessibility = autoRootAccessibility,
-                    showOverlay = showOverlay,
-                    rootWatchdog = rootWatchdog,
-                ).save(prefs)
-                msg = "已保存"
-                TaskLoopService.refreshOptions(context)
-                ExecutorStartup.onConfigSaved(context)
-            }) { Text("保存配置") }
-            OutlinedButton(onClick = {
+    var messageError by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+        .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        SectionHeading("连接平台", "一机一号")
+        ConsoleCard {
+            ConfigField(serverUrl, { serverUrl = it }, "服务器地址", "http://192.168.1.10:8080", KeyboardType.Uri)
+            ConfigField(username, { username = it }, "执行器账号", "账号默认作为设备名")
+            OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("账号密码") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp),
+                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = { TextButton(onClick = { passwordVisible = !passwordVisible }) { Text(if (passwordVisible) "隐藏" else "显示", style = MaterialTheme.typography.labelMedium) } })
+            ConfigField(deviceName, { deviceName = it }, "设备名称（选填）", "留空时使用账号名称")
+            OutlinedButton(enabled = !testing, onClick = {
                 scope.launch {
-                    msg = withContext(Dispatchers.IO) {
-                        try {
-                            CloudClient(serverUrl.trim().trimEnd('/')).login(username.trim(), password)
-                            "连接成功，账号密码正确"
-                        } catch (e: Exception) {
-                            "连接失败：${e.message}"
-                        }
-                    }
+                    testing = true
+                    msg = ""
+                    val result = withContext(Dispatchers.IO) { runCatching { CloudClient(serverUrl.trim().trimEnd('/')).login(username.trim(), password) } }
+                    testing = false
+                    messageError = result.isFailure
+                    msg = result.fold({ "连接成功，账号密码正确" }, { "连接失败：${it.message}" })
                 }
-            }) { Text("测试连接") }
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp), shape = RoundedCornerShape(12.dp)) {
+                if (testing) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
+                Text(if (testing) "正在连接平台…" else "测试连接")
+            }
         }
-        if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(24.dp))
+        SectionHeading("任务订阅", "领取范围与频率")
+        ConsoleCard {
+            ConfigField(taskIds, { taskIds = it }, "关注的跟任务编号", "多个编号用英文逗号分隔，如 12,15")
+            ConfigField(pollSeconds, { pollSeconds = it }, "轮询间隔（秒）", "2–60 秒", KeyboardType.Number)
+            Text("只领取已关注的跟任务及其下级任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+        }
+        SectionHeading("启动与保活", "保存后生效")
+        ConsoleCard {
+            ConfigToggle("打开 APP 自动启动", "配置完整时，打开应用即准备运行。", autoStartOnOpen) { autoStartOnOpen = it }
+            HorizontalDivider(color = ConsoleColors.Line)
+            ConfigToggle("手机开机后自动启动", "首次解锁后启动，需允许厂商后台自启动。", autoStartOnBoot) { autoStartOnBoot = it }
+            HorizontalDivider(color = ConsoleColors.Line)
+            ConfigToggle("ROOT 自动开启无障碍", "启动前恢复连接；无 ROOT 或纯 HTTP 任务可关闭。", autoRootAccessibility) { autoRootAccessibility = it }
+            HorizontalDivider(color = ConsoleColors.Line)
+            ConfigToggle("全局悬浮窗", "运行时显示浮动面板，需在概览页授权。", showOverlay) { showOverlay = it }
+            HorizontalDivider(color = ConsoleColors.Line)
+            ConfigToggle("ROOT 进程守护", "异常退出后尝试恢复，手动停止会关闭守护。", rootWatchdog) { rootWatchdog = it }
+        }
+        if (msg.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(if (messageError) ConsoleColors.ErrorSoft else ConsoleColors.SuccessSoft).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ConsoleIcon(if (messageError) IconKind.Alert else IconKind.Check, if (messageError) ConsoleColors.Error else ConsoleColors.Success, Modifier.size(19.dp))
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = if (messageError) ConsoleColors.Error else ConsoleColors.Success, modifier = Modifier.weight(1f))
+            }
+        }
+        Button(onClick = {
+            val normalizedPoll = (pollSeconds.toIntOrNull() ?: 3).coerceIn(2, 60)
+            Config(serverUrl = serverUrl, username = username, password = password, deviceName = deviceName, taskIds = taskIds,
+                pollSeconds = normalizedPoll, autoStartOnOpen = autoStartOnOpen, autoStartOnBoot = autoStartOnBoot,
+                autoRootAccessibility = autoRootAccessibility, showOverlay = showOverlay, rootWatchdog = rootWatchdog).save(prefs)
+            pollSeconds = normalizedPoll.toString()
+            messageError = false
+            msg = "配置已保存"
+            TaskLoopService.refreshOptions(context)
+            ExecutorStartup.onConfigSaved(context)
+        }, modifier = Modifier.fillMaxWidth().heightIn(min = 51.dp), shape = RoundedCornerShape(15.dp)) { Text("保存配置") }
+        Text("首次使用请完成 ROOT 授权。后台自动运行还需系统允许自启动及后台运行。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted, modifier = Modifier.padding(horizontal = 3.dp))
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun ConfigField(value: String, onValueChange: (String) -> Unit, label: String, hint: String, keyboardType: KeyboardType = KeyboardType.Text) {
+    OutlinedTextField(value = value, onValueChange = onValueChange, label = { Text(label) },
+        placeholder = { Text(hint, style = MaterialTheme.typography.bodySmall) }, modifier = Modifier.fillMaxWidth(),
+        singleLine = true, shape = RoundedCornerShape(12.dp), keyboardOptions = KeyboardOptions(keyboardType = keyboardType))
+}
+
+@Composable
+private fun ConfigToggle(title: String, description: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SectionHeading(title: String, subtitle: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = ConsoleColors.Muted)
+    }
+}
+
+@Composable
+private fun ConsoleCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(13.dp), content = content)
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, color: Color) {
+    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = .09f)).padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.size(5.dp).background(color, CircleShape))
+        Text(text, color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
+}
+
+@Composable
+private fun IconTile(kind: IconKind) {
+    Box(Modifier.size(35.dp).background(Color(0xFFEDF2FA), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+        ConsoleIcon(kind, ConsoleColors.Primary, Modifier.size(19.dp))
+    }
+}
+
+private fun openSettings(context: Context, action: String, uri: Uri? = null) {
+    try { context.startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    catch (e: Exception) { Toast.makeText(context, "打开系统设置失败：${e.message}", Toast.LENGTH_SHORT).show() }
+}
+
+private enum class IconKind { Dashboard, Logs, Settings, Check, Alert, Layers, Task, Accessibility, Window, Shield, Search }
+
+/** 线性图标由 Canvas 绘制，无额外图标依赖，相邻文字提供名称。 */
+@Composable
+private fun ConsoleIcon(kind: IconKind, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val unit = size.minDimension / 24f
+        val stroke = 1.7f * unit
+        fun point(x: Float, y: Float) = Offset(x * unit, y * unit)
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(color, point(x1, y1), point(x2, y2), stroke, StrokeCap.Round)
+        fun rect(x: Float, y: Float, w: Float, h: Float) = drawRoundRect(color, point(x, y), Size(w * unit, h * unit), CornerRadius(2f * unit), style = Stroke(stroke))
+        when (kind) {
+            IconKind.Dashboard -> { rect(3f, 3f, 7f, 7f); rect(14f, 3f, 7f, 7f); rect(3f, 14f, 7f, 7f); rect(14f, 14f, 7f, 7f) }
+            IconKind.Logs -> { rect(4f, 3f, 16f, 18f); line(8f, 8f, 16f, 8f); line(8f, 12f, 16f, 12f); line(8f, 16f, 13f, 16f) }
+            IconKind.Settings -> { line(4f, 6f, 20f, 6f); line(4f, 12f, 20f, 12f); line(4f, 18f, 20f, 18f); drawCircle(color, 2f * unit, point(9f, 6f)); drawCircle(color, 2f * unit, point(16f, 12f)); drawCircle(color, 2f * unit, point(8f, 18f)) }
+            IconKind.Check -> { drawCircle(color, 9f * unit, point(12f, 12f), style = Stroke(stroke)); line(7.5f, 12f, 10.5f, 15f); line(10.5f, 15f, 16.5f, 9f) }
+            IconKind.Alert -> { drawCircle(color, 9f * unit, point(12f, 12f), style = Stroke(stroke)); line(12f, 7f, 12f, 12f); drawCircle(color, 1f * unit, point(12f, 16f)) }
+            IconKind.Layers -> { line(3f, 7f, 12f, 2f); line(12f, 2f, 21f, 7f); line(21f, 7f, 12f, 12f); line(12f, 12f, 3f, 7f); line(3f, 12f, 12f, 17f); line(12f, 17f, 21f, 12f); line(3f, 17f, 12f, 22f); line(12f, 22f, 21f, 17f) }
+            IconKind.Task -> { rect(5f, 4f, 14f, 17f); line(9f, 3f, 15f, 3f); line(9f, 10f, 15f, 10f); line(9f, 15f, 13f, 15f) }
+            IconKind.Accessibility -> { drawCircle(color, 2.2f * unit, point(12f, 4.5f), style = Stroke(stroke)); line(4f, 9f, 20f, 9f); line(12f, 8f, 12f, 14f); line(12f, 14f, 7f, 21f); line(12f, 14f, 17f, 21f) }
+            IconKind.Window -> { rect(3f, 4f, 18f, 16f); line(3f, 9f, 21f, 9f); drawCircle(color, .8f * unit, point(6f, 6.5f)); drawCircle(color, .8f * unit, point(9f, 6.5f)) }
+            IconKind.Shield -> { line(12f, 2f, 20f, 6f); line(20f, 6f, 19f, 15f); line(19f, 15f, 12f, 22f); line(12f, 22f, 5f, 15f); line(5f, 15f, 4f, 6f); line(4f, 6f, 12f, 2f); line(8f, 12f, 11f, 15f); line(11f, 15f, 16f, 9f) }
+            IconKind.Search -> { drawCircle(color, 6.5f * unit, point(10f, 10f), style = Stroke(stroke)); line(15f, 15f, 21f, 21f) }
+        }
     }
 }
