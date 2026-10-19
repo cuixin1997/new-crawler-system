@@ -19,7 +19,7 @@ private fun declaration(app: String, path: String, host: String = "") = JSONObje
 
 private fun post(json: JSONObject): String {
     Socket("127.0.0.1", HookReceiver.PORT).use { socket ->
-        socket.soTimeout = 5000
+        socket.soTimeout = 20_000
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
         socket.getOutputStream().apply {
             write("POST /hook HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray())
@@ -159,6 +159,71 @@ fun main(args: Array<String>) {
                 awaiter.join(1500)
                 verify(!awaiter.isAlive && interrupted.get() is CancellationException, "readiness wait respects thread interruption")
             } finally { HookReceiver.stop() }
+        }
+        "large" -> {
+            val app = "com.large.app"
+            val rawLimit = 20 * 1024 * 1024
+            HookRegistry.open(File(directory, "large"), "large-scope")
+            val declared = declaration(app, "/feed")
+            declared.getJSONArray("rules").getJSONObject(0).put("maxBodyBytes", rawLimit)
+            HookRegistry.set("large", declared)
+            val version = HookRegistry.responseFor(app).getString("version")
+            verify(HookRegistry.responseFor(app).getJSONArray("rules").getJSONObject(0).getInt("maxBodyBytes") == rawLimit,
+                "registry accepts exactly 20 MiB raw capture limit")
+            try {
+                val invalid = JSONObject(declared.toString())
+                invalid.getJSONArray("rules").getJSONObject(0).put("maxBodyBytes", rawLimit + 1)
+                HookRegistry.set("large", invalid)
+                error("raw limit plus one must be rejected")
+            } catch (_: IllegalArgumentException) { checks++ }
+            verify(HookRegistry.responseFor(app).getString("version") == version,
+                "invalid oversized declaration preserves active revision")
+            val incomingField = HookReceiver::class.java.getDeclaredField("incomingBytes").apply { isAccessible = true }
+            val incoming = incomingField.get(HookReceiver) as java.util.concurrent.atomic.AtomicLong
+            val reserve = HookReceiver::class.java.getDeclaredMethod("reserveIncoming", Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            try {
+                verify(reserve.invoke(HookReceiver, 64 * 1024 * 1024) == true, "one maximum wire read fits incoming budget")
+                verify(reserve.invoke(HookReceiver, 32 * 1024 * 1024) == true, "concurrent incoming bytes fit exact 96 MiB budget")
+                verify(reserve.invoke(HookReceiver, 1) == false, "incoming budget refuses one extra byte")
+            } finally { incoming.set(0) }
+            verify(reserve.invoke(HookReceiver, 64 * 1024 * 1024 + 1) == false, "single wire read remains capped at 64 MiB")
+            val raw = "{\"x\":\"" + "\\\\".repeat((rawLimit - 8) / 2) + "\"}"
+            verify(raw.toByteArray(Charsets.UTF_8).size == rawLimit, "fixture JSON has exactly 20 MiB raw bytes")
+            HookReceiver.clearBuffer()
+            HookReceiver.start()
+            try {
+                val before = HookReceiver.droppedCount()
+                repeat(3) { index ->
+                    val message = mirror(app, "/feed", "large-$index")
+                    message.getJSONObject("response").put("body", raw)
+                    post(message)
+                }
+                verify(HookReceiver.bufferedCount() == 2 && HookReceiver.droppedCount() == before + 1,
+                    "96 MiB byte budget keeps two 40 MiB mirrors and evicts oldest")
+                val first = HookReceiver.take("", "", app)!!
+                verify(first.getString("id") == "large-1" && first.getJSONObject("response").getString("body") == raw,
+                    "large escaped mirror is preserved byte for byte after HTTP decode")
+                val last = HookReceiver.take("", "", app)!!
+                verify(last.getString("id") == "large-2" && last.getJSONObject("response").getString("body") == raw,
+                    "newest large mirror is independently consumable")
+                verify(HookReceiver.bufferedCount() == 0, "consumption releases large mirror buffer budget")
+                Socket("127.0.0.1", HookReceiver.PORT).use { socket ->
+                    socket.soTimeout = 3000
+                    socket.getOutputStream().write(("POST /hook HTTP/1.1\r\nContent-Length: ${64 * 1024 * 1024 + 1}\r\n\r\n")
+                        .toByteArray(Charsets.US_ASCII))
+                    verify(socket.getInputStream().read() == -1, "wire ceiling plus one rejected from header before body allocation")
+                }
+                Socket("127.0.0.1", HookReceiver.PORT).use { socket ->
+                    socket.getOutputStream().write("POST /hook HTTP/1.1\r\nContent-Length: 1048576\r\n\r\nx"
+                        .toByteArray(Charsets.US_ASCII))
+                }
+                // A successful ping also ensures the accept loop remains usable after rejected/partial large reads.
+                post(JSONObject().put("type", "ping"))
+                val deadline = System.nanoTime() + 2_000_000_000L
+                while (incoming.get() != 0L && System.nanoTime() < deadline) Thread.sleep(10)
+                verify(incoming.get() == 0L, "partial and completed reads release all incoming reservations")
+            } finally { HookReceiver.stop(); HookReceiver.clearBuffer() }
         }
         else -> {
             HookRegistry.open(directory, "scope-a")

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from services.parser import DETAIL, ENDPOINTS, IMAGEFEED, USER
 
 
-MAX_RESPONSE_BYTES = 256 * 1024
+MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 
 
 def _reject_constant(_value):
@@ -66,7 +66,7 @@ def _snapshot(capture, endpoint):
     except (ValueError, TypeError, UnicodeError):
         raise ValueError("响应体不能序列化为有限 JSON") from None
     if len(encoded) > MAX_RESPONSE_BYTES:
-        raise ValueError("完整响应 JSON 超过 256 KiB，未截断或上传")
+        raise ValueError("完整响应 JSON 超过 20 MiB，未截断或上传")
     fingerprint = hashlib.sha256(source_endpoint.encode("utf-8") + b"\n" + encoded).hexdigest()
     return {"url": url, "endpoint": source_endpoint, "body": canonical, "fingerprint": fingerprint}
 

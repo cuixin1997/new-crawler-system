@@ -334,3 +334,22 @@ Python门面40项、真实回环HTTP与RunContext38项、限流持久存储seam�
 验证：67项脚本测试（含真实CaptureSession/parser、上传/派生合成链路及丢包负例）、20项内置任务门面测试、Python编译及diff检查通过；独立复核通过。最后云端运行任务0，既有4个xhs任务层级、父子关系、启停、状态和run_count与发布前一致；不据全库计数声称其它业务所有内容均作了对比。手机46bd3f89/fuxi/2211133C已自动下载v10，meta和12个生产文件SHA逐一与云端/本地匹配，六条HOOK声明及2MiB上限一致；PID18514前台服务与无障碍启用/绑定正常，当前UI显示“已连接，等待任务”。未切页补取v10初始化日志，不据旧日志作额外断言；无需重装APK。
 
 没有启动目标APP、创建或执行真实采集任务、向业务MQ投递数据或发送钉钉。真实页面采集、队列声明绑定/发布及消费全链路仍未验收，不能将连接测试或旧v8实测当v10真实投递成功。备份、发布manifest、无凭据云端/手机摘要及截图仅在忽略目录backend/out/xhs-mq-20261019/；既有wrapper修改和用户PNG继续保留、不提交。
+
+## 19. 2026-10-19 单条 JSON 提升至20 MiB
+
+用户明确要求将数据上传上限调为20M。本次按20 MiB（20,971,520个UTF-8字节）实现，精确边界接受，多1字节拒绝；不是字符数、整个HTTP请求大小或MQ信封大小。
+
+- 脚本ResponseDelivery、Python NativeTasks、原生RunContext、Task参数规则、CollectionStore均提升至20 MiB。URL编码可放大至约60 MiB，因此仅显式URL路由Task.UploadData的HTTP请求允许64 MiB，框架其它请求仍20 MiB；body-only路由仍20 MiB，合并表单后若覆盖为其它服务会再次拒绝。ApiServer是为承载20 MiB业务的必要最小框架变更，未增加依赖。
+- APP CloudClient仅上传接口放宽64 MiB，其它受保护任务请求2 MiB及响应4 MiB不变。表单分片预检长度后按相同编码路径固定长度写出，保留UTF16代理对与取消/deadline检查，避免同时持有约60 MiB的整份编码String和byte[]。JSON序列化、幂等key与数据指纹未改。
+- RabbitPublisher从旧1 MiB整消息cap提升为64 MiB。现有Json把短控制转义重写为较长转义，20 MiB合法输入可能变成约60 MiB信封，故不能仅将整消息设20 MiB。仍按协商frame_max分片、mandatory并等待确认，不改历史hash或冻结路由。
+- HOOK规则允许20 MiB原始正文；镜像发送封包48 MiB、接收单包64 MiB，发送等待队列/接收缓存/并发inflight读取预算96 MiB，数量上限仍有界。大镜像有界20秒传输预算，小计数及配置超时保持原值。超限或未知长度读取不完整仍明确省略，不静默截断。旧普通64 KiB及小红书legacy2 MiB默认不改，新包显式声明20 MiB；HOOK配置JSON256 KiB等无关上限保留。
+
+用户提供的是宝塔Docker RabbitMQ 3.13.6编排。官方3.13配置默认max_message_size=134217728（128 MiB），按给出的编排未发现主动调低项，本身已足够；这不是对远程运行值的实测。新增deploy/rabbitmq/compose.yaml和说明，只显式保留128 MiB，原服务/延迟插件/端口/挂载/网络保持，继续引用用户原.env；没有保存或复述用户给的口令，未访问SSH或部署远程容器。本机无Docker命令，未将文件检查称为docker compose实际部署验证。
+
+验证：后端生产javac通过，HTTP预算20项、采集122项、受控Rabbit协议24项（含20 MiB ASCII/中文及约60 MiB控制转义真实帧）、Bootstrap27项通过；APP Python48项与真实回环HTTP/RunContext72项通过；HOOK HostIdentity17＋规则/传输66＋接收通道135项通过；脚本68项、diff检查和独立交叉复核通过。精确边界、超限、UTF8、编码膨胀、取消、队列淘汰/内存预算均有回归。Android app+xposed离线assembleDebug成功。
+
+维护前确认同一小米13且运行任务0，通过正常STOP意图暂停执行器并保留配置。使用已有浏览器会话导入/核对草稿#12/baseVersion10并发布xhs_sofa v11；12个生产文件只变init.py/delivery.py，SHA `79792f8ee33940ac33efaab739846f0c2a81e834b32a0ed1dad01921ceee71e9`，v9/v10保留、xhs草稿0。云端业务/任务/策略hash相对本次基线完全相同（4业务/34任务）；这些任务数已不同于上一节20任务，不能将用户期间变更归于本次维护。
+
+后端重启为PID64544，8080/8081监听、/docs和/ui/ HTTP200；重启会使此前内存会话失效。两APK覆盖安装并保留数据：APP SHA `80cc66da984a208c8a932baf9657a9aaac6ac5bc15dd369541db32ee083ec23f`、模块 `eadb8c958a6fb5797d6a455204da5f435bb77b64335a86c084529f5d00237521`，手机base.apk哈希逐一相同。正常打开APP自动恢复运行并下载v11，12文件逐一匹配；手机runtime/native_tasks.py与新APK源码一致，目标小红书冷重启后私有规则缓存六条均20 MiB，证明新模块接受新上限。最终执行器PID15444、目标PID30182，FGS/无障碍绑定正常、UI为“已连接，等待任务”。未改变账号/作用域，未新建/执行测试采集任务、向真实队列投递合成大消息或发送通知；目标仅为更新模块冷启动，不能据此宣称20 MiB真实业务投递/消费已验收。
+
+无凭据manifest、受控测试/云端/装机/规则核验摘要、发布截图仅在忽略目录backend/out/upload20m-20261019/。既有wrapper修改和用户PNG继续保留、不提交。

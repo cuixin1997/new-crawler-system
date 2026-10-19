@@ -120,7 +120,7 @@ class RunContext(
         require(resourceId.length <= 256 && recordKey.isNotBlank() && recordKey.length <= 128 && sourceWord.length <= 256) {
             "resource_id/source_word 过长或缺少稳定 record_key"
         }
-        require(dataJson.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "上传 JSON 超过 256 KiB" }
+        require(dataJson.toByteArray(Charsets.UTF_8).size <= 20 * 1024 * 1024) { "上传 JSON 超过 20 MiB" }
         val trimmed = dataJson.trim()
         require(trimmed.startsWith("{") || trimmed.startsWith("[")) { "上传 data 必须是 JSON 对象或数组" }
         validateTaskSourceUrl(sourceUrl)

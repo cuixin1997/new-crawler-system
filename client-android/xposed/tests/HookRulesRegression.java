@@ -18,6 +18,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -31,6 +32,7 @@ public final class HookRulesRegression {
         matching();
         cache();
         filterBeforeBody();
+        largeBodySnapshot();
         framing();
         retryOverSocket();
         hardDeadline();
@@ -67,7 +69,7 @@ public final class HookRulesRegression {
                 config(new JSONArray().put(rule("", "/v1/bad path", 4096))),
                 config(new JSONArray().put(rule("", "/v1/%invalid", 4096))),
                 config(new JSONArray().put(rule("", "/v1/feed", 0))),
-                config(new JSONArray().put(rule("", "/v1/feed", 2_097_153))),
+                config(new JSONArray().put(rule("", "/v1/feed", HookRules.MAX_BODY_BYTES + 1))),
                 config(new JSONArray().put(rule("", "/v1/feed", 1.5))),
                 config(new JSONArray().put(rule("", "/v1/feed", "4096"))),
                 new JSONObject().put("version", "legacy").put("rules", new JSONArray()),
@@ -81,6 +83,9 @@ public final class HookRulesRegression {
         state.apply(config(new JSONArray().put(rule("", "/selected", 1234))));
         reject(() -> state.apply(config(new JSONArray().put(rule("", "/bad", -1)))), "invalid update rejected");
         check(state.current().limit("https://a.invalid/selected") == 1234, "invalid update preserves active snapshot");
+        check(HookRules.MAX_BODY_BYTES == 20 * 1024 * 1024, "raw rule ceiling is exactly 20 MiB");
+        check(HookRules.Snapshot.parse(config(new JSONArray().put(rule("", "/large", HookRules.MAX_BODY_BYTES))))
+                .limit("https://a.invalid/large") == HookRules.MAX_BODY_BYTES, "exact 20 MiB rule accepted");
     }
 
     private static void cache() throws Exception {
@@ -175,6 +180,86 @@ public final class HookRulesRegression {
         }
     }
 
+    private static void largeBodySnapshot() throws Exception {
+        int limit = HookRules.MAX_BODY_BYTES;
+        String raw = "{\"x\":\"" + "\\\\".repeat((limit - 8) / 2) + "\"}";
+        check(raw.getBytes(StandardCharsets.UTF_8).length == limit, "synthetic JSON is exactly 20 MiB");
+        HookRules state = new HookRules();
+        state.apply(config(new JSONArray().put(rule("", "/large", limit))));
+        HostIdentity host = new HostIdentity.Resolver("com.fixture")
+                .onPackageLoaded(true, "com.fixture", "com.fixture");
+        Object handler = java.lang.reflect.Proxy.getInvocationHandler(MirrorInterceptor.create(
+                HookRulesRegression.class.getClassLoader(), host, state));
+        Method snapshot = MirrorInterceptor.class.getDeclaredMethod("snapshot", Object.class, Object.class);
+        snapshot.setAccessible(true);
+        Method encode = MirrorInterceptor.class.getDeclaredMethod("encodeEnvelope", JSONObject.class);
+        encode.setAccessible(true);
+        var request = new okhttp3.Request("https://api.example.com/large", new okhttp3.Headers(Map.of()));
+        var known = new okhttp3.Response(new okhttp3.ResponseBody(raw, limit));
+        JSONObject mirror = (JSONObject) snapshot.invoke(handler, request, known);
+        check(raw.equals(mirror.getJSONObject("response").getString("body"))
+                && !mirror.getJSONObject("response").optBoolean("bodyOmitted"), "known 20 MiB body captured without truncation");
+        check(known.peekLimit == limit, "known body peeks declared bytes only");
+        byte[] payload = (byte[]) encode.invoke(null, mirror);
+        check(payload != null && payload.length > 39 * 1024 * 1024
+                && payload.length < HookTransport.MAX_PAYLOAD_BYTES, "doubly escaped body fits mirror wire budget");
+        check(raw.equals(new JSONObject(new String(payload, StandardCharsets.UTF_8))
+                .getJSONObject("response").getString("body")), "large wire envelope round trips all body bytes");
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread receiver = new Thread(() -> {
+                try (Socket socket = server.accept()) {
+                    check(Arrays.equals(payload, readRequest(socket.getInputStream())), "40 MiB transport preserves payload bytes");
+                    // Large-body parsing may exceed the small config/counter response timeout.
+                    Thread.sleep(1200);
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".getBytes(StandardCharsets.US_ASCII));
+                } catch (Throwable error) { failure.set(error); }
+            }, "large-hook-fixture");
+            receiver.setDaemon(true);
+            receiver.start();
+            check(Arrays.equals(HookTransport.post(payload, 20, server.getLocalPort()), new byte[]{'o','k'}),
+                    "large delivery allows bounded acknowledgement processing time");
+            receiver.join(5000);
+            check(!receiver.isAlive() && failure.get() == null, "large local transport completes");
+        }
+        var unknown = new okhttp3.Response(new okhttp3.ResponseBody(raw, -1));
+        JSONObject unknownResult = ((JSONObject) snapshot.invoke(handler, request, unknown)).getJSONObject("response");
+        check(raw.equals(unknownResult.getString("body")) && unknown.peekLimit == (long) limit + 1,
+                "unknown exact-limit JSON peeks one extra byte and keeps complete body");
+        var declaredOver = new okhttp3.Response(new okhttp3.ResponseBody(raw, (long) limit + 1));
+        JSONObject declaredResult = ((JSONObject) snapshot.invoke(handler, request, declaredOver)).getJSONObject("response");
+        check(declaredResult.getBoolean("bodyOmitted") && "declared-size-limit".equals(declaredResult.getString("bodyOmittedReason"))
+                && declaredOver.peekLimit == -1, "declared limit plus one is omitted before reading");
+        var unknownOver = new okhttp3.Response(new okhttp3.ResponseBody(raw + " ", -1));
+        JSONObject unknownOverResult = ((JSONObject) snapshot.invoke(handler, request, unknownOver)).getJSONObject("response");
+        check(unknownOverResult.getBoolean("bodyOmitted")
+                && "captured-size-limit".equals(unknownOverResult.getString("bodyOmittedReason")),
+                "unknown limit plus one is explicitly omitted, never truncated");
+        try {
+            HookTransport.post(new byte[HookTransport.MAX_PAYLOAD_BYTES + 1], 20, 1);
+            throw new AssertionError("oversized wire was accepted");
+        } catch (IOException expected) {
+            check("HTTP size limit".equals(expected.getMessage()), "transport rejects wire limit plus one before connecting");
+        }
+        var legacyHost = new HostIdentity.Resolver("com.fixture")
+                .onPackageLoaded(true, "com.fixture", "com.fixture");
+        Object legacy = java.lang.reflect.Proxy.getInvocationHandler(MirrorInterceptor.create(
+                HookRulesRegression.class.getClassLoader(), legacyHost));
+        var legacyResponse = new okhttp3.Response(new okhttp3.ResponseBody("{}", 64 * 1024 + 1));
+        JSONObject legacyResult = ((JSONObject) snapshot.invoke(legacy, request, legacyResponse)).getJSONObject("response");
+        check(legacyResult.getBoolean("bodyOmitted") && legacyResponse.peekLimit == -1,
+                "ordinary legacy capture still rejects above 64 KiB");
+        var xhsHost = new HostIdentity.Resolver("com.xingin.xhs")
+                .onPackageLoaded(true, "com.xingin.xhs", "com.xingin.xhs");
+        Object xhsLegacy = java.lang.reflect.Proxy.getInvocationHandler(MirrorInterceptor.create(
+                HookRulesRegression.class.getClassLoader(), xhsHost));
+        var xhsRequest = new okhttp3.Request("https://api.example.com/api/sns/v10/search/notes", new okhttp3.Headers(Map.of()));
+        var xhsResponse = new okhttp3.Response(new okhttp3.ResponseBody("{}", 2 * 1024 * 1024 + 1));
+        JSONObject xhsResult = ((JSONObject) snapshot.invoke(xhsLegacy, xhsRequest, xhsResponse)).getJSONObject("response");
+        check(xhsResult.getBoolean("bodyOmitted") && xhsResponse.peekLimit == -1,
+                "selected XHS legacy capture still rejects above 2 MiB");
+    }
+
     private static void retryOverSocket() throws Exception {
         byte[] payload = new JSONObject().put("id", "stable-synthetic-id").put("type", "req")
                 .toString().getBytes(StandardCharsets.UTF_8);
@@ -255,13 +340,13 @@ public final class HookRulesRegression {
         Method reserve = MirrorInterceptor.class.getDeclaredMethod("reservePending", int.class);
         reserve.setAccessible(true);
         try {
-            check(Boolean.TRUE.equals(reserve.invoke(null, 8_000_000)), "pending budget admits maximum bytes");
+            check(Boolean.TRUE.equals(reserve.invoke(null, 96 * 1024 * 1024)), "pending budget admits maximum bytes");
             check(Boolean.FALSE.equals(reserve.invoke(null, 1)), "pending budget rejects overflow");
         } finally { pending.set(0); }
         Method enqueue = MirrorInterceptor.class.getDeclaredMethod("enqueue", JSONObject.class);
         enqueue.setAccessible(true);
         long dropped = MirrorInterceptor.dropped();
-        enqueue.invoke(null, new JSONObject().put("request", new JSONObject().put("body", "x".repeat(3_600_000)))
+        enqueue.invoke(null, new JSONObject().put("request", new JSONObject().put("body", "x".repeat(HookTransport.MAX_PAYLOAD_BYTES)))
                 .put("response", new JSONObject()));
         check(MirrorInterceptor.dropped() == dropped + 1 && pending.get() == 0,
                 "oversized envelopes count a drop and reserve no queued memory");

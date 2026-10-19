@@ -19,7 +19,7 @@ import java.util.function.Supplier;
 final class CollectionStore {
     private static volatile boolean ready;
     private static String schemaIdentity = "";
-    private static final int MAX_DATA = 256 * 1024;
+    private static final int MAX_DATA = 20 * 1024 * 1024;
     private static final Set<String> STATES = Set.of("pending", "running", "success", "fail");
 
     private CollectionStore() { }
@@ -265,7 +265,7 @@ final class CollectionStore {
         String url = sourceUrl == null ? "" : sourceUrl;
         if (url.length() > 4096 || url.chars().anyMatch(c -> c <= 32 || c == 127)) throw new ApiException("sourceUrl 长度或字符无效");
         String endpoint = url.isEmpty() ? "" : QueueNames.endpoint(url);
-        if (rawData == null || rawData.getBytes(StandardCharsets.UTF_8).length > MAX_DATA) throw new ApiException("data 必须为不超过256KiB的 JSON 对象或数组");
+        if (rawData == null || rawData.getBytes(StandardCharsets.UTF_8).length > MAX_DATA) throw new ApiException("data 必须为不超过20MiB的 JSON 对象或数组");
         Object data;
         try { data = Json.read(rawData); } catch (RuntimeException e) { throw new ApiException("data 不是合法 JSON"); }
         if (!(data instanceof Map<?, ?>) && !(data instanceof List<?>)) throw new ApiException("data 必须为 JSON 对象或数组");

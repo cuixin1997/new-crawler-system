@@ -9,12 +9,15 @@ import javax.net.ssl.*;
 
 /** Small publish-only AMQP 0-9-1 client; one connection/message, no background replay. */
 final class RabbitPublisher {
+    // UploadData data is at most 20MiB. Json's short-control escapes may expand
+    // threefold when reserialized; leave room for the bounded source metadata.
+    static final int MAX_MESSAGE_BYTES=64*1024*1024;
     private static final ScheduledExecutorService TIMER=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"rabbit-deadlines");t.setDaemon(true);return t;});
     private static final ThreadPoolExecutor DNS=new ThreadPoolExecutor(0,2,30,TimeUnit.SECONDS,new SynchronousQueue<>(),r->{Thread t=new Thread(r,"rabbit-dns");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
     private RabbitPublisher() {}
     static void check(Map<String,Object> config) throws IOException { exchange(config,null,null); }
     static void publish(Map<String,Object> config,String messageId,byte[] body) throws IOException {
-        if(body.length>1024*1024) throw new IOException("消息超过1MiB");
+        if(body.length>MAX_MESSAGE_BYTES) throw new IOException("消息超过64MiB信封上限");
         exchange(config,messageId,body);
     }
     private static void exchange(Map<String,Object> c,String id,byte[] body) throws IOException {

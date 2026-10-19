@@ -123,7 +123,7 @@ public class Task extends Api {
                 new ApiParam("device").max(64),
                 new ApiParam("resourceId").max(256),
                 new ApiParam("recordKey").require(true).min(1).max(128),
-                new ApiParam("data").require(true).max(262144).desc("JSON 对象/数组，UTF-8最多256KiB"),
+                new ApiParam("data").require(true).max(20 * 1024 * 1024).desc("JSON 对象/数组，UTF-8最多20MiB"),
                 new ApiParam("sourceWord").max(256),
                 new ApiParam("sourceUrl").max(4096).desc("原拦截HTTP(S) URL；URL队列模式必填，只保留域名、端口和原始路径，不存query/fragment")
         ));

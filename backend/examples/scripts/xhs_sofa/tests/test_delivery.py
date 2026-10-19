@@ -242,7 +242,7 @@ class DeliveryTests(unittest.TestCase):
     def test_invalid_response_is_rejected_before_upload_and_latches_failure(self):
         invalid = []
         for body in ("", "invalid JSON", "null", "42", '"text"', '{"bad":NaN}', {"bad": float("inf")},
-                     {"large": "中" * MAX_RESPONSE_BYTES}):
+                     {"large": "中" * (MAX_RESPONSE_BYTES // 3 + 1)}):
             invalid.append(capture(COMMENTS, body))
         for flag in ("bodyOmitted", "bodyTruncated", "truncated", "body_omitted", "body_truncated"):
             packet = capture(COMMENTS)
@@ -260,6 +260,30 @@ class DeliveryTests(unittest.TestCase):
                 delivery.finalize()
             self.assertIs(initial.exception, final.exception)
             self.assertEqual([], task.tasks.calls)
+
+    def test_twenty_mib_exact_utf8_boundary_and_one_extra_byte(self):
+        self.assertEqual(20 * 1024 * 1024, MAX_RESPONSE_BYTES)
+        overhead = len(json.dumps({"pad": ""}, separators=(",", ":")).encode("utf-8"))
+        available = MAX_RESPONSE_BYTES - overhead
+        for multibyte in (False, True):
+            if multibyte:
+                padding = "中" * (available // 3) + "x" * (available % 3)
+            else:
+                padding = "x" * available
+            body = {"pad": padding}
+            self.assertEqual(MAX_RESPONSE_BYTES, len(json.dumps(body, ensure_ascii=False,
+                                                               separators=(",", ":")).encode("utf-8")))
+            task = Task()
+            delivery = ResponseDelivery(task, "search", "沙发")
+            delivery.accept(capture(SEARCH, body), SEARCH, [])
+            delivery.finalize()
+            self.assertEqual(1, delivery.summary()["uploaded"])
+            task.tasks.calls.clear()
+            body["pad"] += "x"
+            rejected = ResponseDelivery(Task(), "search", "沙发")
+            with self.assertRaisesRegex(ValueError, "20 MiB"):
+                rejected.accept(capture(SEARCH, body), SEARCH, [])
+            self.assertEqual(0, rejected.summary()["uploaded"])
 
     def test_bom_json_is_complete_and_url_validation_never_echoes_query(self):
         delivery = ResponseDelivery(self.task, "search", "沙发")

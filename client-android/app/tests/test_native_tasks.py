@@ -212,12 +212,33 @@ class NativeTasksTests(unittest.TestCase):
         self.assertEqual([], self.ctx.calls)
 
     def test_invalid_upload_is_not_sent(self):
-        for payload in ("{}", 3, None, {"bad": float("inf")}, {"bad": set()}, {"large": "中" * MAX_UPLOAD_BYTES}):
+        for payload in ("{}", 3, None, {"bad": float("inf")}, {"bad": set()}, {"large": "中" * (MAX_UPLOAD_BYTES // 3 + 1)}):
             with self.subTest(type=type(payload).__name__), self.assertRaises((ValueError, TypeError)):
                 self.tasks.upload(payload, record_key="stable")
         with self.assertRaises(ValueError):
             self.tasks.upload({}, record_key=" ")
         self.assertEqual([], self.ctx.calls)
+
+    def test_upload_accepts_exact_twenty_mib_and_rejects_one_more_utf8_byte(self):
+        self.assertEqual(20 * 1024 * 1024, MAX_UPLOAD_BYTES)
+        # {"x":""} occupies eight UTF-8 bytes with the production compact encoder.
+        for value in ("x" * (MAX_UPLOAD_BYTES - 8), "中" * ((MAX_UPLOAD_BYTES - 8) // 3)):
+            self.tasks.upload({"x": value}, record_key="exact-limit")
+            self.assertEqual(MAX_UPLOAD_BYTES, len(self.ctx.calls[-1][1][0].encode("utf-8")))
+            before = len(self.ctx.calls)
+            with self.assertRaisesRegex(ValueError, "20 MiB"):
+                self.tasks.upload({"x": value + "x"}, record_key="too-large")
+            self.assertEqual(before, len(self.ctx.calls))
+
+    def test_upload_capture_uses_the_same_twenty_mib_utf8_limit(self):
+        body = '{"x":"' + "x" * (MAX_UPLOAD_BYTES - 8) + '"}'
+        self.tasks.upload_capture(self.capture(body=body), record_key="capture-limit")
+        self.assertEqual(MAX_UPLOAD_BYTES, len(self.ctx.calls[-1][1][0].encode("utf-8")))
+        before = len(self.ctx.calls)
+        body = body[:-2] + 'x"}'
+        with self.assertRaisesRegex(ValueError, "20 MiB"):
+            self.tasks.upload_capture(self.capture(body=body), record_key="capture-too-large")
+        self.assertEqual(before, len(self.ctx.calls))
 
     def test_unconfirmed_upload_and_native_queue_failure_are_not_successful(self):
         self.ctx.uploadTaskData = lambda *args: '{"confirmed":false,"duplicate":false,"message":"没有 broker ack"}'

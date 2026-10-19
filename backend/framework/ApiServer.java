@@ -36,6 +36,9 @@ public class ApiServer {
     // Script.DraftSave 最多接收 4MiB 文件内容；JSON 转义及表单百分号编码会放大请求体。
     // 20MiB 覆盖正常文件快照的编码开销，同时保留请求体硬上限。
     private static final int MAX_REQUEST_BODY_BYTES = 20 * 1024 * 1024;
+    // Task.UploadData accepts 20MiB UTF-8 JSON, whose form percent encoding can
+    // require three bytes per byte. Only an explicit URL route gets this budget.
+    private static final int MAX_UPLOAD_BODY_BYTES = 64 * 1024 * 1024;
 
     private final int port;
     /** 接口类名 -> 类（TreeMap 保证文档顺序稳定） */
@@ -140,12 +143,15 @@ public class ApiServer {
             Map<String, String> raw = new LinkedHashMap<>();
             String q = ex.getRequestURI().getRawQuery();
             if (q != null) parsePairs(q, raw);
+            int bodyLength = 0;
             if ("POST".equals(ex.getRequestMethod()) || "PUT".equals(ex.getRequestMethod())) {
                 // 无论 Content-Type 都消费请求体，避免 keep-alive 连接被残留数据污染。
-                byte[] body = ex.getRequestBody().readNBytes(MAX_REQUEST_BODY_BYTES + 1);
-                if (body.length > MAX_REQUEST_BODY_BYTES) {
+                int bodyLimit = isUploadService(requestedService(raw, path)) ? MAX_UPLOAD_BODY_BYTES : MAX_REQUEST_BODY_BYTES;
+                byte[] body = ex.getRequestBody().readNBytes(bodyLimit + 1);
+                bodyLength = body.length;
+                if (body.length > bodyLimit) {
                     send(ex, 200, "application/json; charset=utf-8",
-                            ApiResult.fail(400, "请求体超过 20MB 上限").toJson());
+                            ApiResult.fail(400, "请求体超过 " + (bodyLimit / 1024 / 1024) + "MiB 上限").toJson());
                     return;
                 }
                 String ct = ex.getRequestHeaders().getFirst("Content-Type");
@@ -155,14 +161,16 @@ public class ApiServer {
             }
 
             // 确定服务名：?s= 或 ?service= 或 /api/类/方法
-            String service = raw.remove("s");
-            if (service == null || service.isEmpty()) service = raw.remove("service");
-            if ((service == null || service.isEmpty()) && path.startsWith("/api/")) {
-                String[] seg = path.split("/");
-                if (seg.length >= 4) service = seg[2] + "." + seg[3];
-            }
+            String service = requestedService(raw, path);
+            raw.remove("s"); raw.remove("service");
             if (service == null || service.isEmpty()) service = defaultService();
             service = service.trim();
+            // Form fields may override the URL route. A large upload envelope
+            // must never grant the larger body allowance to another endpoint.
+            if (bodyLength > MAX_REQUEST_BODY_BYTES && !isUploadService(service)) {
+                send(ex, 200, "application/json; charset=utf-8", ApiResult.fail(400, "请求体超过 20MiB 上限").toJson());
+                return;
+            }
 
             // 提取登录 token（框架专用参数，不注入业务接口）：Header token / Authorization Bearer / 参数 token
             String token = ex.getRequestHeaders().getFirst("token");
@@ -185,6 +193,20 @@ public class ApiServer {
         } finally {
             ex.close();
         }
+    }
+
+    private static boolean isUploadService(String service) {
+        return service != null && "Task.UploadData".equalsIgnoreCase(service.trim());
+    }
+
+    private static String requestedService(Map<String, String> raw, String path) {
+        String service = raw.get("s");
+        if (service == null || service.isEmpty()) service = raw.get("service");
+        if ((service == null || service.isEmpty()) && path.startsWith("/api/")) {
+            String[] seg = path.split("/");
+            if (seg.length >= 4) service = seg[2] + "." + seg[3];
+        }
+        return service;
     }
 
     // ---------------- 前端静态托管（frontend/dist） ----------------

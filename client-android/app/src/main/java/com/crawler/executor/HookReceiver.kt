@@ -24,10 +24,12 @@ object HookReceiver {
 
     const val PORT = 9517
     private const val BACKLOG = 50
-    private const val MAX_BODY = 4_000_000
+    // A raw 20 MiB JSON response is escaped again inside the mirror envelope.
+    private const val MAX_BODY = 64 * 1024 * 1024
     private const val MAX_HEADERS = 16_384
     private const val MAX_BUFFER = 500
-    private const val MAX_BUFFER_BYTES = 16_000_000
+    private const val MAX_BUFFER_BYTES = 96 * 1024 * 1024
+    private const val MAX_INCOMING_BYTES = 96L * 1024 * 1024
     private const val MAX_CONNECTIONS = 16
 
     private data class Mirror(val json: JSONObject, val bytes: Int)
@@ -36,6 +38,7 @@ object HookReceiver {
     private var bufferedBytes = 0
     private val seenIds = linkedSetOf<String>()
     private val dropped = AtomicLong()
+    private val incomingBytes = AtomicLong()
 
     @Volatile
     var started = false
@@ -105,6 +108,7 @@ object HookReceiver {
             return
         }
         thread(name = "hook-conn", isDaemon = true) {
+            var reservedBytes = 0
             try {
                 socket.use { s ->
                     s.soTimeout = 5000
@@ -133,6 +137,8 @@ object HookReceiver {
                     if (lengths.size != 1) return@use
                     val contentLength = lengths.first().substringAfter(':').trim().toIntOrNull() ?: return@use
                     if (contentLength !in 1..MAX_BODY) return@use
+                    if (!reserveIncoming(contentLength)) return@use
+                    reservedBytes = contentLength
                     val body = ByteArray(contentLength)
                     var read = 0
                     while (read < contentLength) {
@@ -189,8 +195,18 @@ object HookReceiver {
             } catch (_: Exception) {
                 // 模块侧连接中断等：忽略
             } finally {
+                if (reservedBytes != 0) incomingBytes.addAndGet(-reservedBytes.toLong())
                 connectionSlots.release()
             }
+        }
+    }
+
+    private fun reserveIncoming(size: Int): Boolean {
+        if (size !in 1..MAX_BODY) return false
+        while (true) {
+            val current = incomingBytes.get()
+            if (current + size > MAX_INCOMING_BYTES) return false
+            if (incomingBytes.compareAndSet(current, current + size)) return true
         }
     }
 

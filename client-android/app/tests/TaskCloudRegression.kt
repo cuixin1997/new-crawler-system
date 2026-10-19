@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Exercises real production HttpURLConnection and the exact RunContext body against a loopback fixture. */
 object TaskCloudRegression {
+    private const val MAX_UPLOAD_BYTES = 20 * 1024 * 1024
     private var checks = 0
     private fun verify(ok: Boolean, message: String) { checks++; check(ok) { message } }
     private inline fun <reified T : Throwable> fails(block: () -> Unit) {
@@ -36,6 +37,7 @@ object TaskCloudRegression {
     @JvmStatic fun main(args: Array<String>) {
         val handlers = ConcurrentHashMap<String, (HttpExchange, Map<String, String>) -> Unit>()
         val counts = ConcurrentHashMap<String, AtomicInteger>()
+        val uploadStreamStarted = AtomicReference<CountDownLatch?>(null)
         val httpThreads = Executors.newCachedThreadPool { runnable -> Thread(runnable, "task-http-fixture").apply { isDaemon = true } }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = httpThreads
@@ -44,6 +46,15 @@ object TaskCloudRegression {
                 val query = params(exchange.requestURI.rawQuery.orEmpty())
                 val service = query.getValue("s")
                 counts.computeIfAbsent(service) { AtomicInteger() }.incrementAndGet()
+                val streaming = uploadStreamStarted.get()
+                if (service == "Task.UploadData" && streaming != null) {
+                    exchange.requestBody.read()
+                    streaming.countDown()
+                    val buffer = ByteArray(8192)
+                    while (exchange.requestBody.read(buffer) >= 0) { }
+                    exchange.close()
+                    return@createContext
+                }
                 val body = if (exchange.requestMethod == "POST") params(exchange.requestBody.readBytes().toString(Charsets.UTF_8)) else emptyMap()
                 handlers.getValue(service)(exchange, query + body)
             } catch (_: Exception) { exchange.close() }
@@ -91,6 +102,66 @@ object TaskCloudRegression {
                 }
             }
             verify(counts["Task.UploadData"]!!.get() == validUploadCalls, "invalid source URLs never reach HTTP")
+
+            // Escaped quotation marks make the data JSON 20 MiB, its enclosing JSON string nearly
+            // 40 MiB, and the existing URL-encoded HTTP form nearly 60 MiB. None may be truncated.
+            val escapedJson = "{\"x\":\"" + "\\\"".repeat((MAX_UPLOAD_BYTES - 8) / 2) + "\"}"
+            verify(escapedJson.toByteArray(Charsets.UTF_8).size == MAX_UPLOAD_BYTES, "fixture is exactly 20 MiB of JSON data")
+            verify(JSONObject().put("data", escapedJson).toString().toByteArray(Charsets.UTF_8).size > 39 * 1024 * 1024,
+                "fixture exercises an enclosing escaped JSON string near 40 MiB")
+            handlers["Task.UploadData"] = { exchange, input ->
+                verify(input.getValue("data") == escapedJson, "maximum escaped upload arrives intact")
+                val wireBytes = exchange.requestHeaders.getFirst("Content-Length").toLong()
+                verify(wireBytes > 59 * 1024 * 1024 && wireBytes <= 64 * 1024 * 1024,
+                    "UploadData alone accepts the URL-encoded form within the 64 MiB transport budget")
+                reply(exchange, """{"ret":200,"data":{"confirmed":true},"msg":""}""")
+            }
+            verify(client.uploadData(23, 4, "fixture-device", "", "maximum", escapedJson, "", guard(30)).getBoolean("confirmed"),
+                "maximum business JSON is accepted by the real HTTP transport")
+            val maximumCalls = counts["Task.UploadData"]!!.get()
+            fails<IllegalArgumentException> {
+                client.uploadData(23, 4, "fixture-device", "", "over-limit", escapedJson + " ", "", guard(30))
+            }
+            verify(counts["Task.UploadData"]!!.get() == maximumCalls, "20 MiB plus one byte never reaches HTTP")
+            fails<IllegalArgumentException> {
+                client.uploadData(23, 4, "x".repeat(5 * 1024 * 1024), "", "wire-over-limit", escapedJson, "", guard(30))
+            }
+            verify(counts["Task.UploadData"]!!.get() == maximumCalls, "encoded HTTP requests remain bounded by 64 MiB")
+            fails<IllegalArgumentException> {
+                client.createDetail(23, 4, "fixture-device", "id", 11, "", "x".repeat(2 * 1024 * 1024), "{}", "", guard(30))
+            }
+            verify(counts["Task.CreateDetail"]!!.get() == 1, "small task requests retain their 2 MiB budget")
+            val encodingChecks = AtomicInteger()
+            fails<CancellationException> {
+                client.uploadData(23, 4, "fixture-device", "", "cancel-encoding", escapedJson, "",
+                    TaskCallGuard({ encodingChecks.incrementAndGet() < 8 }, System.nanoTime() + TimeUnit.SECONDS.toNanos(30)))
+            }
+            verify(counts["Task.UploadData"]!!.get() == maximumCalls, "cancellation during chunk encoding starts no request")
+            val uploadEntered = CountDownLatch(1)
+            uploadStreamStarted.set(uploadEntered)
+            val writing = AtomicBoolean(true)
+            val uploadWorker = Executors.newSingleThreadExecutor { job -> Thread(job, "upload-cancel-fixture").apply { isDaemon = true } }
+            try {
+                val cancelled = uploadWorker.submit<Boolean> {
+                    try { client.uploadData(23, 4, "fixture-device", "", "cancel-writing", escapedJson, "", guard(30, writing)); false }
+                    catch (_: CancellationException) { true }
+                }
+                verify(uploadEntered.await(5, TimeUnit.SECONDS), "large upload started its output stream")
+                writing.set(false)
+                verify(cancelled.get(3, TimeUnit.SECONDS), "cancellation interrupts a real in-flight upload")
+            } finally {
+                uploadStreamStarted.set(null)
+                uploadWorker.shutdownNow()
+            }
+
+            val boundaryText = "x".repeat(4095) + "\uD83D\uDE00中 +%&="
+            handlers["Task.UploadData"] = { exchange, input ->
+                verify(JSONObject(input.getValue("data")).getString("x") == boundaryText,
+                    "chunk boundaries preserve supplementary Unicode and URL form punctuation")
+                verify(input["sourceWord"] == boundaryText, "metadata form encoding is unchanged")
+                reply(exchange, """{"ret":200,"data":{"confirmed":true},"msg":""}""")
+            }
+            client.uploadData(23, 4, "fixture-device", "", "unicode", JSONObject().put("x", boundaryText).toString(), boundaryText, guard())
 
             val active = AtomicBoolean(false)
             val before = counts["Task.UploadData"]!!.get()
@@ -163,6 +234,15 @@ object TaskCloudRegression {
             verify(uploadSource.isEmpty(), "legacy four-argument native upload keeps fixed-queue compatibility")
             fails<IllegalArgumentException> { uploader.uploadTaskData("{}", "", "stable", "", "https://api.example.com/\u0000") }
             verify(nativeUploads == 2, "RunContext rejects control characters before invoking cloud callbacks")
+            val exactAscii = "{\"x\":\"" + "x".repeat(MAX_UPLOAD_BYTES - 8) + "\"}"
+            val exactChinese = "{\"x\":\"" + "中".repeat((MAX_UPLOAD_BYTES - 8) / 3) + "\"}"
+            for (data in listOf(exactAscii, exactChinese)) {
+                uploader.uploadTaskData(data, "", "twenty-mib", "")
+                verify(data.toByteArray(Charsets.UTF_8).size == MAX_UPLOAD_BYTES, "RunContext accepts the exact UTF-8 data boundary")
+                val beforeOversize = nativeUploads
+                fails<IllegalArgumentException> { uploader.uploadTaskData(data + " ", "", "one-byte-over", "") }
+                verify(nativeUploads == beforeOversize, "RunContext rejects one extra UTF-8 byte before its cloud callback")
+            }
             val paused = RunContext(3, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L },
                 beforeAction = { throw IllegalStateException("quota reached") })
             fails<IllegalStateException> { paused.actionAllowed() }

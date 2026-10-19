@@ -40,10 +40,10 @@ def main():
         subprocess.run(["java", "-cp", os.pathsep.join(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                         "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
                         "-d", output, *map(str, sources)], check=True, timeout=60)
-        for scenario in ["socket", "restore", "scope", "lifecycle", "poll"]:
+        for scenario in ["socket", "restore", "scope", "lifecycle", "poll", "large"]:
             subprocess.run(["java", "-cp", os.pathsep.join([output, classpath]),
                             "com.crawler.executor.HookChannelRegressionKt", str(Path(work) / "files"), scenario],
-                           check=True, timeout=30)
+                           check=True, timeout=90 if scenario == "large" else 30)
 
 
 if __name__ == "__main__":

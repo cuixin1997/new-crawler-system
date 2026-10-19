@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Bounded raw loopback HTTP: avoids the target App's cleartext HTTP network policy. */
 final class HookTransport {
+    static final int MAX_PAYLOAD_BYTES = 48 * 1024 * 1024;
     private static final int MAX_HEADERS = 8192;
     private static final ScheduledThreadPoolExecutor DEADLINES = new ScheduledThreadPoolExecutor(1, task -> {
         Thread thread = new Thread(task, "CxHook-deadline");
@@ -27,7 +28,7 @@ final class HookTransport {
 
     // The port overload lets regression tests use an ephemeral local server.
     static byte[] post(byte[] body, int maxResponse, int port) throws IOException {
-        return post(body, maxResponse, port, 1800);
+        return post(body, maxResponse, port, body.length > 1024 * 1024 ? 20_000 : 1800);
     }
 
     static byte[] postCounter(byte[] body) throws IOException {
@@ -35,7 +36,7 @@ final class HookTransport {
     }
 
     private static byte[] post(byte[] body, int maxResponse, int port, int timeoutMillis) throws IOException {
-        if (body.length > 3_500_000 || maxResponse < 0 || maxResponse > HookRules.MAX_CONFIG_BYTES) {
+        if (body.length > MAX_PAYLOAD_BYTES || maxResponse < 0 || maxResponse > HookRules.MAX_CONFIG_BYTES) {
             throw new IOException("HTTP size limit");
         }
         try (Socket socket = new Socket()) {
@@ -45,7 +46,7 @@ final class HookTransport {
             }, timeoutMillis, TimeUnit.MILLISECONDS);
             try {
                 socket.connect(new InetSocketAddress("127.0.0.1", port), Math.min(500, timeoutMillis));
-                socket.setSoTimeout(Math.min(1000, timeoutMillis));
+                socket.setSoTimeout(timeoutMillis > 1800 ? timeoutMillis : Math.min(1000, timeoutMillis));
                 OutputStream output = socket.getOutputStream();
                 String headers = "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n"
                         + "Content-Type: application/json; charset=utf-8\r\n"
@@ -99,7 +100,7 @@ final class HookTransport {
     @FunctionalInterface
     interface Delivery { void send(byte[] bytes) throws Exception; }
 
-    /** Three attempts with a shared payload/id; all network attempts have hard 1.8s deadlines. */
+    /** Three attempts with a shared payload/id; each network attempt has a hard bounded deadline. */
     static boolean retry(byte[] bytes, Delivery delivery) {
         for (int attempt = 0; attempt < 3; attempt++) {
             if (Thread.currentThread().isInterrupted()) return false;

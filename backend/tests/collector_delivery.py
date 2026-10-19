@@ -120,11 +120,14 @@ class Peer:
                 assert props.startswith(content_type + b'\x02')
                 if self.expected_id:
                     assert props.startswith(content_type + b'\x02' + short(self.expected_id))
-                while len(self.body) < n:
+                chunks, received = [], 0
+                while received < n:
                     typ, ch, chunk = read_frame(s)
                     assert (typ, ch) == (3, 1)
                     assert len(chunk) <= 4088
-                    self.body += chunk
+                    chunks.append(chunk)
+                    received += len(chunk)
+                self.body = b''.join(chunks)
                 assert len(self.body) == n
                 if self.mode == 'drop':
                     return
@@ -170,11 +173,32 @@ public class Runner {
   try {
    if(args[0].equals("settings")){settings();return;}
    if(args[0].equals("names")){names();return;}
+   if(args[0].equals("message_limit")){
+    check(RabbitPublisher.MAX_MESSAGE_BYTES==64*1024*1024);
+    try{RabbitPublisher.publish(Map.of(),"fixture-message",new byte[RabbitPublisher.MAX_MESSAGE_BYTES+1]);throw new AssertionError();}
+    catch(java.io.IOException expected){check(expected.getMessage().equals("消息超过64MiB信封上限"));}
+    // Exactly the envelope cap passes validation and reaches configuration validation.
+    try{RabbitPublisher.publish(Map.of(),"fixture-message",new byte[RabbitPublisher.MAX_MESSAGE_BYTES]);throw new AssertionError();}
+    catch(java.io.IOException expected){check(expected.getMessage().equals("RabbitMQ未配置"));}
+    System.out.println("LIMIT_OK");return;
+   }
    Map<String,Object> c=new LinkedHashMap<>();
    c.put("host","127.0.0.1");c.put("port",Integer.parseInt(args[0]));c.put("username","fixture");c.put("password","test-only");
    c.put("exchange","events");c.put("routingKey","captured");c.put("timeoutSeconds",2);
    if(args.length>2){c.put("declareQueue",args[2]);c.put("exchange","");c.put("routingKey",args[2]);}
    if(args.length>3){c.put("declareExchange",args[3]);c.put("exchange",args[3]);}
+   if(args[1].startsWith("large_")){
+    c.put("enabled",true);c.put("timeoutSeconds",30);CollectorSettings.save(framework.Json.write(Map.of("rabbit",c)));
+    int max=20*1024*1024;String raw;
+    if(args[1].equals("large_unicode"))raw="{\\\"v\\\":\\\""+"汉".repeat((max-8)/3)+"\\\"}";
+    else if(args[1].equals("large_escaped"))raw="{\\\"v\\\":\\\""+"\\\\b".repeat((max-8)/2)+"\\\"}";
+    else raw="{\\\"v\\\":\\\""+"x".repeat(max-8)+"\\\"}";
+    check(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length==max);
+    Map<String,Object> envelope=new LinkedHashMap<>();envelope.put("messageId","fixture-message");envelope.put("data",framework.Json.read(raw));
+    envelope.put("deliveryRoute",CollectorDelivery.route(""));
+    check(Boolean.TRUE.equals(CollectorDelivery.publish(envelope).get("confirmed")));
+    System.out.println("CONFIRMED");return;
+   }
    if(args[1].equals("delivery")){
     c.put("enabled",true);c.put("queueMode","url");c.put("queuePrefix","");c.remove("declareQueue");
     CollectorSettings.save(framework.Json.write(Map.of("rabbit",c)));
@@ -318,6 +342,34 @@ public class Runner {
         r = subprocess.run(['java', '-cp', cp, 'api.Runner', 'settings'], cwd=self.dir, capture_output=True, text=True, timeout=8)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), 'SETTINGS_OK')
+
+    def test_large_json_data_survives_wire_fragmentation(self):
+        cp = __import__('os').pathsep.join([str(self.dir), str(ROOT / 'out')])
+        maximum = 20 * 1024 * 1024
+        for mode in ('large_ascii', 'large_unicode', 'large_escaped'):
+            with self.subTest(mode=mode):
+                peer = Peer('ack', accept_timeout=120)
+                result = subprocess.run(['java', '-Xmx1g', '-cp', cp, 'api.Runner', str(peer.port), mode],
+                                        cwd=self.dir, capture_output=True, text=True, timeout=180)
+                peer.finish()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), 'CONFIRMED')
+                message = json.loads(peer.body)
+                value = message['data']['v']
+                if mode == 'large_escaped':
+                    self.assertEqual(value, '\b' * ((maximum - 8) // 2))
+                    self.assertGreater(len(peer.body), 59 * 1024 * 1024)
+                else:
+                    self.assertEqual(len(value.encode('utf-8')), maximum - 8)
+                    self.assertGreater(len(peer.body), maximum)
+                self.assertLess(len(peer.body), 64 * 1024 * 1024)
+
+    def test_message_envelope_limit_before_any_connection(self):
+        cp = __import__('os').pathsep.join([str(self.dir), str(ROOT / 'out')])
+        result = subprocess.run(['java', '-Xmx512m', '-cp', cp, 'api.Runner', 'message_limit'],
+                                cwd=self.dir, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'LIMIT_OK')
 
 
 if __name__ == '__main__':

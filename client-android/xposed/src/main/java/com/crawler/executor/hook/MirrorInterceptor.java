@@ -29,9 +29,10 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MirrorInterceptor implements InvocationHandler {
     private static final int BODY_MAX = 64 * 1024;
     private static final int XHS_JSON_BODY_MAX = 2 * 1024 * 1024;
-    // HookReceiver accepts at most 4,000,000 bytes; leave room for the JSON envelope.
-    private static final int ENVELOPE_MAX = 3_500_000;
-    private static final long PENDING_BYTES_MAX = 8_000_000;
+    // The body is a JSON string in the envelope: a 20 MiB JSON document can
+    // approach 40 MiB after escaping. Keep metadata headroom and bounded queues.
+    private static final int ENVELOPE_MAX = HookTransport.MAX_PAYLOAD_BYTES;
+    private static final long PENDING_BYTES_MAX = 96L * 1024 * 1024;
     private static final AtomicLong PENDING_BYTES = new AtomicLong();
     private static final AtomicLong DROPPED = new AtomicLong();
     private static final AtomicBoolean ERROR_LOGGED = new AtomicBoolean(false);
@@ -108,12 +109,17 @@ public final class MirrorInterceptor implements InvocationHandler {
     }
 
     private void mirror(Object request, Object response) throws Exception {
+        JSONObject json = snapshot(request, response);
+        if (json != null) enqueue(json);
+    }
+
+    private JSONObject snapshot(Object request, Object response) throws Exception {
         Class<?> requestType = Class.forName("okhttp3.Request", false, hostLoader);
         Object url = requestType.getMethod("url").invoke(request);
         HookRules.Snapshot ruleSnapshot = rules.current();
         int ruleLimit = ruleSnapshot.limit(url.toString());
         // Reject before accessing any headers or bodies, including the request body.
-        if (ruleLimit == 0) return;
+        if (ruleLimit == 0) return null;
         JSONObject json = host.envelope("req");
         json.put("id", UUID.randomUUID().toString());
         json.put("process", host.processName);
@@ -170,7 +176,7 @@ public final class MirrorInterceptor implements InvocationHandler {
             }
         }
         json.put("response", resp);
-        enqueue(json);
+        return json;
     }
 
     private boolean isSelectedXhsJson(String url, JSONObject responseHeaders) {
@@ -293,19 +299,8 @@ public final class MirrorInterceptor implements InvocationHandler {
     }
 
     private static void enqueue(JSONObject json) {
-        byte[] bytes = json.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > ENVELOPE_MAX) {
-            JSONObject response = json.optJSONObject("response");
-            if (response == null) { DROPPED.incrementAndGet(); return; }
-            try {
-                omitBody(response, "[镜像封包超过上限]", "envelope-size-limit");
-                bytes = json.toString().getBytes(StandardCharsets.UTF_8);
-            } catch (Exception ignored) {
-                DROPPED.incrementAndGet();
-                return;
-            }
-            if (bytes.length > ENVELOPE_MAX) { DROPPED.incrementAndGet(); return; }
-        }
+        byte[] bytes = encodeEnvelope(json);
+        if (bytes == null) { DROPPED.incrementAndGet(); return; }
         if (!reservePending(bytes.length)) { DROPPED.incrementAndGet(); return; }
         byte[] payload = bytes;
         try {
@@ -319,6 +314,22 @@ public final class MirrorInterceptor implements InvocationHandler {
             PENDING_BYTES.addAndGet(-payload.length);
             DROPPED.incrementAndGet();
         }
+    }
+
+    private static byte[] encodeEnvelope(JSONObject json) {
+        byte[] bytes = json.toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > ENVELOPE_MAX) {
+            JSONObject response = json.optJSONObject("response");
+            if (response == null) return null;
+            try {
+                omitBody(response, "[镜像封包超过上限]", "envelope-size-limit");
+                bytes = json.toString().getBytes(StandardCharsets.UTF_8);
+            } catch (Exception ignored) {
+                return null;
+            }
+            if (bytes.length > ENVELOPE_MAX) return null;
+        }
+        return bytes;
     }
 
     static long dropped() { return DROPPED.get(); }

@@ -47,6 +47,8 @@ class CloudClient(private val baseUrl: String) {
     companion object {
         private const val MAX_TASK_RESPONSE_BYTES = 4 * 1024 * 1024
         private const val MAX_TASK_REQUEST_BYTES = 2 * 1024 * 1024
+        private const val MAX_UPLOAD_DATA_BYTES = 20 * 1024 * 1024
+        private const val MAX_UPLOAD_REQUEST_BYTES = 64 * 1024 * 1024
         private val taskCancellation = Executors.newScheduledThreadPool(1) { runnable ->
             Thread(runnable, "task-http-cancellation").apply { isDaemon = true }
         }
@@ -95,16 +97,49 @@ class CloudClient(private val baseUrl: String) {
         }
     }
 
+    /** Match URLEncoder exactly without retaining the complete, potentially three-times-larger form. */
+    private fun formParts(params: Map<String, String>, guard: TaskCallGuard, emit: (ByteArray) -> Unit) {
+        fun encoded(value: String) {
+            var start = 0
+            while (start < value.length) {
+                guard.check()
+                var end = minOf(start + 4096, value.length)
+                if (end < value.length && Character.isHighSurrogate(value[end - 1])
+                    && Character.isLowSurrogate(value[end])) end--
+                emit(URLEncoder.encode(value.substring(start, end), "UTF-8").toByteArray(Charsets.US_ASCII))
+                start = end
+            }
+        }
+        var first = true
+        for ((key, value) in params) {
+            guard.check()
+            if (!first) emit(byteArrayOf(38))
+            first = false
+            encoded(key)
+            emit(byteArrayOf(61))
+            encoded(value)
+        }
+    }
+
     /** Task-only RPC. Writes are issued once: an interrupted response never proves the server did not commit. */
     private fun callGuarded(service: String, params: Map<String, String>, guard: TaskCallGuard,
                             post: Boolean = false): JSONObject {
         guard.check()
-        val encoded = params.entries.joinToString("&") {
-            "${URLEncoder.encode(it.key, "UTF-8")}=${URLEncoder.encode(it.value, "UTF-8")}"
+        val upload = post && service == "Task.UploadData"
+        val requestLimit = if (upload) MAX_UPLOAD_REQUEST_BYTES else MAX_TASK_REQUEST_BYTES
+        val queryBody = if (post) null else ByteArrayOutputStream()
+        var requestBytes = 0
+        formParts(params, guard) { part ->
+            require(part.size <= requestLimit - requestBytes) {
+                if (upload) "上传请求编码后超过 64 MiB 传输预算（业务 JSON 上限为 20 MiB）"
+                else "任务 API 请求超过 2 MiB"
+            }
+            requestBytes += part.size
+            queryBody?.write(part)
         }
-        val body = if (post) encoded.toByteArray(Charsets.UTF_8) else null
-        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_TASK_REQUEST_BYTES) { "任务 API 请求超过 2 MiB" }
-        val query = "s=" + URLEncoder.encode(service, "UTF-8") + if (!post && encoded.isNotEmpty()) "&$encoded" else ""
+        guard.check()
+        val query = "s=" + URLEncoder.encode(service, "UTF-8") +
+            if (queryBody != null && queryBody.size() > 0) "&" + queryBody.toString("UTF-8") else ""
         val connection = URL("$baseUrl/?$query").openConnection() as HttpURLConnection
         val watcher = taskCancellation.scheduleWithFixedDelay({
             if (!guard.isActive()) runCatching { connection.disconnect() }
@@ -115,18 +150,20 @@ class CloudClient(private val baseUrl: String) {
             connection.requestMethod = if (post) "POST" else "GET"
             connection.instanceFollowRedirects = false // Never send the session header to a redirect target.
             if (token.isNotEmpty()) connection.setRequestProperty("token", token)
-            if (body != null) {
+            if (post) {
                 connection.doOutput = true
-                connection.setFixedLengthStreamingMode(body.size)
+                connection.setFixedLengthStreamingMode(requestBytes)
                 connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 guard.check()
                 connection.outputStream.use { stream ->
-                    var offset = 0
-                    while (offset < body.size) {
-                        guard.check()
-                        val count = minOf(8192, body.size - offset)
-                        stream.write(body, offset, count)
-                        offset += count
+                    formParts(params, guard) { part ->
+                        var offset = 0
+                        while (offset < part.size) {
+                            guard.check()
+                            val count = minOf(8192, part.size - offset)
+                            stream.write(part, offset, count)
+                            offset += count
+                        }
                     }
                 }
             }
@@ -177,7 +214,9 @@ class CloudClient(private val baseUrl: String) {
     fun uploadData(taskId: Long, runCount: Long, device: String, resourceId: String,
                    recordKey: String, dataJson: String, sourceWord: String,
                    guard: TaskCallGuard, sourceUrl: String = ""): JSONObject {
+        guard.check()
         validateTaskSourceUrl(sourceUrl)
+        require(dataJson.toByteArray(Charsets.UTF_8).size <= MAX_UPLOAD_DATA_BYTES) { "上传 JSON 超过 20 MiB" }
         return callGuarded("Task.UploadData", mapOf(
             "taskId" to taskId.toString(), "runCount" to runCount.toString(), "device" to device,
             "resourceId" to resourceId, "recordKey" to recordKey, "data" to dataJson, "sourceWord" to sourceWord,

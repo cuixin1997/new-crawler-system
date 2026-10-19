@@ -131,7 +131,7 @@ object HookRegistry {
             require(path.startsWith("/") && path.length <= 1024 && path.none { it.isWhitespace() || it == '?' || it == '#' }) {
                 "HOOK path 必须是以 / 开头的精确 URL 路径"
             }
-            require(max in 1..2L * 1024 * 1024) { "HOOK maxBodyBytes 必须在 1~2097152 之间" }
+            require(max in 1..20L * 1024 * 1024) { "HOOK maxBodyBytes 必须在 1~20971520 之间" }
             rules.put(JSONObject().put("host", host).put("path", path).put("maxBodyBytes", max))
         }
         return JSONObject().put("package", app).put("rules", rules)

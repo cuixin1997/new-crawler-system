@@ -4,7 +4,7 @@ import json
 from urllib.parse import urlsplit
 
 
-MAX_UPLOAD_BYTES = 256 * 1024
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _MAX_ID = (1 << 63) - 1
 _STATUSES = ("", "pending", "running", "success", "fail")
 
@@ -160,7 +160,7 @@ class NativeTasks:
             raise TypeError("上传 data 必须是 dict 或 list")
         encoded = _json(data)
         if len(encoded.encode("utf-8")) > MAX_UPLOAD_BYTES:
-            raise ValueError("上传 JSON 不能超过 256 KiB")
+            raise ValueError("上传 JSON 不能超过 20 MiB")
         result = _object(self._ctx.uploadTaskData(encoded, resource_id, record_key, source_word, source_url), "upload")
         confirmed = result.get("confirmed") is True
         skipped = (result.get("duplicate") is True and result.get("skipped") is True
@@ -179,7 +179,7 @@ class NativeTasks:
         data = response.get("body")
         if isinstance(data, str):
             if len(data.encode("utf-8")) > MAX_UPLOAD_BYTES:
-                raise ValueError("拦截响应 JSON 不能超过 256 KiB")
+                raise ValueError("拦截响应 JSON 不能超过 20 MiB")
             try:
                 data = json.loads(data, parse_constant=_reject_constant)
             except (ValueError, TypeError):

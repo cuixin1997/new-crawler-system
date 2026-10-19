@@ -323,7 +323,7 @@ public final class CollectionTest {
         denied(400,()->CollectionStore.notifyEvent("worker","worker-token","phone",2,1,"arbitrary","app.one","account"));
         denied(409,()->CollectionStore.notifyEvent("worker","worker-token","phone",2,99,"cooldown","app.one","account"));
         denied(400,()->upload(2,1,"","k","\"scalar\"",""));
-        denied(400,()->upload(2,1,"","k","{\"v\":\""+"中".repeat(90000)+"\"}",""));
+        denied(400,()->upload(2,1,"","k","{\"v\":\""+"中".repeat(7_000_000)+"\"}",""));
         denied(400,()->upload(2,1,"","x".repeat(129),"{}",""));
         // Old business clients omit new policy fields; editing the name must preserve dedupe policy.
         long bizId=n(Db.cell("SELECT id FROM crawler_business WHERE code='detailbiz'"));
@@ -410,6 +410,22 @@ public final class CollectionTest {
         check(Boolean.TRUE.equals(detail(4,1,"P","otherbiz",0,"after-delete").get("collected")),"Deleting task deleted permanent dedup marker");
         check(Db.cell("SELECT id FROM crawler_task WHERE id=?",canonical)==null,"Deleted shared task recreated");
         check(!Db.transaction,"Transaction leaked");
+        // The business limit measures raw JSON UTF-8 bytes, at every task level.
+        CollectorDelivery.queueMode="fixed";CollectorDelivery.fixedQueue="captured";
+        int maxData=20*1024*1024;
+        check(new Task().getRules().get("uploaddata").stream().filter(p->p.name.equals("data")).findFirst().orElseThrow().max==maxData,"API data rule differs from 20MiB");
+        String ascii="{\"v\":\""+"x".repeat(maxData-8)+"\"}";
+        check(ascii.getBytes(java.nio.charset.StandardCharsets.UTF_8).length==maxData,"ASCII fixture is not exactly 20MiB");
+        check(Boolean.TRUE.equals(upload(10,1,"","limit-ascii",ascii,"").get("confirmed")),"Exactly 20MiB ASCII JSON rejected");
+        int beforeOversize=Db.statements;
+        denied(400,()->upload(10,1,"","limit-ascii-over",ascii+" ",""));
+        check(Db.statements==beforeOversize,"Oversized ASCII reached DB or reserved a delivery");
+        String unicode="{\"v\":\""+"汉".repeat((maxData-8)/3)+"\"}";
+        check(unicode.getBytes(java.nio.charset.StandardCharsets.UTF_8).length==maxData,"Chinese fixture is not exactly 20MiB");
+        check(Boolean.TRUE.equals(upload(11,1,"","limit-unicode",unicode,"").get("confirmed")),"Exactly 20MiB Chinese JSON rejected");
+        beforeOversize=Db.statements;
+        denied(400,()->upload(11,1,"","limit-unicode-over",unicode+" ",""));
+        check(Db.statements==beforeOversize,"20MiB+1 UTF-8 bytes reached DB");
         check("login".equals(AuthManager.effective("Task.UploadData").get("access")),"Upload is not login-only");
         System.out.println("Collection builtins checks passed: "+checks+"; production APIs/TaskManager/AuthManager + real bound SQLite SQL + fake MQ; no live DB/network");
     }

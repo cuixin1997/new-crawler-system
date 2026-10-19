@@ -18,7 +18,7 @@ import java.util.UUID;
 
 /** Immutable, process-local rules; the only disk data is a validated configuration snapshot. */
 final class HookRules {
-    static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
+    static final int MAX_BODY_BYTES = 20 * 1024 * 1024;
     static final int MAX_CONFIG_BYTES = 256 * 1024;
     static final int MAX_RULES = 256;
 

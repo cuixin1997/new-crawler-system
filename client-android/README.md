@@ -42,7 +42,7 @@ def initialize(ctx):
 ```
 
 - `HOOK` 可省略或设为 `None`，保留旧版全流量模式；声明对象时脚本能力必须勾选 `hook`。`rules=[]` 明确关闭该目标的采集。
-- `host` 空表示任意主机，非空时精确匹配（忽略大小写）；`path` 精确匹配 URL 的原始路径，区分大小写，不包含查询参数。单个目标合并后最多 256 条规则，`maxBodyBytes` 是 1~2097152 的整数。
+- `host` 空表示任意主机，非空时精确匹配（忽略大小写）；`path` 精确匹配 URL 的原始路径，区分大小写，不包含查询参数。单个目标合并后最多256条规则，`maxBodyBytes` 是1~20971520的整数（原始响应最多20 MiB）。未显式提高的规则仍沿用原值。
 - `initialize(ctx)` 可省略，按当前执行器进程、业务与包版本执行；`ctx` 只提供 `log`、`getBizCode`。它不能执行抓取循环，15 秒未返回会阻止继续运行任务，直到旧初始化线程实际退出。
 - `app.py` 继续导出 `TaskClass`，`BaseTask.setup/run/teardown` 仍按每次任务执行。
 
@@ -165,7 +165,7 @@ if capture is not None:
 `params` 必须是字典，与后端自动写入的 `detail_id` 合并后的 JSON 不超过 4000 字；`params.detail_id` 若显式提供必须与方法参数一致。
 `requestedLevel` 固定为 2；新建任务的 `level` 为 2。若资源已由根任务或一级任务采集，返回原任务的实际 `level=0/1`，
 以及 `collected=True/duplicate=True/scheduled=False`，不会重新创建详情任务。原任务已删除时，采集标记仍保留，返回的历史 `taskId` 不保证仍可查询。
-上传 JSON 的 UTF-8 大小最多 256 KiB，拒绝 NaN/Infinity 和不可 JSON 序列化的对象。`source_word` 是业务传入的来源词，
+上传 JSON 的 UTF-8 大小最多20 MiB（20,971,520字节），拒绝 NaN/Infinity 和不可 JSON 序列化的对象。只有上传接口的表单传输预算扩大到64 MiB，为URL编码预留余量，不能因此上传64 MiB业务数据。`source_word` 是业务传入的来源词，
 不会由执行器猜测或从账号配置中提取。`BaseTask` 同时提供初始元数据 `run_count/level/parent_task_id`；改变 Python 属性不会改变原生绑定的执行身份。
 旧后端缺少 `runCount` 时新写接口会明确失败，不会猜测执行轮次为 1。
 

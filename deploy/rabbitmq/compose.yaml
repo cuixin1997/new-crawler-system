@@ -1,0 +1,32 @@
+services:
+  rabbitmq_CHaE:
+    image: rabbitmq:${VERSION}-management-alpine
+    # container_name: ${CONTAINER_NAME}
+    deploy:
+      resources:
+        limits:
+          cpus: ${CPUS}
+          memory: ${MEMORY_LIMIT}
+    hostname: bt-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      # Keep RabbitMQ 3.13's 128 MiB allowance for data plus message metadata/escaping.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "-rabbit max_message_size 134217728"
+    ports:
+      - "${HOST_IP}:${RABBITMQ_PORT}:5672"
+      - "${HOST_IP}:${RABBITMQ_WEB_PORT}:15672"
+    volumes:
+      - ${APP_PATH}/data:/var/lib/rabbitmq
+      - ${APP_PATH}/logs:/var/log/rabbitmq
+      - ${APP_PATH}/plugin:/plugin
+    command: sh -c "cp /plugin/rabbitmq_delayed_message_exchange-3.13.0.ez /plugins/ && cd /plugins/ && rabbitmq-plugins enable rabbitmq_delayed_message_exchange && rabbitmq-server"
+    restart: always
+    labels:
+      createdBy: "bt_apps"
+    networks:
+      - baota_net
+
+networks:
+  baota_net:
+    external: true
