@@ -207,8 +207,10 @@ public final class CollectionTest {
         check(n(Db.cell("SELECT COUNT(*) FROM crawler_collection_source"))==2,"Many-to-many source lost");
         check(n(detail(4,1,"P","otherapp",0,"b").get("taskId"))!=canonical,"APP namespaces collide");
         check(n(detail(4,1,"P","othertype",0,"b").get("taskId"))!=canonical,"Resource types collide");
-        denied(400,()->detail(1,1,"R","detailbiz",0,"a"));
-        check(Boolean.TRUE.equals(detail(1,1,"R","detailbiz",2,"a").get("created")),"Root explicit level1 parent rejected");
+        Map<String,Object> rootDetail=detail(1,1,"R","detailbiz",0,"a");
+        check(Boolean.TRUE.equals(rootDetail.get("created"))&&n(rootDetail.get("level"))==1&&n(rootDetail.get("parentTaskId"))==1,"Root must create direct level1 detail");
+        Map<String,Object> oldRoute=detail(1,1,"R","detailbiz",2,"a");
+        check(Boolean.TRUE.equals(oldRoute.get("duplicate"))&&n(oldRoute.get("level"))==1&&n(oldRoute.get("requestedLevel"))==2,"Uncollected level1 resource must be reused across old level2 route");
         denied(400,()->detail(1,1,"bad-parent","detailbiz",4,"a"));
         denied(400,()->CollectionStore.createDetail("worker","worker-token","phone",2,1,"P","detailbiz",0,"a","{\"detail_id\":\"Q\"}",""));
         running(canonical,1);denied(400,()->detail(canonical,1,"no-level3","detailbiz",0,"a"));
@@ -287,8 +289,10 @@ public final class CollectionTest {
         Map<String,Object> pendingReuse=(Map<String,Object>)new Request("worker","taskId",pending,"device","phone").pull();
         check(Boolean.TRUE.equals(pendingReuse.get("reused"))&&"success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=?",pending)),"Pending canonical task collected again");
         new Request("alice","id",pending).run();
+        Db.execute("UPDATE crawler_task SET status='success' WHERE id=2");
         Map<String,Object> claimed=(Map<String,Object>)new Request("worker","taskId",pending,"device","phone").pull();
         check(Boolean.TRUE.equals(claimed.get("claimed"))&&n(((Map<?,?>)claimed.get("task")).get("runCount"))==1,"Explicit rerun/Pull runCount lost");
+        running(2,1);
         // Source query cannot expose another owner's foreign params or unauthorized source relationships.
         Map<String,Object> visible=CollectionStore.sources("alice","alice-token",canonical,0,100);
         check(items(visible).stream().allMatch(s->n(s.get("rootTaskId"))==1),"Foreign source relationship leaked");
@@ -427,6 +431,30 @@ public final class CollectionTest {
         denied(400,()->upload(11,1,"","limit-unicode-over",unicode+" ",""));
         check(Db.statements==beforeOversize,"20MiB+1 UTF-8 bytes reached DB");
         check("login".equals(AuthManager.effective("Task.UploadData").get("access")),"Upload is not login-only");
+        // HTTP and WS share the exact same atomic dependency-aware claim.
+        task(2000,0,0,"detailbiz","alice","phone",1,"running");
+        Db.execute("INSERT INTO crawler_task_executor(task_id,username) VALUES(2000,'worker')");
+        Map<String,Object> delayed=CollectionStore.createDetail("worker","worker-token","phone",2000,1,"WAIT","detailbiz",0,"word","{\"_wait_task_id\":999,\"_wait_run_count\":999}","");
+        long delayedId=n(delayed.get("taskId"));
+        Map<String,Object> delayedParams=Json.readMap((String)Db.cell("SELECT params FROM crawler_task WHERE id=?",delayedId));
+        check(n(delayedParams.get("_wait_task_id"))==2000&&n(delayedParams.get("_wait_run_count"))==1,"Caller overrode server dependency");
+        var claim=TaskManager.class.getDeclaredMethod("claimTask",long.class,String.class,int.class);claim.setAccessible(true);
+        for(String state:List.of("running","pending","fail")){
+            Db.execute("UPDATE crawler_task SET status=? WHERE id=2000",state);
+            check(Boolean.FALSE.equals(TaskManager.pullTask("worker",delayedId,"phone").get("claimed")),"HTTP child ran before producer success: "+state);
+            check(Boolean.FALSE.equals(claim.invoke(null,delayedId,"phone",0)),"WS child ran before producer success: "+state);
+        }
+        Db.execute("UPDATE crawler_task SET status='success',run_count=0 WHERE id=2000");
+        check(Boolean.FALSE.equals(claim.invoke(null,delayedId,"phone",0)),"Old successful run released new child");
+        Db.execute("UPDATE crawler_task SET run_count=1,enabled=0 WHERE id=2000");
+        check(Boolean.FALSE.equals(claim.invoke(null,delayedId,"phone",0)),"Disabled producer released child");
+        Db.execute("UPDATE crawler_task SET enabled=1 WHERE id=2000");
+        check(Boolean.TRUE.equals(TaskManager.pullTask("worker",delayedId,"phone").get("claimed")),"Successful root did not release level1");
+        check(Boolean.FALSE.equals(claim.invoke(null,delayedId,"second-phone",0)),"Concurrent device claimed same detail");
+        // Legacy explicit root -> first-level group -> second-level remains supported.
+        running(2000,2);task(2010,2000,1,"detailbiz","alice","phone",1,"success");
+        Map<String,Object> legacyNew=detail(2000,2,"OLD-ROUTE","detailbiz",2010,"word");
+        check(n(legacyNew.get("level"))==2&&n(legacyNew.get("parentTaskId"))==2010,"Explicit legacy parent no longer creates level2");
         System.out.println("Collection builtins checks passed: "+checks+"; production APIs/TaskManager/AuthManager + real bound SQLite SQL + fake MQ; no live DB/network");
     }
 }

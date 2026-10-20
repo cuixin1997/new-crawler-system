@@ -158,7 +158,7 @@ if capture is not None:
 |---|---|
 | `list(biz_code="", level=None, status="", cursor=0, limit=100)` | 一页 `{items,nextCursor,hasMore}`；空业务编码使用当前业务，`status` 支持空/pending/running/success/fail；每页 1~100 条 |
 | `iter(...)` | 使用与 `list` 相同的筛选参数，逐页 yield 各任务；检测游标停滞，不能用“空列表成功”掩盖接口错误 |
-| `create_detail(detail_id, parent_id=None, biz_code="", name="", params=None, source_word="")` | 返回 `taskId/created/duplicate/detailId/level/requestedLevel/parentTaskId/collected/scheduled`；空业务编码继承上级业务，当前一级任务默认以自己为父，跟任务须明确选择其一级下级，二级任务不能再创建；业务资源去重开启时复用已登记资源并增加来源关联，关闭时同父级/业务/详情 ID 幂等 |
+| `create_detail(detail_id, parent_id=None, biz_code="", name="", params=None, source_word="")` | 返回 `taskId/created/duplicate/detailId/level/requestedLevel/parentTaskId/collected/scheduled`；空业务编码继承上级业务，跟任务默认创建直属一级，一级默认创建自己的二级；跟任务显式指定自己的一级子任务仍兼容二级创建；新任务等待来源轮次成功，二级不能再创建；按业务配置复用资源并增加来源，或同父级/业务/详情 ID 幂等 |
 | `upload(data, *, record_key, resource_id="", source_word="", source_url="")` | 按业务原样提交 `dict/list`，由后端发布到 RabbitMQ 并确认；业务的资源去重策略决定是否要求 `resource_id`。URL 队列模式要求本条记录的来源 URL，固定模式的旧调用可省略；`record_key` 必填且重试不能更换 |
 | `upload_capture(capture, *, record_key, resource_id="", source_word="", source_url="")` | 从同一次 HOOK 事件取 `request.url` 和 JSON `response.body`；只上传正文对象/数组，不把请求头或响应头一起发送。省略、截断或非 JSON 正文会报错；显式来源 URL 与事件的规范接口地址不一致会报错 |
 

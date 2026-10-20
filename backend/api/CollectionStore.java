@@ -197,20 +197,26 @@ final class CollectionStore {
             throw new ApiException("params.detail_id 与 detailId 冲突");
         }
         parameters.put("detail_id", detail);
-        String paramsJson = Json.write(parameters);
-        if (paramsJson.length() > 4000) throw new ApiException("params 上限 4000 字符");
         return locked(username, token, true, () -> {
             Map<String, Object> source = requireAssigned(username, device, sourceTaskId, runCount);
             int level = (int) number(source.get("level"));
-            if (level != 0 && level != 1) throw new ApiException("只有0/1级任务可创建二级详情任务");
-            long parentId = parentTaskId > 0 ? parentTaskId : (level == 1 ? sourceTaskId : 0);
-            if (parentId <= 0 || (level == 1 && parentId != sourceTaskId)) throw new ApiException("须指定当前来源下的一级父任务");
+            if (level != 0 && level != 1) throw new ApiException("只有0/1级任务可创建下级详情任务");
+            long parentId = parentTaskId > 0 ? parentTaskId : sourceTaskId;
+            if (level == 1 && parentId != sourceTaskId) throw new ApiException("须使用当前来源任务作为父任务");
             Map<String, Object> parent = requireTask(parentId);
             requireAccess(parent, username);
-            if (number(parent.get("level")) != 1 || number(parent.get("enabled")) != 1
-                    || (level == 0 && number(parent.get("parent_id")) != sourceTaskId)) {
-                throw new ApiException("parentTaskId 必须为当前来源的已启用一级任务");
+            boolean direct = parentId == sourceTaskId;
+            if (number(parent.get("enabled")) != 1 || (!direct && (level != 0
+                    || number(parent.get("level")) != 1 || number(parent.get("parent_id")) != sourceTaskId))) {
+                throw new ApiException("parentTaskId 必须为当前来源或其已启用一级子任务");
             }
+            int detailLevel = (int) number(parent.get("level")) + 1;
+            // Server-owned dependency: registering a child never lets another device
+            // start it before the list-producing run has completed successfully.
+            parameters.put("_wait_task_id", sourceTaskId);
+            parameters.put("_wait_run_count", runCount);
+            String paramsJson = Json.write(parameters);
+            if (paramsJson.length() > 4000) throw new ApiException("params 上限 4000 字符（含调度字段）");
             String biz = requestedBiz.isEmpty() ? text(parent.get("biz_code")) : requestedBiz;
             requireBiz(biz);
             Map<String, Object> policy = policy(biz);
@@ -223,8 +229,8 @@ final class CollectionStore {
             boolean collected = resource != null && number(resource.get("collected")) == 1;
             boolean exists = taskId > 0 && Db.cell("SELECT id FROM crawler_task WHERE id = ?", taskId) != null;
             Map<String, Object> existingTask = exists ? requireTask(taskId) : null;
-            if (!collected && exists && number(existingTask.get("level")) != 2) {
-                throw new ApiException(409, "资源已有非二级采集任务，须由原任务完成或重试上传");
+            if (!collected && exists && number(existingTask.get("level")) == 0) {
+                throw new ApiException(409, "资源已有跟任务，须由原任务完成或重试上传");
             }
             boolean created = false;
             if (!collected && !exists) {
@@ -232,11 +238,11 @@ final class CollectionStore {
                         || number(Db.cell("SELECT COUNT(*) FROM crawler_task")) >= 10000) {
                     throw new ApiException(409, "任务数量已达派生上限");
                 }
-                String finalName = taskName.isEmpty() ? text(parent.get("name")) + "-L2" : taskName;
+                String finalName = taskName.isEmpty() ? text(parent.get("name")) + "-L" + detailLevel : taskName;
                 if (finalName.length() > 128) finalName = finalName.substring(0, 128);
                 taskId = number(Db.execute("INSERT INTO crawler_task (name,biz_code,level,parent_id,params,submitter,"
-                        + "interval_seconds,timeout_seconds,enabled,status,created_at,next_run_at) VALUES (?,?,2,?,?,?,0,?,1,'pending',?,?)",
-                        finalName, biz, parentId, paramsJson, text(parent.get("submitter")),
+                        + "interval_seconds,timeout_seconds,enabled,status,created_at,next_run_at) VALUES (?,?,?,?,?,?,0,?,1,'pending',?,?)",
+                        finalName, biz, detailLevel, parentId, paramsJson, text(parent.get("submitter")),
                         Math.max(10, number(parent.get("timeout_seconds"))), now(), now()).get("insertId"));
                 if (resource == null) insertResource(key, app, type, detail, taskId, true);
                 else {
@@ -246,8 +252,8 @@ final class CollectionStore {
                 created = true;
             }
             addSource(key, taskId, source, parentId, word);
-            return map("taskId", taskId, "created", created, "duplicate", !created, "detailId", detail, "level", existingTask == null ? 2 : number(existingTask.get("level")),
-                    "requestedLevel", 2, "parentTaskId", existingTask == null ? parentId : number(existingTask.get("parent_id")),
+            return map("taskId", taskId, "created", created, "duplicate", !created, "detailId", detail, "level", existingTask == null ? detailLevel : number(existingTask.get("level")),
+                    "requestedLevel", detailLevel, "parentTaskId", existingTask == null ? parentId : number(existingTask.get("parent_id")),
                     "collected", collected, "sourceParentTaskId", parentId, "scheduled", created);
         });
     }

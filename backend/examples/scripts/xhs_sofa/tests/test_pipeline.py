@@ -69,7 +69,7 @@ class Context:
 
 
 class PipelineTests(unittest.TestCase):
-    def execute(self, params, events, *, reached=True, tasks=None, level=1, stats=None):
+    def execute(self, params, events, *, reached=True, tasks=None, level=0, stats=None):
         ctx = Context(params, level=level)
         task = app.TaskClass(ctx)
         task._native_tasks = tasks or Tasks()
@@ -225,7 +225,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_internal_group_finishes_without_accessing_ui_or_hook(self):
         task = app.TaskClass(Context({"action": "detail_group", "_xhs_detail_group": 1,
-                                      "_source_task_id": 100}))
+                                      "_source_task_id": 100}, level=1))
         self.assertEqual(task.run(), {"action": "detail_group", "parent_task_id": 100})
 
     def test_invalid_dispatch_options_fail_before_page_access(self):

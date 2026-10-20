@@ -120,7 +120,7 @@ class NativeTasks:
             cursor = page["nextCursor"]
 
     def create_detail(self, detail_id, parent_id=None, biz_code="", name="", params=None, source_word=""):
-        """请求二级详情任务；已采集资源可能复用原层级任务，上级与去重策略由后端确认。"""
+        """创建下一级详情，等待来源任务成功；资源复用保留已有任务的实际层级。"""
         _text(detail_id, "detail_id", 256, required=True)
         _text(biz_code, "biz_code", 64)
         _text(name, "name", 128)
@@ -136,13 +136,15 @@ class NativeTasks:
         if len(encoded) > 4000:
             raise ValueError("详情任务 params JSON 不能超过 4000 字")
         result = _object(self._ctx.createDetailTask(detail_id, parent, biz_code, name, encoded, source_word), "create_detail")
+        source_level = int(self._ctx.getLevel())
+        expected_level = 1 if source_level == 0 and parent in (0, int(self._ctx.getTaskId())) else 2
         actual_level = result.get("level")
         created = result.get("created")
         reused = result.get("duplicate") is True or result.get("collected") is True
         if (type(result.get("taskId")) is not int or not 0 < result["taskId"] <= _MAX_ID
                 or type(actual_level) is not int or actual_level not in (0, 1, 2)
-                or type(result.get("requestedLevel")) is not int or result["requestedLevel"] != 2
-                or type(created) is not bool or (created and actual_level != 2)
+                or type(result.get("requestedLevel")) is not int or result["requestedLevel"] != expected_level
+                or type(created) is not bool or (created and actual_level != expected_level)
                 or (not created and not reused)):
             raise RuntimeError("创建详情任务返回了无效的任务编号或层级")
         return result

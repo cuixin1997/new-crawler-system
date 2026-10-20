@@ -596,13 +596,36 @@ public final class TaskManager {
 
     /** 原子认领任务给设备（status<>'running' 守卫，防 WS 推送与 HTTP 拉取双抢）。成功返回 true */
     private static boolean claimTask(long id, String deviceName, int prevRunCount) {
-        Map<String, Object> upd = Db.execute(
-                "UPDATE crawler_task SET status = 'running', device_name = ?, run_count = ?,"
-                        + " last_run_at = ?, last_status = '', last_message = '' WHERE id = ?"
-                        + " AND enabled = 1 AND status <> 'running' AND next_run_at <= ?"
-                        + " AND (interval_seconds > 0 OR status = 'pending')",
-                deviceName, prevRunCount + 1, now(), id, now());
-        return asLong(upd.get("affectedRows")) == 1;
+        // The single shared DB connection is also the serialization boundary for
+        // dependency inspection and the claim. Parent completion/retry cannot
+        // interleave between these statements in this server.
+        synchronized (Db.class) {
+            List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", id);
+            if (rows.isEmpty() || !dependencyReady(rows.get(0))) return false;
+            Map<String, Object> upd = Db.execute(
+                    "UPDATE crawler_task SET status = 'running', device_name = ?, run_count = ?,"
+                            + " last_run_at = ?, last_status = '', last_message = '' WHERE id = ?"
+                            + " AND enabled = 1 AND status <> 'running' AND next_run_at <= ?"
+                            + " AND (interval_seconds > 0 OR status = 'pending') AND run_count = ?",
+                    deviceName, prevRunCount + 1, now(), id, now(), prevRunCount);
+            return asLong(upd.get("affectedRows")) == 1;
+        }
+    }
+
+    /** Optional dependency on a successful producer run; old tasks keep their behavior. */
+    private static boolean dependencyReady(Map<String, Object> row) {
+        Map<String, Object> params;
+        try { params = Json.readMap(str(row.get("params")).isEmpty() ? "{}" : str(row.get("params"))); }
+        catch (RuntimeException invalid) { return false; }
+        if (!params.containsKey("_wait_task_id") && !params.containsKey("_wait_run_count")) return true;
+        Object id = params.get("_wait_task_id"), run = params.get("_wait_run_count");
+        if (!(id instanceof Long || id instanceof Integer) || !(run instanceof Long || run instanceof Integer)
+                || asLong(id) <= 0 || asLong(run) <= 0 || asLong(id) == asLong(row.get("id"))) return false;
+        List<Map<String, Object>> parents = Db.query("SELECT enabled,status,run_count FROM crawler_task WHERE id = ?", asLong(id));
+        if (parents.isEmpty()) return false;
+        Map<String, Object> parent = parents.get(0);
+        return asInt(parent.get("enabled")) == 1 && "success".equals(str(parent.get("status")))
+                && asLong(parent.get("run_count")) >= asLong(run);
     }
 
     /** 执行超时清扫：running 且超过 timeout_seconds 无回应的判失败（间隔任务自动重排） */
@@ -757,6 +780,12 @@ public final class TaskManager {
             return out;
         }
         long t = now();
+        if (!dependencyReady(row)) {
+            out.put("claimed", false);
+            out.put("reason", "等待上级任务成功完成");
+            out.put("status", str(row.get("status")));
+            return out;
+        }
         boolean due = !"running".equals(str(row.get("status"))) && asLong(row.get("next_run_at")) <= t
                 && (asLong(row.get("interval_seconds")) > 0 || "pending".equals(str(row.get("status"))));
         if (!due) {

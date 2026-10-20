@@ -226,6 +226,58 @@ class ActionDispatchTests(unittest.TestCase):
 
 
 class PageStopTests(unittest.TestCase):
+    def test_cancelled_gesture_is_retried_and_eventual_end_is_required(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        ctx.ui.dump.side_effect = [json.dumps([{"text": "搜索结果"}])] * 5 + [
+            json.dumps([{"text": "没有更多了"}], ensure_ascii=False)]
+        ctx.ui.scroll_down.side_effect = [False, True]
+        with mock.patch("pages.search.time.sleep"):
+            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(max_scrolls=3)
+        self.assertEqual((reached, scrolls), (True, 1))
+        self.assertEqual(ctx.ui.scroll_down.call_count, 2)
+
+    def test_repeated_cancelled_gestures_do_not_look_like_bottom(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        ctx.ui.dump.return_value = json.dumps([{"text": "搜索结果"}])
+        ctx.ui.scroll_down.return_value = False
+        with mock.patch("pages.search.time.sleep"), self.assertRaisesRegex(RuntimeError, "连续3次"):
+            SearchPage(app.TaskClass(ctx)).scroll_to_bottom(max_scrolls=3)
+        self.assertEqual(ctx.ui.scroll_down.call_count, 3)
+
+    def test_final_response_after_uncertain_gesture_can_confirm_end(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        ctx.ui.dump.return_value = json.dumps([{"text": "搜索结果"}])
+        ctx.ui.scroll_down.return_value = False
+        session = mock.Mock(keyword="")
+        session.reached_end.side_effect = [False, True]
+        with mock.patch("pages.search.time.sleep"):
+            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(session, max_scrolls=3)
+        self.assertEqual((reached, scrolls), (True, 0))
+        self.assertEqual(ctx.ui.scroll_down.call_count, 1)
+
+    def test_high_density_header_can_delegate_click_to_parent(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        ctx.ui.dump.return_value = json.dumps([
+            {"class": "android.widget.FrameLayout", "bounds": "[0,0][1440,3200]"},
+            {"text": "沙发", "class": "android.widget.TextView", "clickable": False,
+             "bounds": "[80,350][1200,470]"},
+            {"text": "综合"}, {"text": "最新"},
+        ], ensure_ascii=False)
+        self.assertTrue(SearchPage(app.TaskClass(ctx))._has_result_header("沙发"))
+
+    def test_keyword_in_input_or_card_does_not_prove_result_page(self):
+        for node in (
+            {"text": "沙发", "class": "android.widget.EditText", "clickable": True,
+             "bounds": "[80,100][1200,200]"},
+            {"text": "沙发", "class": "android.widget.TextView", "clickable": True,
+             "bounds": "[80,900][1200,1100]"},
+        ):
+            ctx = RunnableContext({"keyword": "沙发"})
+            ctx.ui.dump.return_value = json.dumps([
+                {"bounds": "[0,0][1440,3200]"}, node, {"text": "综合"}, {"text": "最新"},
+            ], ensure_ascii=False)
+            self.assertFalse(SearchPage(app.TaskClass(ctx))._has_result_header("沙发"))
+
     def test_account_logout_and_rate_limit_stop_page_work(self):
         cases = (
             ([{"text": "账号已下线"}], AccountLoggedOutError),

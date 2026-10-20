@@ -120,6 +120,22 @@ class NativeTasksTests(unittest.TestCase):
                 self.assertEqual(2, result["requestedLevel"])
                 self.assertIs(False, result["scheduled"])
 
+    def test_root_creates_level_one_and_explicit_old_group_still_creates_level_two(self):
+        self.ctx.getLevel = lambda: 0
+        for parent, requested in ((None, 1), (7, 1), (99, 2)):
+            response = {"taskId": 42, "created": True, "level": requested, "requestedLevel": requested}
+            self.ctx.createDetailTask = lambda *args: json.dumps(response)
+            self.assertEqual(requested, self.tasks.create_detail("note-1", parent_id=parent)["level"])
+        self.ctx.createDetailTask = lambda *args: json.dumps({"taskId": 42, "created": True, "level": 2, "requestedLevel": 2})
+        with self.assertRaisesRegex(RuntimeError, "层级"):
+            self.tasks.create_detail("note-1")
+
+    def test_root_reuses_existing_level_two_task_without_resetting_it(self):
+        self.ctx.getLevel = lambda: 0
+        self.ctx.createDetailTask = lambda *args: json.dumps({"taskId": 42, "created": False, "duplicate": True,
+                                                             "collected": True, "level": 2, "requestedLevel": 1})
+        self.assertEqual(2, self.tasks.create_detail("note-1")["level"])
+
     def test_detail_response_cannot_mislabel_a_created_task_or_unconfirmed_reuse(self):
         valid = {"taskId": 42, "created": True, "duplicate": False, "level": 2, "requestedLevel": 2}
         for changes in ({"level": 0}, {"level": 1}, {"requestedLevel": 1}, {"requestedLevel": True},

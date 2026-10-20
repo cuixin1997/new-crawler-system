@@ -87,11 +87,11 @@ class XhsSofaTask(BaseTask):
         if action == "search" and mode not in ("auto", "guided", "manual"):
             raise ValueError("mode 只能是 auto、guided 或 manual")
 
-        spawn_details = self.params.get("spawn_details", action in ("search", "user") and self.level < 2)
+        spawn_details = self.params.get("spawn_details", action in ("search", "user") and self.level == 0)
         if not isinstance(spawn_details, bool):
             raise ValueError("spawn_details 必须是 true 或 false")
-        if spawn_details and (action not in ("search", "user") or self.level not in (0, 1)):
-            raise ValueError("只有0/1级搜索或用户列表任务可以派生笔记详情")
+        if spawn_details and (action not in ("search", "user") or self.level != 0):
+            raise ValueError("只有跟任务的搜索或用户列表可以派生一级笔记详情；一级任务不再派生")
         source_word = target if action == "search" else self.params.get("source_word", "")
         if not isinstance(source_word, str) or len(source_word) > 256:
             raise ValueError("source_word 必须是不超过256字的字符串")

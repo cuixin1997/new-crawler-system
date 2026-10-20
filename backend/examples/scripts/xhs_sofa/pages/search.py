@@ -161,6 +161,7 @@ class SearchPage:
                 time.sleep(0.3)
 
         slides = 0
+        gesture_failures = 0
         while True:
             nodes = read_ui_nodes(self.task)
             if self._is_at_bottom(nodes) or (session is not None and session.reached_end(SEARCH)):
@@ -169,12 +170,15 @@ class SearchPage:
             if slides >= limit or self.task.timeout_reached() or self.task.remaining_seconds() <= 5:
                 self.task.log("搜索结果未确认到底，已滚动 %d 次" % slides)
                 return False, slides
-            if not self.task.ui.scroll_down():
+            moved = self.task.ui.scroll_down()
+            if not moved:
                 # 手势可能正好被安全验证页面打断，重新读取页面给出真实原因。
                 time.sleep(0.4)
                 read_ui_nodes(self.task)
-                raise RuntimeError("搜索结果页无法继续滚动")
-            slides += 1
+                gesture_failures += 1
+            else:
+                slides += 1
+                gesture_failures = 0
             if session is not None:
                 session.collect_for(2)
             else:
@@ -183,8 +187,14 @@ class SearchPage:
             if self._is_at_bottom(nodes) or (session is not None and session.reached_end(SEARCH)):
                 self.task.log("搜索结果已确认到底，共滚动 %d 次" % slides)
                 return True, slides
+            if not moved:
+                if gesture_failures >= 3:
+                    raise RuntimeError("搜索结果页连续3次触屏滑动未完成，未确认到底；请检查当前窗口和无障碍状态")
+                self.task.log("触屏滑动未完成，正在重试（%d/3），继续检查分页响应" % gesture_failures)
+                continue
             if slides % 20 == 0:
-                self.task.log("搜索结果已滚动 %d 次，继续采集分页" % slides)
+                self.task.log("搜索结果已滚动 %d 次，已解析笔记 %d 条，继续采集分页" %
+                              (slides, len(session.notes()) if session is not None else 0))
 
     @staticmethod
     def _is_at_bottom(nodes):
@@ -209,11 +219,11 @@ class SearchPage:
             self.task.log("搜索结果未解析，尝试切换排序：%s" % label)
             session.collect_for(8)
             if session.has_parsed(SEARCH):
-                self.task.log("排序切换后已解析沙发搜索响应")
+                self.task.log("排序切换后已解析当前关键词搜索响应")
                 return True
             if session.hit_count(SEARCH) > before:
                 self.task.log("排序切换产生搜索镜像，但正文仍未解析")
-        self.task.log("最多两次排序切换后仍未解析沙发搜索响应")
+        self.task.log("最多两次排序切换后仍未解析当前关键词搜索响应")
         return False
 
     def _first_editable(self):
@@ -227,14 +237,22 @@ class SearchPage:
         if not keyword:
             return False
         nodes = read_ui_nodes(self.task)
+        height = max((rect[3] for node in nodes if isinstance(node, dict)
+                      if (rect := _node_bounds(node))), default=0)
+        texts = {str(node.get("text") or "").strip() for node in nodes if isinstance(node, dict)}
+        result_tabs = len(texts.intersection(("综合", "最新", "最热", "图文", "视频", "用户", "商品"))) >= 2
         for node in nodes:
-            if (node.get("text") != keyword or not node.get("clickable")
-                    or "TextView" not in (node.get("class") or "")):
+            if not isinstance(node, dict):
+                continue
+            if (str(node.get("text") or node.get("desc") or "").strip() != keyword
+                    or "EditText" in (node.get("class") or "")):
                 continue
             # 结果页顶部关键词在 DFS 中可能很靠后（MuMu 实测第 96 个节点），
             # 因此查完整 dump，再用屏幕上方 bounds 排除正文卡片的同名文本。
-            coords = re.findall(r"-?\d+", node.get("bounds") or "")
-            if len(coords) == 4 and 0 <= int(coords[1]) < 300:
+            # 按当前窗口高度定位顶部，兼容高密度屏和由父节点承接点击的标题。
+            # 编辑框/正文同名卡片不能单独证明已进入搜索结果。
+            rect = _node_bounds(node)
+            if rect and 0 <= rect[1] < max(120, height * 0.20) and (node.get("clickable") or result_tabs):
                 return True
         return False
 

@@ -69,6 +69,18 @@ public class CollectionLive {
   ok(Boolean.TRUE.equals(d1.get("created")),"first detail creates");ok(!Boolean.TRUE.equals(d2.get("created")),"second detail shares");ok(n(d1.get("taskId"))==n(d2.get("taskId")),"global shared task");
   reject(()->CollectionStore.createDetail("admin",token,"fixture",root1,1,"post-C","one",parent2,"","{}",""));
   Map<String,Object> fromRoot=CollectionStore.createDetail("admin",token,"fixture",root1,1,"post-C","one",parent1,"","{}","");ok(Boolean.TRUE.equals(fromRoot.get("created")),"root may create under its own first-level child");
+  Map<String,Object> direct=CollectionStore.createDetail("admin",token,"fixture",root1,1,"post-D","one",0,"词A","{}","");
+  long directId=n(direct.get("taskId"));ok(n(direct.get("level"))==1&&n(direct.get("parentTaskId"))==root1,"root directly creates level1");
+  for(String state:List.of("running","fail","pending")){
+   Db.execute("UPDATE crawler_task SET status=? WHERE id=?",state,root1);
+   ok(!Boolean.TRUE.equals(TaskManager.pullTask("admin",directId,"fixture").get("claimed")),"premature detail claim: "+state);
+  }
+  Db.execute("UPDATE crawler_task SET status='success' WHERE id=?",root1);
+  ok(Boolean.TRUE.equals(TaskManager.pullTask("admin",directId,"fixture").get("claimed")),"successful root releases detail");
+  ok(!Boolean.TRUE.equals(TaskManager.pullTask("admin",directId,"fixture").get("claimed")),"detail claimed twice");
+  Map<String,Object> crossDirect=CollectionStore.createDetail("admin",token,"fixture",root2,1,"post-D","two",0,"词B","{}","");
+  ok(n(crossDirect.get("taskId"))==directId&&!Boolean.TRUE.equals(crossDirect.get("created")),"level1 cross-word source dedupe");
+  running(root1,1);
   broker(Integer.parseInt(args[2]));Map<String,Object> rawFirst=CollectionStore.upload("admin",token,"fixture",raw,1,"","raw-1","{}","");ok(Boolean.TRUE.equals(rawFirst.get("confirmed")),"no dedupe accepts missing id");
   broker(Integer.parseInt(args[3]));Map<String,Object> rawNext=CollectionStore.upload("admin",token,"fixture",raw,1,"","raw-2","{}","");ok(Boolean.TRUE.equals(rawNext.get("confirmed")),"no dedupe keeps distinct records");
   synchronized(AuthManager.class){synchronized(Db.class){CollectionStore.allowReplay(root1);}}running(root1,2);

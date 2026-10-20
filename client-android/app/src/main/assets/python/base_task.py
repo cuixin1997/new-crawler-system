@@ -15,7 +15,7 @@
 
 任务内置命令（无需额外 capabilities，由执行器的 Java 实现）：
     self.app   打开/停止/重启应用与应用信息查询，仅在当前任务有效期内可用
-    self.tasks 授权任务查询、二级详情任务创建、JSON 上传到后端消息队列
+    self.tasks 授权任务查询、下一级详情任务创建、JSON 上传到后端消息队列
 """
 
 import json

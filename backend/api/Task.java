@@ -260,7 +260,7 @@ public class Task extends Api {
     }
 
     @Title("创建详情任务")
-    @Desc("当前执行轮次创建二级任务。按业务策略全局资源去重或同父任务幂等；已成功资源只增加来源关联，不重新采集")
+    @Desc("当前轮次创建下一级详情：跟任务默认创建一级，一级创建二级；跟任务可显式指定其一级子任务创建二级。新任务等待来源任务成功；已成功资源只补来源，不重新采集")
     @ReturnNote("taskId/created/duplicate/detailId/level/parentTaskId/collected/scheduled")
     public Object createDetail() {
         return CollectionStore.createDetail(getUsername(), getToken(), getString("device"), getLong("sourceTaskId"), getInt("runCount"),
