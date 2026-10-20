@@ -330,10 +330,13 @@ class TaskLoopService : Service() {
         if (!loopFlag.get()) return false
         RequestLimiter.applyPolicy(runtime)
         val targetApp = runtime.optString("targetApp")
+        TargetAccountDetector.prepare(targetApp)
         var mayPull = true
         try {
             RequestLimiter.gateTask(targetApp) { loopFlag.get() }
-            gateLogKeys.remove(taskId)
+            if (gateLogKeys.remove(taskId) != null) ExecutorState.update {
+                if (it.currentTask.isEmpty()) it.copy(status = "已连接，等待任务") else it
+            }
         } catch (limit: RequestLimitException) {
             val key = limit.notifyKey.ifBlank { "${limit.app}:${limit.reason}:${limit.retryAt}" }
             if (gateLogKeys.put(taskId, key) != key)
@@ -344,9 +347,10 @@ class TaskLoopService : Service() {
         if (!loopFlag.get()) return false
         var worked = false
         if (mayPull) {
+            val accountBinding = RequestLimiter.bindingFor(targetApp)
             val resp = client.pull(taskId, device)
             if (resp.optBoolean("claimed")) {
-                runTask(client, device, resp.getJSONObject("task"), targetApp)
+                runTask(client, device, resp.getJSONObject("task"), targetApp, accountBinding)
                 worked = true
             }
         }
@@ -362,7 +366,7 @@ class TaskLoopService : Service() {
 
     // ---------------- 单任务执行 ----------------
 
-    private fun runTask(client: CloudClient, device: String, task: JSONObject, targetApp: String) {
+    private fun runTask(client: CloudClient, device: String, task: JSONObject, targetApp: String, accountBinding: String) {
         val taskId = task.getLong("taskId")
         val bizCode = task.optString("bizCode")
         val name = task.optString("name", "")
@@ -391,6 +395,11 @@ class TaskLoopService : Service() {
                 val (ready, reason) = Capability.isReady(this, cap)
                 if (!ready) error("能力「${Capability.label(cap)}」未就绪：$reason（脚本包声明：$caps）")
             }
+            fun checkTaskIdentity() {
+                try { RequestLimiter.checkIdentity(targetApp, accountBinding) }
+                catch (failure: RequestLimitException) { limitFailure.set(failure); throw failure }
+            }
+            checkTaskIdentity()
             val paramsJson = task.optJSONObject("params")?.toString() ?: "{}"
             val ctx = RunContext(
                 taskId, bizCode, paramsJson, timeout, caps,
@@ -421,6 +430,7 @@ class TaskLoopService : Service() {
                 },
                 beforeAction = {
                     try {
+                        checkTaskIdentity()
                         RequestLimiter.checkAllowed(targetApp)
                         if (resting.getAndSet(false))
                             ExecutorState.update { it.copy(status = "执行中") }
@@ -439,8 +449,10 @@ class TaskLoopService : Service() {
                         throw failure
                     }
                 },
+                beforeIdentityWrite = { checkTaskIdentity() },
             )
             val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout)
+            checkTaskIdentity()
             if (r.optBoolean("ok")) {
                 status = "success"
                 message = r.optString("result").take(900)

@@ -37,6 +37,7 @@ class RunContext(
         error("当前上下文未配置任务云桥")
     },
     private val beforeAction: () -> Unit = {},
+    private val beforeIdentityWrite: () -> Unit = {},
 ) {
     private val active = AtomicBoolean(true)
     @Volatile private var scriptDirectory: File? = null
@@ -131,6 +132,7 @@ class RunContext(
 
     private fun requireCloudWrite() {
         requireActive()
+        beforeIdentityWrite()
         check(taskId > 0 && runCount > 0) { "后端未提供当前任务 runCount，无法安全创建详情任务或上传；请更新后端" }
     }
 
@@ -171,6 +173,7 @@ class RunContext(
     /** 在父任务仍处于执行期内时，向云端申报一个一级或二级子任务。 */
     fun spawnChild(name: String, bizCode: String, paramsJson: String, intervalSeconds: Long): Long {
         requireActive()
+        beforeIdentityWrite()
         val id = onSpawn(name, bizCode, paramsJson, intervalSeconds)
         requireActive()
         return id

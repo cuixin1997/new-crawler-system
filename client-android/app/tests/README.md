@@ -1,5 +1,21 @@
 # 安卓执行器回归
 
+## 本地账号识别与任务身份
+
+在 `client-android/` 运行：
+
+```powershell
+python -X utf8 app/tests/run_xhs_account.py
+python -X utf8 app/tests/run_request_limiter.py
+python -X utf8 app/tests/run_task_cloud.py
+```
+
+账号解码直接编译生产 `XhsAccountStorage.java`，54项合成检查覆盖 MMKV 有效区、CRC、元数据变化、
+最后写入与删除、实际 `userid` 字段/旧别名/字段冲突、未登录、未知格式、有界读取输入和凭据不外泄。
+限流回归验证同 UID 绑定稳定、昵称变化不换桶、账号往返保留额度、旧事件归属、重启重新校验和身份丢失暂停；
+同时由真实 SQLite 执行生产建表/升级语句。TaskCloud 回归直接编译生产 RunContext，检查身份变化后上传/派生被拒绝，
+同账号额度耗尽保留最后上传。使用虚构账号和 JVM 桩，不读取手机数据；不能替代 Android ROOT 读取、SQLite 升级及界面真机校验。
+
 ## 内置应用命令
 
 在 `client-android/` 运行：

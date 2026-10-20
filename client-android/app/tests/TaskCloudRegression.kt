@@ -203,6 +203,21 @@ object TaskCloudRegression {
                 "remaining task budget bounds a stalled HTTP response")
 
             var queryCalls = 0
+            var identityOk = true
+            var identityWrites = 0
+            val identityCtx = RunContext(23, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> identityWrites++; 1L },
+                runCount = 4,
+                onDataUpload = { _, _, _, _, _, _ -> identityWrites++; "{}" },
+                onDetailCreate = { _, _, _, _, _, _, _ -> identityWrites++; "{}" },
+                beforeAction = { throw RequestLimitException("com.example.app", "DAILY_LIMIT") },
+                beforeIdentityWrite = { if (!identityOk) throw RequestLimitException("com.example.app", "ACCOUNT_CHANGED") })
+            identityCtx.uploadTaskData("{}", "", "quota-final-upload", "")
+            verify(identityWrites == 1, "quota still permits final upload under same identity")
+            identityOk = false
+            fails<RequestLimitException> { identityCtx.uploadTaskData("{}", "", "wrong-account-upload", "") }
+            fails<RequestLimitException> { identityCtx.createDetailTask("id", 0, "", "", "{}", "") }
+            fails<RequestLimitException> { identityCtx.spawnChild("", "", "{}", 0) }
+            verify(identityWrites == 1, "identity change stops uploads and all child creation before cloud callbacks")
             val ctx = RunContext(23, "demo", "{}", 30, emptySet(), {}, { _, _, _, _ -> 1L },
                 runCount = 4, level = 1, parentTaskId = 10,
                 onTaskList = { biz, level, _, _, _, guard ->

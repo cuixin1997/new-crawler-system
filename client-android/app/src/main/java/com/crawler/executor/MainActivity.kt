@@ -288,6 +288,10 @@ private fun TargetAccountCards(taskRunning: Boolean) {
             Text(app, style = MaterialTheme.typography.titleSmall)
             Text(when (reason) {
                 "ACCOUNT_REQUIRED" -> "待选择真实目标账号"
+                "ACCOUNT_DETECTING" -> "正在读取小红书本地账号"
+                "ACCOUNT_UNAVAILABLE" -> "账号读取失败或正在切换，自动任务已暂缓"
+                "ACCOUNT_LOGGED_OUT" -> "小红书本地标记为未登录，请先登录"
+                "ACCOUNT_CHANGED" -> "账号已变化，等待新账号计数同步"
                 "DAILY_LIMIT" -> "今日额度已用完，请人工换号"
                 "COOLDOWN" -> "冷却中 · 剩余 ${((entry.optLong("cooldownUntil") - System.currentTimeMillis()) / 1000).coerceAtLeast(0)} 秒"
                 "COUNTER_NOT_READY" -> if (entry.optBoolean("uncertain")) "当日计量有丢失，请人工换号或等待次日" else "请手动打开目标 APP，等待 HOOK 计数同步"
@@ -299,18 +303,39 @@ private fun TargetAccountCards(taskRunning: Boolean) {
                 style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
             Text("每 ${entry.optLong("requestLimit")} 次 / 休息 ${entry.optLong("restSeconds")} 秒 · 待同步 ${entry.optLong("pending")} 条",
                 style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
-            OutlinedTextField(account, { account = it }, label = { Text("目标 APP 账号 ID") },
-                placeholder = { Text("填写当前已手动登录的目标账号标识") }, singleLine = true,
-                enabled = !taskRunning && !saving, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            OutlinedButton(enabled = !taskRunning && !saving && account.isNotBlank(), onClick = {
-                saving = true
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) { runCatching { RequestLimiter.selectAccount(app, account) } }
-                    message = result.fold({ "已记录账号，等待计数通道同步；不会替你登录或切号。" }, { it.message.orEmpty() })
-                    saving = false
+            if (entry.optBoolean("autoAccount")) {
+                val identityReady = entry.optString("identityState") == "READY" &&
+                    reason !in setOf("ACCOUNT_DETECTING", "ACCOUNT_UNAVAILABLE", "ACCOUNT_LOGGED_OUT")
+                val nickname = entry.optString("nickname")
+                if (nickname.isNotBlank()) Text(if (identityReady) nickname else "上次识别：$nickname", style = MaterialTheme.typography.titleMedium)
+                val redId = entry.optString("redId")
+                if (redId.isNotBlank()) Text("小红书号：$redId", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+                OutlinedTextField(selected, {}, readOnly = true, label = { Text(if (identityReady) "本地自动识别的用户 ID" else "上次识别的用户 ID") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                OutlinedButton(enabled = !saving, onClick = {
+                    saving = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) { TargetAccountDetector.refreshNow() }
+                        message = "已重新检查本地账号，识别结果以上方状态为准。"
+                        saving = false
+                    }
+                }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("重新识别账号") }
+                Text("自动识别当前本地登录资料，无需手填。换号后保留各账号原有计数；资料不一致时暂缓自动任务。",
+                    style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            } else {
+                OutlinedTextField(account, { account = it }, label = { Text("目标 APP 账号 ID") },
+                    placeholder = { Text("填写当前已手动登录的目标账号标识") }, singleLine = true,
+                    enabled = !taskRunning && !saving, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                OutlinedButton(enabled = !taskRunning && !saving && account.isNotBlank(), onClick = {
+                    saving = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { runCatching { RequestLimiter.selectAccount(app, account) } }
+                        message = result.fold({ "已记录账号，等待计数通道同步；不会替你登录或切号。" }, { it.message.orEmpty() })
+                        saving = false
+                    }
+                }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Text(if (taskRunning) "请先停止当前任务再确认账号" else "确认当前手动登录的账号")
                 }
-            }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                Text(if (taskRunning) "请先停止当前任务再确认账号" else "确认当前手动登录的账号")
             }
             if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
             Text("仅统计已接入的 OkHttp 网络请求，独立于正文 URL 筛选。换业务、重启或切回旧账号不会清零；不拦截用户手动流量。",

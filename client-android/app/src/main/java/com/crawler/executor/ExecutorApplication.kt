@@ -8,5 +8,6 @@ class ExecutorApplication : Application() {
         super.onCreate()
         RequestLimiter.init(this)
         RootMode.start(this)
+        TargetAccountDetector.start(this)
     }
 }

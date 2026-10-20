@@ -34,7 +34,7 @@ class SQLiteDatabase {
     private fun primary(table:String)=when(table){
         "policies"->listOf("source");"selected"->listOf("app");"bindings"->listOf("binding")
         "counts"->listOf("app","account","day");"cycles"->listOf("app","account");"events"->listOf("id")
-        "meters"->listOf("app","process");"uncertain"->listOf("app","account","day");else->error(table)}
+        "meters"->listOf("app","process");"uncertain"->listOf("app","account","day");"account_profiles"->listOf("app");else->error(table)}
     fun insertWithOnConflict(table:String,nullHack:String?,values:ContentValues,mode:Int):Long {
         val rows=tables.getOrPut(table){mutableListOf()};val keys=primary(table)
         val found=rows.firstOrNull{row->keys.all{row[it]==values.values[it]}}

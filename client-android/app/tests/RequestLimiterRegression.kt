@@ -74,5 +74,49 @@ fun main() {
     check(next.contentEquals(longArrayOf(100,0,183_000)))
     try {RequestLimiter.applyPolicy(policy().put("timezone","Not/AZone"));error("bad zone accepted")}catch(_:IllegalArgumentException){}
     check(RequestLimiter.snapshot().length()==2)
+    val xhs="com.xingin.xhs"
+    val uidA="111111111111111111111111";val uidB="222222222222222222222222"
+    RequestLimiter.applyPolicy(policy(xhs,0,0,5))
+    RequestLimiter.requireAutoAccount(xhs)
+    fun identityDenied(reason:String, expected:String=binding(xhs)) {
+        try{RequestLimiter.checkIdentity(xhs,expected);error("expected identity $reason")}
+        catch(e:RequestLimitException){check(e.reason==reason)}
+    }
+    identityDenied("ACCOUNT_DETECTING")
+    RequestLimiter.detectAccount(xhs,uidA,"昵称A","123")
+    val autoBinding=binding(xhs)
+    ready(xhs);check(RequestLimiter.status(xhs).getString("nickname")=="昵称A")
+    RequestLimiter.onRequest(xhs,"auto-A",autoBinding,System.currentTimeMillis())
+    RequestLimiter.detectAccount(xhs,uidA,"昵称更新","123")
+    check(binding(xhs)==autoBinding&&RequestLimiter.status(xhs).getLong("used")==1L)
+    RequestLimiter.autoAccountUnavailable(xhs,"LOGGED_OUT");identityDenied("ACCOUNT_LOGGED_OUT")
+    RequestLimiter.autoAccountUnavailable(xhs,"UNAVAILABLE");identityDenied("ACCOUNT_UNAVAILABLE")
+    check(RequestLimiter.accountFor(xhs)==uidA) // Late old events retain attribution; cannot authorize actions.
+    RequestLimiter.detectAccount(xhs,uidB,"昵称B","456")
+    identityDenied("ACCOUNT_CHANGED",autoBinding)
+    check(RequestLimiter.status(xhs).getLong("used")==0L)
+    RequestLimiter.onRequest(xhs,"late-auto-A",autoBinding,System.currentTimeMillis())
+    check(RequestLimiter.status(xhs).getLong("used")==0L)
+    RequestLimiter.detectAccount(xhs,uidA,"昵称A","123")
+    check(RequestLimiter.status(xhs).getLong("used")==2L)
+    val profileBinding=binding(xhs)
+    helper.set(null,null);RequestLimiter.init(context)
+    check(RequestLimiter.status(xhs).getString("nickname")=="昵称A"&&binding(xhs)==profileBinding)
+    // A new app process requires a fresh proof, even though display metadata survives.
+    val identities=RequestLimiter::class.java.getDeclaredField("identities").apply{isAccessible=true}
+    @Suppress("UNCHECKED_CAST") val identityMap=identities.get(null) as MutableMap<String,Any>
+    val proof=identityMap.getValue(xhs)
+    proof.javaClass.getDeclaredField("checkedNanos").apply{isAccessible=true}
+        .setLong(proof,System.nanoTime()-13_000_000_000L)
+    identityDenied("ACCOUNT_UNAVAILABLE")
+    check(RequestLimiter.status(xhs).getString("reason")=="ACCOUNT_UNAVAILABLE")
+    identityMap.clear()
+    RequestLimiter.requireAutoAccount(xhs);identityDenied("ACCOUNT_DETECTING")
+    RequestLimiter.detectAccount(xhs,uidA,"昵称A","123")
+    check(RequestLimiter.status(xhs).getLong("used")==2L&&binding(xhs)==profileBinding)
+    RequestLimiter.selectAccount(xhs,"manually-overridden")
+    identityDenied("ACCOUNT_UNAVAILABLE")
+    RequestLimiter.detectAccount(xhs,uidA,"昵称A","123")
+    check(RequestLimiter.status(xhs).getLong("used")==2L)
     println("PASS: production RequestLimiter policy/account/SQLite seam, event dedup, old-account delivery, persisted quota/cooldown, loss-day/account isolation and restart retention, meter readiness, cancellation and timezone")
 }
