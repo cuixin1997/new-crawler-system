@@ -190,7 +190,7 @@ export default function Bizs() {
       <Dialog open={!!binding} onClose={() => { if (!bindingSaving) closeBinding(); }} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ overflowWrap: 'anywhere' }}>绑定设备 · {binding?.name}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
-          <Alert severity="info">绑定后自动领取待执行任务。解绑时当前一轮继续完成，之后停止领取。设备账号仍需具备任务执行权限。</Alert>
+          <Alert severity="info">绑定即授权设备账号执行该业务任务，无需逐任务授权；已到期且启用的任务会自动领取。解绑时当前一轮继续完成，之后停止领取。</Alert>
           {bindingErr && <Alert severity="error">{bindingErr}</Alert>}
           {!deviceRows && !bindingErr && <CircularProgress size={28} sx={{ justifySelf: 'center', my: 3 }} />}
           {deviceRows && <>

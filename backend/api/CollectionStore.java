@@ -518,24 +518,23 @@ final class CollectionStore {
 
     static void requireAccess(Map<String, Object> task, String username) {
         requireUser(username);
-        if (admin(username) || username.equals(text(task.get("submitter")))) return;
-        long id = number(task.get("id")), parent = number(task.get("parent_id"));
-        for (int depth = 0; depth <= 2 && id > 0; depth++) {
-            if (Db.cell("SELECT 1 FROM crawler_task_executor WHERE task_id = ? AND username = ? LIMIT 1", id, username) != null) return;
-            id = parent;
-            if (id > 0) { Object next = Db.cell("SELECT parent_id FROM crawler_task WHERE id = ?", id); if (next == null) break; parent = number(next); }
-        }
+        if (TaskManager.canExecuteTask(task, username)) return;
         throw new ApiException(403, "未获授权执行此任务");
     }
 
     private static String accessSql(String alias, String username, List<Object> ps) {
         requireUser(username);
         if (admin(username)) return "1=1";
-        ps.add(username); ps.add(username); ps.add(username); ps.add(username);
+        ps.add(username); ps.add(username); ps.add(username); ps.add(username); ps.add(username); ps.add(username);
         return "(" + alias + ".submitter=? OR EXISTS (SELECT 1 FROM crawler_task_executor e WHERE e.task_id=" + alias + ".id AND e.username=?)"
                 + " OR EXISTS (SELECT 1 FROM crawler_task_executor e WHERE e.task_id=" + alias + ".parent_id AND e.username=?)"
                 + " OR EXISTS (SELECT 1 FROM crawler_task p JOIN crawler_task_executor e ON e.task_id=p.parent_id"
-                + " WHERE p.id=" + alias + ".parent_id AND e.username=?))";
+                + " WHERE p.id=" + alias + ".parent_id AND e.username=?)"
+                + " OR EXISTS (SELECT 1 FROM crawler_business_device bd JOIN crawler_business b ON b.id=bd.business_id"
+                + " JOIN crawler_device d ON d.id=bd.device_id WHERE b.code=" + alias + ".biz_code"
+                + " AND b.enabled=1 AND d.enabled=1 AND d.username=?)"
+                + " OR (" + alias + ".status='running' AND EXISTS (SELECT 1 FROM crawler_device d"
+                + " WHERE d.name=" + alias + ".device_name AND d.username=?)))";
     }
 
     private static void requireBiz(String biz) {

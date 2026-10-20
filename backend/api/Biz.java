@@ -66,7 +66,7 @@ public class Biz extends Api {
     }
 
     @Title("设置业务绑定设备")
-    @Desc("全量设置业务设备，空数组解绑全部；正在执行的本轮继续，之后不得再领取。绑定不替代账号任务授权")
+    @Desc("全量设置业务设备并授权其账号执行该业务任务，无需逐任务授权；空数组解绑全部，正在执行的本轮继续，之后不得再领取")
     public Object setDevices() {
         synchronized (AuthManager.class) {
             CollectionStore.requireSession(getUsername(), getToken());

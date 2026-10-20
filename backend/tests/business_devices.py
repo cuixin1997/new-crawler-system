@@ -87,8 +87,8 @@ public final class BusinessDevicesTest {
         new Business("admin",1,"["+phone+","+second+","+phone+"]").setDevices();
         new Business("admin",2,"["+detailPhone+"]").setDevices();
         check(TaskManager.bizDevices(1).size()==2,"many-to-many binding/deduplication");
-        check(numbers(ids(sync("worker","phone",0,0))).equals(Set.of(1L,7L)),"due/auth/pause/complete filters");
-        check(numbers(ids(sync("worker","detail-phone",0,0))).equals(Set.of(2L)),"child must use own business binding and inherit account grant");
+        check(numbers(ids(sync("worker","phone",0,0))).equals(Set.of(1L,5L,7L)),"binding grants other submitters' due tasks; pause/time/complete filters remain");
+        check(numbers(ids(sync("worker","detail-phone",0,0))).equals(Set.of(2L)),"child must use own business binding");
         check(ids(sync("admin","admin-phone",0,0)).isEmpty(),"admin bypassed device binding");
         denied(403,()->sync("bob","phone",0,0));
         new Business("admin",1,"["+phone+","+second+","+admin+"]").setDevices();
@@ -136,6 +136,35 @@ public final class BusinessDevicesTest {
         } while(cursor!=0);
         check(pages==3&&discovered.contains(304L),"blocked candidates starved late-page eligible task");
         check(snapshot.equals(tasks()),"discovery claimed or reset tasks");
+        // Reproduce the live incident: another submitter's pending work, no per-task grant.
+        Db.execute("INSERT INTO crawler_business(id,code,name) VALUES(4,'delegated','Delegated'),(5,'isolated','Isolated')");
+        long delegated=device("delegated-phone","bob"),unbound=device("unbound-bob","bob");
+        task(400,0,"delegated","alice","pending","{}");
+        task(401,400,"isolated","alice","pending","{}");
+        task(402,0,"delegated","alice","pending","{}");
+        new Business("admin",4,"["+delegated+"]").setDevices();
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_task_executor WHERE task_id IN (400,401,402)"))==0,"binding materialized stale per-task grants");
+        check(numbers(ids(sync("bob","delegated-phone",0,0))).equals(Set.of(400L,402L)),"no-grant account did not discover bound business work");
+        check(ids(sync("bob","unbound-bob",0,0)).isEmpty(),"another device on same account bypassed binding");
+        check(!TaskManager.deviceReadyForTask("bob",400,"unbound-bob"),"unbound device borrowed account binding");
+        denied(403,()->sync("worker","delegated-phone",0,0));
+        CollectionStore.runtimeConfig("bob","bob-token",400);
+        check(((List<?>)CollectionStore.queryByBiz("bob","bob-token","delegated",-1,"",0,100).get("items")).size()==2,"query and runtime authorization disagree with discovery");
+        denied(403,()->CollectionStore.runtimeConfig("bob","bob-token",401));
+        denied(403,()->new Request("bob","id",400).run());
+        Db.execute("UPDATE crawler_device SET enabled=0 WHERE id=?",delegated);
+        denied(403,()->CollectionStore.runtimeConfig("bob","bob-token",400));
+        Db.execute("UPDATE crawler_device SET enabled=1 WHERE id=?",delegated);
+        check(Boolean.TRUE.equals(((Map<?,?>)new Request("bob","taskId",400,"device","delegated-phone").pull()).get("claimed")),"API claim still required individual grant");
+        new Business("admin",4,"[]").setDevices();
+        check(ids(sync("bob","delegated-phone",0,0)).isEmpty(),"unbinding left pending work available");
+        denied(403,()->CollectionStore.runtimeConfig("bob","bob-token",402));
+        CollectionStore.runtimeConfig("bob","bob-token",400);
+        check(TaskManager.canExecuteTask(CollectionStore.requireTask(400),"bob"),"unbinding revoked in-flight execution");
+        check(!TaskManager.canExecuteTask(CollectionStore.requireTask(401),"bob"),"business grant leaked into another business via parent");
+        TaskManager.reportTask("delegated-phone","bob",400,"success","completed after full unbinding");
+        check("success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=400")),"unbound in-flight report failed");
+        denied(403,()->CollectionStore.runtimeConfig("bob","bob-token",400));
         check("login".equals(AuthManager.effective("Task.DeviceSync").get("access")),"sync is public");
         System.out.println("PASS: "+checks+" business/device checks; isolated in-memory SQLite, no MySQL/device/network");
     }

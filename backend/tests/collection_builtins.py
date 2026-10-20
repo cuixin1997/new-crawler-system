@@ -203,7 +203,10 @@ public final class CollectionTest {
         denied(403,()->CollectionStore.upload("worker","worker-token","foreign",2,1,"","x","{}",""));
         Db.execute("UPDATE crawler_device SET enabled=0 WHERE name='phone'");denied(403,()->upload(2,1,"","x","{}",""));Db.execute("UPDATE crawler_device SET enabled=1 WHERE name='phone'");
         Db.execute("UPDATE crawler_task SET last_run_at=1 WHERE id=2");denied(409,()->upload(2,1,"","x","{}",""));running(2,1);
-        Db.execute("DELETE FROM crawler_task_executor WHERE task_id=1");denied(403,()->detail(2,1,"P","detailbiz",0,"a"));Db.execute("INSERT INTO crawler_task_executor(task_id,username) VALUES(1,'worker')");
+        Db.execute("DELETE FROM crawler_task_executor WHERE task_id=1");
+        check(TaskManager.canExecuteTask(CollectionStore.requireTask(2),"worker"),"Binding/in-flight grant incorrectly required individual authorization");
+        denied(403,()->CollectionStore.createDetail("bob","bob-token","foreign",2,1,"P","detailbiz",0,"a","{}",""));
+        Db.execute("INSERT INTO crawler_task_executor(task_id,username) VALUES(1,'worker')");
         Map<String,Object> first=detail(2,1,"P","detailbiz",0,"a");long canonical=n(first.get("taskId"));
         check(Boolean.TRUE.equals(first.get("created")),"First detail not created");
         check("P".equals(Json.readMap((String)Db.cell("SELECT params FROM crawler_task WHERE id=?",canonical)).get("detail_id")),"detail_id absent");

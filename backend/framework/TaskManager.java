@@ -514,14 +514,8 @@ public final class TaskManager {
             candidates.add(d);
             if (eligibility.length() > 0) eligibility.append(" OR ");
             eligibility.append('(');
-            if (AuthManager.ADMIN_GROUP.equals(user.group)) {
-                eligibility.append("1=1");
-            } else {
-                eligibility.append("(t.submitter = ? OR EXISTS (SELECT 1 FROM crawler_task_executor e"
-                        + " WHERE e.username = ? AND e.task_id IN (t.id, t.parent_id, p.parent_id)))");
-                eligibilityParams.add(d.username);
-                eligibilityParams.add(d.username);
-            }
+            // Admin-selected business/device bindings authorize execution for this device.
+            eligibility.append("1=1");
             if (!d.types.isEmpty()) {
                 eligibility.append(" AND t.biz_code IN (")
                         .append(String.join(",", java.util.Collections.nCopies(d.types.size(), "?"))).append(')');
@@ -819,13 +813,9 @@ public final class TaskManager {
                             + " JOIN crawler_device d ON d.id = bd.device_id"
                             + " WHERE d.name = ? AND d.enabled = 1 AND t.enabled = 1 AND t.status <> 'running'"
                             + " AND t.next_run_at <= ? AND (t.interval_seconds > 0 OR t.status = 'pending')"
-                            + " AND (t.submitter = ? OR ? = 1 OR EXISTS (SELECT 1 FROM crawler_task_executor e"
-                            + " WHERE e.username = ? AND e.task_id IN (t.id, t.parent_id, p.parent_id)))"
                             + " AND (t.next_run_at > ? OR (t.next_run_at = ? AND t.id > ?))"
                             + " ORDER BY t.next_run_at, t.id LIMIT 100",
-                            device, now(), username,
-                            AuthManager.ADMIN_GROUP.equals(AuthManager.findUser(username).group) ? 1 : 0,
-                            username, afterAt, afterAt, afterId);
+                            device, now(), afterAt, afterAt, afterId);
                     for (Map<String, Object> row : rows) {
                         if (canExecute(row, username) && dependencyReady(row)) ids.add(asLong(row.get("id")));
                     }
@@ -1342,13 +1332,35 @@ public final class TaskManager {
         return t;
     }
 
-    /** 执行权限：任务提交人、admin，或管理员对当前任务/任一上级任务的明确授权。 */
-    private static boolean canExecute(Map<String, Object> task, String username) {
+    /** Binding grants are dynamic and scoped to the task's own business; never inherited by another business. */
+    public static boolean businessExecutionGrant(String username, String bizCode) {
+        return Db.cell("SELECT 1 FROM crawler_business_device bd"
+                + " JOIN crawler_business b ON b.id = bd.business_id"
+                + " JOIN crawler_device d ON d.id = bd.device_id"
+                + " WHERE d.username = ? AND b.code = ? AND d.enabled = 1 AND b.enabled = 1 LIMIT 1",
+                username, bizCode) != null;
+    }
+
+    /** Shared execution authorization; task management remains owner/admin-only. */
+    public static boolean canExecuteTask(Map<String, Object> task, String username) {
         if (username == null) return false;
         AuthManager.User user = AuthManager.findUser(username);
         if (user == null) return false;
         if (username.equals(str(task.get("submitter")))) return true;
         if (AuthManager.ADMIN_GROUP.equals(user.group)) return true;
+        if (businessExecutionGrant(username, str(task.get("biz_code")))) return true;
+        // Unbinding/stopping a business must not revoke reports for an already assigned run.
+        if ("running".equals(str(task.get("status"))) && Db.cell(
+                "SELECT 1 FROM crawler_device WHERE name = ? AND username = ? LIMIT 1",
+                str(task.get("device_name")), username) != null) return true;
+        return hasExplicitExecutionGrant(task, username);
+    }
+
+    private static boolean canExecute(Map<String, Object> task, String username) {
+        return canExecuteTask(task, username);
+    }
+
+    private static boolean hasExplicitExecutionGrant(Map<String, Object> task, String username) {
         long id = asLong(task.get("id"));
         long parentId = asLong(task.get("parent_id"));
         for (int depth = 0; depth <= MAX_LEVEL && id > 0; depth++) {
