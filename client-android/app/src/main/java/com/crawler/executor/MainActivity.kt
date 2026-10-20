@@ -255,7 +255,7 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
         }
         TargetAccountCards(state.currentTask.isNotEmpty())
         CapabilityCard(state)
-        Text("执行器保持后台运行时，将自动领取已关注的到期任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted, modifier = Modifier.padding(horizontal = 3.dp))
+        Text("执行器保持后台运行时，将自动领取云端绑定业务的到期任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted, modifier = Modifier.padding(horizontal = 3.dp))
         Spacer(Modifier.height(6.dp))
     }
 }
@@ -486,7 +486,6 @@ fun ConfigTab(padding: PaddingValues) {
     var password by remember { mutableStateOf(cfg.password) }
     var passwordVisible by remember { mutableStateOf(false) }
     var deviceName by rememberSaveable { mutableStateOf(cfg.deviceName) }
-    var taskIds by rememberSaveable { mutableStateOf(cfg.taskIds) }
     var pollSeconds by rememberSaveable { mutableStateOf(cfg.pollSeconds.toString()) }
     var autoStartOnOpen by rememberSaveable { mutableStateOf(cfg.autoStartOnOpen) }
     var autoStartOnBoot by rememberSaveable { mutableStateOf(cfg.autoStartOnBoot) }
@@ -522,11 +521,10 @@ fun ConfigTab(padding: PaddingValues) {
                 Text(if (testing) "正在连接平台…" else "测试连接")
             }
         }
-        SectionHeading("任务订阅", "领取范围与频率")
+        SectionHeading("任务执行", "云端管理执行范围")
         ConsoleCard {
-            ConfigField(taskIds, { taskIds = it }, "关注的跟任务编号", "多个编号用英文逗号分隔，如 12,15")
             ConfigField(pollSeconds, { pollSeconds = it }, "轮询间隔（秒）", "2–60 秒", KeyboardType.Number)
-            Text("只领取已关注的跟任务及其下级任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            Text("请在云端「业务管理 → 绑定设备」设置执行范围。未绑定时保持在线等待，绑定后自动领取到期任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
         }
         SectionHeading("启动与保活", "保存后生效")
         ConsoleCard {
@@ -548,7 +546,7 @@ fun ConfigTab(padding: PaddingValues) {
         }
         Button(onClick = {
             val normalizedPoll = (pollSeconds.toIntOrNull() ?: 3).coerceIn(2, 60)
-            Config(serverUrl = serverUrl, username = username, password = password, deviceName = deviceName, taskIds = taskIds,
+            Config(serverUrl = serverUrl, username = username, password = password, deviceName = deviceName,
                 pollSeconds = normalizedPoll, autoStartOnOpen = autoStartOnOpen, autoStartOnBoot = autoStartOnBoot,
                 autoRootAccessibility = autoRootAccessibility, showOverlay = showOverlay, rootWatchdog = rootWatchdog).save(prefs)
             pollSeconds = normalizedPoll.toString()

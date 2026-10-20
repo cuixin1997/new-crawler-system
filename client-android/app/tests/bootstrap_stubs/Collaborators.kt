@@ -6,14 +6,17 @@ import org.json.JSONObject
 import java.io.File
 
 data class Config(val serverUrl: String = "https://one.example", val username: String = "worker",
-                  val taskIds: String = "1") {
-    fun taskIdList(): List<Long> = taskIds.split(',').mapNotNull { it.trim().toLongOrNull() }
+                  val deviceName: String = "") {
     companion object { fun load(prefs: SharedPreferences): Config = prefs.config }
 }
 
 object ExecutorState {
     val messages = mutableListOf<String>()
     fun log(message: String) { messages.add(message) }
+}
+
+object RequestLimiter {
+    fun counterConfig(app: String) = JSONObject().put("enabled", false)
 }
 
 /** Models the Python JSON result boundary; this does not execute or validate Python. */
@@ -39,10 +42,10 @@ class CloudClient {
     val pullFailures = linkedMapOf<String, Exception>()
     val pulls = mutableListOf<Pull>()
 
-    fun bootstrap(taskIds: String): JSONArray {
+    fun deviceSync(device: String, afterAt: Long = 0, afterId: Long = 0): JSONObject {
         bootstrapCalls++
         bootstrapFailure?.let { throw it }
-        return JSONArray(publications.keys.toList())
+        return JSONObject().put("bizCodes", JSONArray(publications.keys.toList())).put("taskIds", JSONArray())
     }
 
     fun scriptPull(biz: String, version: Int, scriptId: Long): JSONObject {

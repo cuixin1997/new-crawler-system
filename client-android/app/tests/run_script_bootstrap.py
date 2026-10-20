@@ -47,7 +47,7 @@ def main():
         subprocess.run(["java", "-cp", os.pathsep.join(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                         "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
                         "-d", output, *map(str, sources)], check=True, timeout=60)
-        scenarios = [("lifecycle", "lifecycle"), ("scope", "scope"),
+        scenarios = [("lifecycle", "lifecycle"), ("scope", "scope"), ("binding-poll", "binding-poll"),
                      ("cache-seed", "cache"), ("cache-restore", "cache"),
                      ("disabled", "disabled"), ("disabled-restore", "disabled"),
                      ("revoked", "revoked"), ("revoked-restore", "revoked"),

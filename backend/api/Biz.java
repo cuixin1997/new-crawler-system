@@ -13,6 +13,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 
 /**
  * 业务管理接口：爬虫业务类型目录（提交任务时必选）。
@@ -39,6 +41,11 @@ public class Biz extends Api {
         rules.put("del", List.of(
                 new ApiParam("id").type("int").require(true).desc("业务 id（已被任务使用时拒绝）")
         ));
+        rules.put("devices", List.of(new ApiParam("id").type("int").require(true).min(1).desc("业务 id")));
+        rules.put("setdevices", List.of(
+                new ApiParam("id").type("int").require(true).min(1).desc("业务 id"),
+                new ApiParam("deviceIds").require(true).max(12000).desc("设备编号 JSON 数组；[] 解除全部绑定，最多500台")
+        ));
         return rules;
     }
 
@@ -46,7 +53,38 @@ public class Biz extends Api {
     @Desc("全部业务与在用任务数（taskCount）")
     @ReturnNote("数组：id/code/name/descr/defaultParams/enabled/createdAt/taskCount")
     public Object list() {
-        return CollectionStore.businesses();
+        List<Map<String, Object>> rows = CollectionStore.businesses();
+        for (Map<String, Object> row : rows) row.put("boundDevices", TaskManager.bizDevices(((Number) row.get("id")).longValue()));
+        return rows;
+    }
+
+    @Title("业务绑定设备")
+    @Desc("查看业务绑定的设备，仅管理员可用")
+    public Object devices() {
+        requireAdmin();
+        return TaskManager.bizDevices(getLong("id"));
+    }
+
+    @Title("设置业务绑定设备")
+    @Desc("全量设置业务设备，空数组解绑全部；正在执行的本轮继续，之后不得再领取。绑定不替代账号任务授权")
+    public Object setDevices() {
+        synchronized (AuthManager.class) {
+            CollectionStore.requireSession(getUsername(), getToken());
+            requireAdmin();
+            Object parsed;
+            try { parsed = framework.Json.read(getString("deviceIds")); }
+            catch (RuntimeException invalid) { throw new ApiException("deviceIds 必须为正整数 JSON 数组"); }
+            if (!(parsed instanceof List<?> values) || values.size() > 500)
+                throw new ApiException("deviceIds 必须为最多500个正整数的 JSON 数组");
+            LinkedHashSet<Long> ids = new LinkedHashSet<>();
+            for (Object value : values) {
+                if (!(value instanceof Long || value instanceof Integer) || ((Number) value).longValue() <= 0)
+                    throw new ApiException("deviceIds 只接受正整数设备编号");
+                ids.add(((Number) value).longValue());
+            }
+            TaskManager.setBizDevices(getLong("id"), new ArrayList<>(ids));
+            return ok();
+        }
     }
 
     @Title("保存业务")

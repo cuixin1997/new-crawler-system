@@ -248,11 +248,11 @@ class TaskLoopService : Service() {
     private fun loop(prepareAccessibility: Boolean) {
         try {
             val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
-            // The Service can survive a stop/start hand-off while the account or subscription changes.
+            // The Service can survive a stop/start hand-off while the account or device changes.
             store = ScriptStore(this)
             HookRegistry.open(filesDir, HookRegistry.scopeOf(cfg))
-            require(cfg.serverUrl.isNotBlank() && cfg.username.isNotBlank() && cfg.taskIdList().isNotEmpty()) {
-                "请先填写服务器、账号和跟任务编号"
+            require(cfg.serverUrl.isNotBlank() && cfg.username.isNotBlank()) {
+                "请先填写服务器和账号"
             }
             if (prepareAccessibility) {
                 // 先进入前台服务保持进程，再等待首次 ROOT 授权和真实无障碍连接。
@@ -271,6 +271,8 @@ class TaskLoopService : Service() {
             RequestLimiter.init(applicationContext)
             ExecutorState.update { it.copy(running = true, status = "初始化 Python…") }
             var failStreak = 0
+            var afterAt = 0L
+            var afterId = 0L
             while (loopFlag.get()) {
                 try {
                     // 前台服务可在 Activity 从未打开时由系统冷重启，必须在工作线程自行初始化。
@@ -286,15 +288,22 @@ class TaskLoopService : Service() {
                         ExecutorState.log("已登录：${cfg.username}（设备 $device）")
                         ExecutorState.update { it.copy(status = "已连接，等待任务") }
                     }
-                    ScriptBootstrap.refresh(client, cfg, store)
+                    val sync = ScriptBootstrap.refresh(client, cfg, store, afterAt, afterId)
+                    afterAt = sync.optLong("afterAt")
+                    afterId = sync.optLong("afterId")
                     if (PyRunner.isBusy()) continue
                     var didWork = false
-                    for (id in cfg.taskIdList()) {
+                    val ids = sync.getJSONArray("taskIds")
+                    for (i in 0 until ids.length()) {
                         if (!loopFlag.get() || PyRunner.isBusy()) break
-                        didWork = pullTree(client, device, id, 0, mutableSetOf()) || didWork
+                        didWork = pullCandidate(client, device, ids.getLong(i)) || didWork
                     }
+                    if (sync.getJSONArray("bizCodes").length() == 0)
+                        ExecutorState.update { it.copy(status = "未绑定业务，等待云端绑定") }
+                    else if (!didWork && gateLogKeys.isEmpty())
+                        ExecutorState.update { it.copy(status = "已连接，等待绑定业务的到期任务") }
                     failStreak = 0
-                    if (loopFlag.get()) Thread.sleep(if (didWork) 200L else cfg.pollSeconds * 1000L)
+                    if (loopFlag.get()) Thread.sleep(if (didWork || sync.optBoolean("hasMore")) 200L else cfg.pollSeconds * 1000L)
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
@@ -321,10 +330,9 @@ class TaskLoopService : Service() {
         }
     }
 
-    /** 递归轮询跟任务 → 一级 → 二级；即使上级本轮未到期，也要寻找已登记的下级。 */
-    private fun pullTree(client: CloudClient, device: String, taskId: Long, depth: Int,
-                         visited: MutableSet<Long>): Boolean {
-        if (!loopFlag.get() || PyRunner.isBusy() || !visited.add(taskId)) return false
+    /** Candidates are selected by the cloud using each task's own business binding. */
+    private fun pullCandidate(client: CloudClient, device: String, taskId: Long): Boolean {
+        if (!loopFlag.get() || PyRunner.isBusy()) return false
         val runtime = client.runtimeConfig(taskId,
             TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
         if (!loopFlag.get()) return false
@@ -341,7 +349,7 @@ class TaskLoopService : Service() {
             val key = limit.notifyKey.ifBlank { "${limit.app}:${limit.reason}:${limit.retryAt}" }
             if (gateLogKeys.put(taskId, key) != key)
                 ExecutorState.log("任务 #$taskId 暂缓领取：${limit.message}")
-            ExecutorState.update { it.copy(status = "任务受限：${limit.reason}，继续检查其他订阅") }
+            ExecutorState.update { it.copy(status = "任务受限：${limit.reason}，继续检查其他任务") }
             mayPull = false
         }
         if (!loopFlag.get()) return false
@@ -353,13 +361,6 @@ class TaskLoopService : Service() {
                 runTask(client, device, resp.getJSONObject("task"), targetApp, accountBinding)
                 worked = true
             }
-        }
-        if (depth >= 2 || !loopFlag.get() || PyRunner.isBusy()) return worked
-        val kids = client.children(taskId)
-        for (i in 0 until kids.length()) {
-            if (!loopFlag.get() || PyRunner.isBusy()) break
-            val childTaskId = kids.getJSONObject(i).getLong("taskId")
-            worked = pullTree(client, device, childTaskId, depth + 1, visited) || worked
         }
         return worked
     }

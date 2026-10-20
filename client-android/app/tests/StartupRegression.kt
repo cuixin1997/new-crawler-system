@@ -25,7 +25,7 @@ fun main(args: Array<String>) {
     val app = Context()
     when (val scenario = args.single()) {
         "missing-config" -> {
-            Config.current = Config(serverUrl = "", username = "", taskIds = "not-an-id")
+            Config.current = Config(serverUrl = "", username = "")
             ExecutorStartup.onAppOpened(app)
             noStart()
             requireThat(RootAccessibility.calls.get() == 0 && !ExecutorState.ui.value.preparing,
@@ -155,7 +155,7 @@ fun main(args: Array<String>) {
             noStart()
         }
         "boot-missing-config" -> {
-            Config.current = Config(serverUrl = "", username = "", taskIds = "invalid")
+            Config.current = Config(serverUrl = "", username = "")
             BootReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
             requireThat(TaskLoopService.bootStarts.get() == 0, "Incomplete boot configuration dispatched a service")
             requireThat(ExecutorState.ui.value.status.contains("配置") ||

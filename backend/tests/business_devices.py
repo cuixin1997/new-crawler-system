@@ -1,0 +1,168 @@
+"""Production binding, discovery, claim and finish logic against in-memory SQLite.
+
+The Db class is shadowed before production classes on the JVM classpath. No
+backend is started, no MySQL config is read, and no device or network is used.
+Run: python -X utf8 backend/tests/business_devices.py
+"""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import collection_builtins as fixtures
+
+
+TEST = r'''
+package api;
+import framework.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+public final class BusinessDevicesTest {
+    static int checks;
+    static synchronized void check(boolean value, String label) { checks++; if (!value) throw new AssertionError(label); }
+    static long n(Object value) { return ((Number)value).longValue(); }
+    static class Request extends Task {
+        Request(String user,Object... values) {
+            token=user+"-token";session=AuthManager.session(token);
+            for(int i=0;i<values.length;i+=2)params.put((String)values[i],values[i+1]);
+        }
+    }
+    static class Business extends Biz {
+        Business(String user,long id,String ids) {
+            token=user+"-token";session=AuthManager.session(token);params.put("id",id);params.put("deviceIds",ids);
+        }
+    }
+    @SuppressWarnings("unchecked") static Map<String,Object> sync(String user,String device,long at,long id) {
+        return (Map<String,Object>)new Request(user,"device",device,"afterAt",at,"afterId",id).deviceSync();
+    }
+    @SuppressWarnings("unchecked") static List<Object> ids(Map<String,Object> sync) { return (List<Object>)sync.get("taskIds"); }
+    static Set<Long> numbers(List<?> list) { Set<Long> result=new HashSet<>();for(Object v:list)result.add(n(v));return result; }
+    static void denied(int code,Runnable call) {
+        try {call.run();throw new AssertionError("Expected denial "+code);}
+        catch(ApiException e) {check(e.ret==code,"denial code: "+e.getMessage());}
+    }
+    static long device(String name,String user) {
+        sync(user,name,0,0);return n(Db.cell("SELECT id FROM crawler_device WHERE name=?",name));
+    }
+    static void task(long id,long parent,String biz,String owner,String state,String params) {
+        Db.execute("INSERT INTO crawler_task(id,name,biz_code,submitter,parent_id,level,status,params) VALUES(?,?,?,?,?,?,?,?)",
+                id,"task-"+id,biz,owner,parent,parent==0?0:1,state,params);
+    }
+    static String tasks() {return Json.write(Db.query("SELECT * FROM crawler_task ORDER BY id"));}
+    @SuppressWarnings("unchecked") public static void main(String[] args)throws Exception {
+        // Fail closed if the shadow fixture is ever absent or its classpath order changes.
+        check("isolated-fixture".equals(Db.info().get("database")),"not isolated SQLite");
+        check(Db.class.getProtectionDomain().getCodeSource().getLocation().getPath().contains("fixture"),"production Db loaded");
+        Field uf=AuthManager.class.getDeclaredField("users");uf.setAccessible(true);
+        List<AuthManager.User> users=(List<AuthManager.User>)uf.get(null);
+        Field sf=AuthManager.class.getDeclaredField("sessions");sf.setAccessible(true);
+        Map<String,AuthManager.Session> sessions=(Map<String,AuthManager.Session>)sf.get(null);
+        for(String name:List.of("alice","worker","bob","admin")) {
+            AuthManager.User user=new AuthManager.User();user.username=name;user.group=name.equals("admin")?"admin":"worker";users.add(user);
+            AuthManager.Session s=new AuthManager.Session();s.username=name;s.token=name+"-token";s.expireAt=System.currentTimeMillis()/1000+3600;sessions.put(s.token,s);
+        }
+        CollectionStore.ensure();
+        var wsClaim=TaskManager.class.getDeclaredMethod("claimTask",long.class,String.class,int.class);wsClaim.setAccessible(true);
+        Db.execute("INSERT INTO crawler_business(id,code,name) VALUES(1,'search','Search'),(2,'detail','Detail'),(3,'other','Other')");
+        long phone=device("phone","worker"),second=device("second","worker"),detailPhone=device("detail-phone","worker"),admin=device("admin-phone","admin");
+        task(1,0,"search","alice","pending","{}");task(2,1,"detail","alice","pending","{}");
+        task(3,0,"search","alice","success","{}");task(4,0,"search","alice","pending","{}");
+        task(5,0,"search","bob","pending","{}");task(6,0,"search","alice","pending","{}");
+        task(7,0,"search","alice","pending","{}");
+        task(8,1,"detail","alice","pending","{\"_wait_task_id\":1,\"_wait_run_count\":1}");
+        Db.execute("UPDATE crawler_task SET enabled=0 WHERE id=4");
+        Db.execute("UPDATE crawler_task SET next_run_at=? WHERE id=6",System.currentTimeMillis()/1000+3600);
+        Db.execute("INSERT INTO crawler_task_executor(task_id,username) VALUES(1,'worker'),(3,'worker'),(4,'worker'),(6,'worker'),(7,'worker')");
+        String before=tasks();
+        check(ids(sync("worker","phone",0,0)).isEmpty(),"unbound device received tasks");
+        check(!TaskManager.deviceReadyForTask("worker",1,"phone"),"legacy Pull can bypass unbound device");
+        check(Boolean.FALSE.equals(wsClaim.invoke(null,1L,"phone",0)),"WS claim bypassed unbound device");
+        check(Boolean.FALSE.equals(new Request("worker","taskId",1,"device","phone").pull() instanceof Map<?,?> m?m.get("claimed"):null),"API bypassed binding");
+        check(before.equals(tasks()),"unbound discovery changed real task state");
+        denied(403,()->new Business("worker",1,"[]").setDevices());
+        for(String bad:List.of("", "{}", "[0]", "[-1]", "[1.5]", "[true]", "[\"1\"]")) denied(400,()->new Business("admin",1,bad).setDevices());
+        new Business("admin",1,"["+phone+","+second+","+phone+"]").setDevices();
+        new Business("admin",2,"["+detailPhone+"]").setDevices();
+        check(TaskManager.bizDevices(1).size()==2,"many-to-many binding/deduplication");
+        check(numbers(ids(sync("worker","phone",0,0))).equals(Set.of(1L,7L)),"due/auth/pause/complete filters");
+        check(numbers(ids(sync("worker","detail-phone",0,0))).equals(Set.of(2L)),"child must use own business binding and inherit account grant");
+        check(ids(sync("admin","admin-phone",0,0)).isEmpty(),"admin bypassed device binding");
+        denied(403,()->sync("bob","phone",0,0));
+        new Business("admin",1,"["+phone+","+second+","+admin+"]").setDevices();
+        String bindings=Json.write(TaskManager.bizDevices(1));
+        denied(400,()->new Business("admin",1,"[999999]").setDevices());
+        check(bindings.equals(Json.write(TaskManager.bizDevices(1))),"invalid device partially changed bindings");
+        Db.failSql="INSERT INTO crawler_business_device";
+        denied(500,()->new Business("admin",1,"["+phone+"]").setDevices());
+        check(bindings.equals(Json.write(TaskManager.bizDevices(1))),"transaction rollback lost bindings");
+        check(TaskManager.pullTask("worker",1,"phone").get("claimed").equals(true),"bound authorized device cannot claim");
+        check(TaskManager.pullTask("worker",7,"phone").get("claimed").equals(false),"same device ran two tasks concurrently");
+        check(Boolean.FALSE.equals(wsClaim.invoke(null,7L,"phone",0)),"WS claim bypassed per-device serial execution");
+        check(TaskManager.pullTask("worker",1,"second").get("claimed").equals(false),"same task claimed twice");
+        check(ids(sync("worker","phone",0,0)).isEmpty(),"busy device discovery returned work");
+        new Business("admin",1,"["+second+","+admin+"]").setDevices();
+        check(ids(sync("worker","phone",0,0)).isEmpty(),"unbinding not applied");
+        check(TaskManager.pullTask("worker",7,"phone").get("claimed").equals(false),"stale candidate bypassed unbinding");
+        check(Boolean.FALSE.equals(wsClaim.invoke(null,7L,"phone",0)),"WS stale candidate bypassed unbinding");
+        TaskManager.reportTask("phone","worker",1,"success","finished after unbinding");
+        check("success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=1")),"unbinding interrupted current round/report");
+        check(numbers(ids(sync("worker","detail-phone",0,0))).equals(Set.of(2L,8L)),"producer completion did not release dependent detail on another device");
+        Db.execute("UPDATE crawler_business SET enabled=0 WHERE id=2");
+        check(((List<?>)sync("worker","detail-phone",0,0).get("bizCodes")).isEmpty(),"disabled business initialized");
+        check(!TaskManager.deviceReadyForTask("worker",2,"detail-phone"),"disabled business claimed");
+        Db.execute("UPDATE crawler_business SET enabled=1 WHERE id=2");
+        Db.execute("UPDATE crawler_device SET enabled=0 WHERE id=?",detailPhone);
+        denied(400,()->sync("worker","detail-phone",0,0));
+        Db.execute("UPDATE crawler_device SET enabled=1 WHERE id=?",detailPhone);
+        // Concurrent devices race for a fresh task; exactly one claim succeeds.
+        task(20,0,"search","alice","pending","{}");Db.execute("INSERT INTO crawler_task_executor VALUES(20,'worker')");
+        new Business("admin",1,"["+phone+","+second+"]").setDevices();
+        ExecutorService pool=Executors.newFixedThreadPool(2);CountDownLatch start=new CountDownLatch(1);
+        List<Future<Boolean>> races=new ArrayList<>();
+        for(String name:List.of("phone","second"))races.add(pool.submit(()->{start.await();return Boolean.TRUE.equals(new Request("worker","taskId",20,"device",name).pull() instanceof Map<?,?> m?m.get("claimed"):false);}));
+        start.countDown();int won=0;for(Future<Boolean> f:races)if(f.get(10,TimeUnit.SECONDS))won++;pool.shutdownNow();
+        check(won==1,"concurrent devices duplicated one run");
+        // Exercise a late-page task behind more than one page of blocked dependencies.
+        new Business("admin",3,"["+detailPhone+"]").setDevices();
+        for(long id=100;id<305;id++)task(id,0,"other","worker","pending",id==304?"{}":"{\"_wait_task_id\":1,\"_wait_run_count\":99}");
+        long at=0,cursor=0;Set<Long> discovered=new HashSet<>();int pages=0;String snapshot=tasks();
+        do {
+            Map<String,Object> page=sync("worker","detail-phone",at,cursor);discovered.addAll(numbers(ids(page)));
+            at=n(page.get("afterAt"));cursor=n(page.get("afterId"));pages++;
+            check(pages<10,"cursor never finishes");
+        } while(cursor!=0);
+        check(pages==3&&discovered.contains(304L),"blocked candidates starved late-page eligible task");
+        check(snapshot.equals(tasks()),"discovery claimed or reset tasks");
+        check("login".equals(AuthManager.effective("Task.DeviceSync").get("access")),"sync is public");
+        System.out.println("PASS: "+checks+" business/device checks; isolated in-memory SQLite, no MySQL/device/network");
+    }
+}
+'''
+
+
+def main():
+    backend = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(prefix="business-devices-") as folder:
+        work = Path(folder)
+        production, fixture = work / "production", work / "fixture"
+        production.mkdir()
+        (fixture / "framework").mkdir(parents=True)
+        (fixture / "api").mkdir()
+        for relative, source in {"framework/Db.java": fixtures.DB_FIXTURE,
+                                 "api/CollectorDelivery.java": fixtures.DELIVERY_FIXTURE,
+                                 "api/CollectorSettings.java": fixtures.SETTINGS_FIXTURE,
+                                 "api/BusinessDevicesTest.java": TEST}.items():
+            (fixture / relative).write_text(source, encoding="utf-8")
+        sources = [backend / "App.java", *sorted((backend / "framework").glob("*.java")), *sorted((backend / "api").glob("*.java"))]
+        subprocess.run([shutil.which("javac"), "-encoding", "UTF-8", "-d", str(production), *map(str, sources)], check=True)
+        subprocess.run([shutil.which("javac"), "-encoding", "UTF-8", "-cp", str(production), "-d", str(fixture), *map(str, fixture.rglob("*.java"))], check=True)
+        subprocess.run([shutil.which("java"), "-Dfile.encoding=UTF-8", f"-Dfixture.python={sys.executable}",
+                        f"-Dfixture.script={Path(fixtures.__file__).resolve()}", "-cp",
+                        os.pathsep.join((str(fixture), str(production))), "api.BusinessDevicesTest"], check=True, timeout=90)
+
+
+if __name__ == "__main__":
+    main()

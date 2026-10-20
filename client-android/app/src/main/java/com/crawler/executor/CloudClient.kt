@@ -250,8 +250,9 @@ class CloudClient(private val baseUrl: String) {
             "includeAncestors" to "1",
         )).getJSONArray("data")
 
-    fun bootstrap(taskIds: String): JSONArray =
-        call("Task.Bootstrap", mapOf("taskIds" to taskIds)).getJSONObject("data").getJSONArray("bizCodes")
+    fun deviceSync(device: String, afterAt: Long = 0, afterId: Long = 0): JSONObject =
+        call("Task.DeviceSync", mapOf("device" to device, "afterAt" to afterAt.toString(),
+            "afterId" to afterId.toString())).getJSONObject("data")
 
     /** 父任务执行期间申报下级任务；服务端会校验级别、设备归属与数量上限。 */
     fun spawn(parentTaskId: Long, device: String, name: String, bizCode: String,

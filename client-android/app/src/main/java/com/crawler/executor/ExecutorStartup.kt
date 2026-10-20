@@ -49,12 +49,10 @@ object ExecutorStartup {
     fun requestStart(context: Context, prepareAccessibility: Boolean = true): Boolean {
         val app = context.applicationContext
         val config = Config.load(app.getSharedPreferences("config", Context.MODE_PRIVATE))
-        if (config.serverUrl.isBlank() || config.username.isBlank() ||
-            config.taskIdList().none { it > 0 }
-        ) {
+        if (config.serverUrl.isBlank() || config.username.isBlank()) {
             ExecutorState.update {
                 if (it.running || it.preparing) it
-                else it.copy(status = "请先填写服务器、账号和有效的跟任务编号")
+                else it.copy(status = "请先填写服务器和账号")
             }
             return false
         }

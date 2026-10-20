@@ -15,11 +15,9 @@ class BootReceiver : BroadcastReceiver() {
             val app = context.applicationContext
             val config = Config.load(app.getSharedPreferences("config", Context.MODE_PRIVATE))
             if (!config.autoStartOnBoot) return
-            if (config.serverUrl.isBlank() || config.username.isBlank() ||
-                config.taskIdList().none { it > 0 }
-            ) {
+            if (config.serverUrl.isBlank() || config.username.isBlank()) {
                 ExecutorState.update {
-                    it.copy(status = "开机自动启动未执行：请先填写服务器、账号和有效的跟任务编号")
+                    it.copy(status = "开机自动启动未执行：请先填写服务器和账号")
                 }
                 ExecutorState.log("开机自动启动未执行：配置不完整")
                 Log.i(TAG, "开机自动启动未执行：配置不完整")

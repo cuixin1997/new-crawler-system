@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip,
+  Checkbox, List, ListItemButton, ListItemText, Typography,
 } from '@mui/material';
 import AddBusinessIcon from '@mui/icons-material/AddBusiness';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
+import DevicesIcon from '@mui/icons-material/Devices';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
@@ -22,10 +24,45 @@ export default function Bizs() {
   const [form, setForm] = useState(emptyForm);
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
+  const [binding, setBinding] = useState(null);
+  const [deviceRows, setDeviceRows] = useState(null);
+  const [selected, setSelected] = useState([]);
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [bindingErr, setBindingErr] = useState('');
+  const [bindingSaving, setBindingSaving] = useState(false);
+  const bindingRequest = useRef(0);
+  const closeBinding = () => { bindingRequest.current++; setBinding(null); };
 
   // 注意不能写成 useEffect(reload, [])：reload 返回 Promise，会被 React 当清理函数在卸载时调用而崩溃
   const reload = () => api('Biz.List').then(setRows).catch((e) => setErr(e.message));
   useEffect(() => { reload(); }, []);
+
+  const openBinding = async (row) => {
+    const request = ++bindingRequest.current;
+    setBinding(row);
+    setDeviceRows(null);
+    setSelected([]);
+    setBindingErr('');
+    setDeviceSearch('');
+    try {
+      const [devices, bound] = await Promise.all([api('Device.List'), api('Biz.Devices', { id: row.id })]);
+      if (bindingRequest.current !== request) return;
+      setDeviceRows(devices);
+      setSelected(bound.map((d) => d.id));
+    } catch (e) { if (bindingRequest.current === request) setBindingErr(e.message); }
+  };
+
+  const saveBinding = async () => {
+    setBindingSaving(true);
+    setBindingErr('');
+    try {
+      await api('Biz.SetDevices', { id: binding.id, deviceIds: JSON.stringify(selected) }, { post: true });
+      toast(`业务「${binding.name}」已绑定 ${selected.length} 台设备`);
+      closeBinding();
+      reload();
+    } catch (e) { setBindingErr(e.message); }
+    finally { setBindingSaving(false); }
+  };
 
   const openAdd = () => {
     setForm(emptyForm);
@@ -86,6 +123,14 @@ export default function Bizs() {
     { field: 'id', headerName: 'ID', width: 70 },
     { field: 'code', headerName: '编码', width: 160 },
     { field: 'name', headerName: '名称', width: 180 },
+    { field: 'boundDevices', headerName: '绑定设备', width: 210, sortable: false, renderCell: (p) => {
+      const names = (p.value || []).map((d) => d.name).join('、');
+      return <Tooltip title={names || '未绑定设备，任务等待分配'}>
+        <Button size="small" startIcon={<DevicesIcon />} onClick={() => openBinding(p.row)} sx={{ maxWidth: '100%', justifyContent: 'flex-start' }}>
+          <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{names || '绑定设备'}</Box>
+        </Button>
+      </Tooltip>;
+    } },
     { field: 'dedupeMode', headerName: '上传去重', width: 120, renderCell: (p) => <Chip size="small" label={p.value === 'resource' ? '资源永久去重' : '保留每次结果'} color={p.value === 'resource' ? 'primary' : 'default'} variant="outlined" /> },
     { field: 'descr', headerName: '说明', flex: 1 },
     { field: 'taskCount', headerName: '关联任务', width: 90 },
@@ -93,8 +138,9 @@ export default function Bizs() {
       <Chip label={p.value ? '启用' : '停用'} color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },
     { field: 'createdAt', headerName: '创建时间', width: 160, valueFormatter: (v) => (v ? new Date(v * 1000).toLocaleString() : '-') },
-    { field: 'op', headerName: '操作', width: 110, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: 140, sortable: false, renderCell: (p) => (
       <Stack direction="row" spacing={0.5}>
+        <Tooltip title="绑定设备"><IconButton size="small" onClick={() => openBinding(p.row)}><DevicesIcon fontSize="small" /></IconButton></Tooltip>
         <Tooltip title="编辑业务">
           <IconButton size="small" onClick={() => openEdit(p.row)}>
             <EditIcon fontSize="small" />
@@ -115,7 +161,7 @@ export default function Bizs() {
     <Stack spacing={2}>
       <PageHeader
         title="业务管理"
-        subtitle="业务 = 爬虫业务类型目录：提交任务时必选；编码即执行器 hello 时声明的接单类型；默认参数在提交任务时自动带入"
+        subtitle="按业务绑定执行设备；手机连接后自动同步，领取所绑定业务的到期任务"
         action={
           <Button variant="contained" startIcon={<AddBusinessIcon />} onClick={openAdd}>新建业务</Button>
         }
@@ -136,6 +182,36 @@ export default function Bizs() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={!!binding} onClose={() => { if (!bindingSaving) closeBinding(); }} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ overflowWrap: 'anywhere' }}>绑定设备 · {binding?.name}</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
+          <Alert severity="info">绑定后自动领取待执行任务。解绑时当前一轮继续完成，之后停止领取。设备账号仍需具备任务执行权限。</Alert>
+          {bindingErr && <Alert severity="error">{bindingErr}</Alert>}
+          {!deviceRows && !bindingErr && <CircularProgress size={28} sx={{ justifySelf: 'center', my: 3 }} />}
+          {deviceRows && <>
+            <TextField label="搜索设备或账号" size="small" value={deviceSearch} disabled={bindingSaving} onChange={(e) => setDeviceSearch(e.target.value)} />
+            <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <Typography variant="body2">已选择 {selected.length} 台</Typography>
+              <Button size="small" disabled={bindingSaving || !selected.length} onClick={() => setSelected([])}>清空选择</Button>
+            </Stack>
+            <List sx={{ maxHeight: 320, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+              {deviceRows.filter((d) => `${d.name} ${d.username}`.toLowerCase().includes(deviceSearch.toLowerCase())).map((d) => (
+                <ListItemButton key={d.id} disabled={bindingSaving} onClick={() => setSelected((ids) => ids.includes(d.id) ? ids.filter((id) => id !== d.id) : [...ids, d.id])}>
+                  <Checkbox checked={selected.includes(d.id)} tabIndex={-1} disableRipple slotProps={{ input: { 'aria-label': d.name } }} />
+                  <ListItemText primary={d.name} secondary={`账号：${d.username} · ${!d.enabled ? '已停用' : d.online ? '在线' : '离线'}`} sx={{ minWidth: 0, overflowWrap: 'anywhere' }} />
+                </ListItemButton>
+              ))}
+              {!deviceRows.length && <Typography sx={{ p: 2 }} color="text.secondary">暂无设备，请先让手机连接平台；无需填写任务编号。</Typography>}
+              {!!deviceRows.length && !deviceRows.some((d) => `${d.name} ${d.username}`.toLowerCase().includes(deviceSearch.toLowerCase())) && <Typography sx={{ p: 2 }} color="text.secondary">没有匹配的设备</Typography>}
+            </List>
+          </>}
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={bindingSaving} onClick={closeBinding}>取消</Button>
+          <Button variant="contained" disabled={!deviceRows || bindingSaving} onClick={saveBinding}>{bindingSaving ? '保存中…' : '保存绑定'}</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs">
         <DialogTitle>{form.id ? '编辑业务' : '新建业务'}</DialogTitle>

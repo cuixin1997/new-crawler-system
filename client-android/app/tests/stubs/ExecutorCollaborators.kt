@@ -9,12 +9,10 @@ import java.util.concurrent.atomic.AtomicInteger
 data class Config(
     val serverUrl: String = "http://localhost:8080",
     val username: String = "test-device",
-    val taskIds: String = "633",
     val autoStartOnOpen: Boolean = true,
     val autoStartOnBoot: Boolean = true,
     val autoRootAccessibility: Boolean = true,
 ) {
-    fun taskIdList() = taskIds.split(',').mapNotNull { it.trim().toLongOrNull() }
     companion object {
         var current = Config()
         fun load(prefs: SharedPreferences) = current

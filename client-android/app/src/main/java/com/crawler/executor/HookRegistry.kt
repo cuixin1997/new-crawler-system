@@ -25,8 +25,8 @@ object HookRegistry {
     fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
-    fun scopeOf(cfg: Config): String = digest(listOf(cfg.serverUrl, cfg.username,
-        cfg.taskIdList().distinct().sorted().joinToString(",")).joinToString("\n"))
+    fun scopeOf(cfg: Config): String = digest(listOf("cloud-business-bindings-v1", cfg.serverUrl,
+        cfg.username, cfg.deviceName.ifBlank { cfg.username }).joinToString("\n"))
 
     @Synchronized
     fun open(directory: File, newScope: String) {

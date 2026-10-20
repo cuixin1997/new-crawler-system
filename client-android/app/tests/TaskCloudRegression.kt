@@ -64,6 +64,13 @@ object TaskCloudRegression {
             val client = CloudClient("http://127.0.0.1:${server.address.port}")
             handlers["Auth.Login"] = { exchange, _ -> reply(exchange, """{"ret":200,"data":{"token":"fixture-session"},"msg":""}""") }
             client.login("fixture", "not-a-live-password")
+            handlers["Task.DeviceSync"] = { exchange, input ->
+                verify(exchange.requestMethod == "GET", "device sync uses GET")
+                verify(exchange.requestHeaders.getFirst("token") == "fixture-session", "device sync carries session")
+                verify(input["device"] == "测试手机" && input["afterAt"] == "123" && input["afterId"] == "456", "device sync preserves identity and cursor")
+                reply(exchange, """{"ret":200,"data":{"bizCodes":["sample"],"taskIds":[9],"afterAt":0,"afterId":0,"hasMore":false},"msg":""}""")
+            }
+            verify(client.deviceSync("测试手机", 123, 456).getJSONArray("taskIds").getLong(0) == 9L, "device sync parses real HTTP response")
             handlers["Task.QueryByBiz"] = { exchange, input ->
                 verify(exchange.requestMethod == "GET", "query must be read-only GET")
                 verify(exchange.requestHeaders.getFirst("token") == "fixture-session", "session stays in the native header")

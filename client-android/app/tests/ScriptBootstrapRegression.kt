@@ -111,6 +111,24 @@ fun main(args: Array<String>) {
             verify(account.client.pulls.single().version == 0 && account.client.pulls.single().scriptId == 0L,
                 "same id/version on another account forces full package pull")
             verify(accepts("/account") && !accepts("/server"), "another account has its own rules")
+            val device = fixture(directory, Config(deviceName = "another-phone"))
+            verify(!accepts("/account"), "another device cannot restore previous device binding rules")
+            refresh(device)
+            verify(accepts(), "another device restores its own cloud binding after synchronization")
+        }
+        "binding-poll" -> {
+            val f = fixture(directory)
+            refresh(f)
+            val pulls = f.client.pulls.size
+            ScriptBootstrap.refresh(f.client, f.cfg, f.store)
+            verify(f.client.pulls.size == pulls, "unchanged bindings do not recheck package on every poll")
+            f.client.publications.clear()
+            val result = ScriptBootstrap.refresh(f.client, f.cfg, f.store)
+            verify(result.getJSONArray("bizCodes").length() == 0, "empty cloud bindings are authoritative")
+            stopped(directory)
+            f.client.publications[BIZ] = published()
+            ScriptBootstrap.refresh(f.client, f.cfg, f.store)
+            verify(accepts(), "new cloud binding restores initialization without restarting the executor")
         }
         "cache-seed" -> {
             val f = fixture(directory)

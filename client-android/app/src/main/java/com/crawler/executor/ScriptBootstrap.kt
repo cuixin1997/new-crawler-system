@@ -40,12 +40,12 @@ object ScriptBootstrap {
         ExecutorState.log("已恢复 ${active.size} 个脚本的启动配置；${HookRegistry.summary()}")
     }
 
-    fun refresh(client: CloudClient, cfg: Config, store: ScriptStore) {
+    fun refresh(client: CloudClient, cfg: Config, store: ScriptStore,
+                afterAt: Long = 0, afterId: Long = 0): JSONObject {
         val now = System.nanoTime()
-        if (lastRefresh != 0L && now - lastRefresh < 60_000_000_000L) return
-        // An authoritative successful response removes stale subscriptions. Network failure keeps the cache.
-        val all = try {
-            client.bootstrap(cfg.taskIdList().distinct().joinToString(","))
+        // Synchronize bindings on every poll; only package version checks are throttled.
+        val sync = try {
+            client.deviceSync(cfg.deviceName.ifBlank { cfg.username }, afterAt, afterId)
         } catch (e: CloudApiException) {
             // Explicit authorization/deletion errors are not offline operation.
             if (e.code in setOf(400, 403, 404)) {
@@ -55,11 +55,14 @@ object ScriptBootstrap {
             }
             throw e
         }
+        val all = sync.getJSONArray("bizCodes")
         val next = linkedSetOf<String>()
         for (i in 0 until all.length()) next.add(all.getString(i))
+        val changed = next != active
         active = next
         HookRegistry.retain(active)
         saveManifest()
+        if (!changed && lastRefresh != 0L && now - lastRefresh < 60_000_000_000L) return sync
         for (biz in active.toList()) {
             if (PyRunner.isBusy()) break
             var pulled = false
@@ -81,6 +84,7 @@ object ScriptBootstrap {
             }
         }
         lastRefresh = now
+        return sync
     }
 
     fun pull(client: CloudClient, store: ScriptStore, biz: String): JSONObject? {

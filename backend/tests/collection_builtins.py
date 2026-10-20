@@ -33,7 +33,8 @@ def serve():
     db.executescript("""
     CREATE TABLE crawler_business(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT UNIQUE,name TEXT,descr TEXT DEFAULT '',default_params TEXT DEFAULT '',enabled INTEGER DEFAULT 1,created_at INTEGER DEFAULT 0);
     CREATE TABLE crawler_task(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,biz_code TEXT NOT NULL,level INTEGER DEFAULT 0,parent_id INTEGER DEFAULT 0,params TEXT DEFAULT '',submitter TEXT NOT NULL,interval_seconds INTEGER DEFAULT 0,timeout_seconds INTEGER DEFAULT 600,enabled INTEGER DEFAULT 1,status TEXT DEFAULT 'pending',device_name TEXT DEFAULT '',last_status TEXT DEFAULT '',last_message TEXT DEFAULT '',run_count INTEGER DEFAULT 0,created_at INTEGER DEFAULT 0,next_run_at INTEGER DEFAULT 0,last_run_at INTEGER DEFAULT 0,last_finish_at INTEGER DEFAULT 0);
-    CREATE TABLE crawler_device(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,username TEXT,enabled INTEGER DEFAULT 1,types TEXT DEFAULT '',ip TEXT DEFAULT '',online INTEGER DEFAULT 0,registered_at INTEGER DEFAULT 0,last_online_at INTEGER DEFAULT 0);
+    CREATE TABLE crawler_device(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,username TEXT,enabled INTEGER DEFAULT 1,types TEXT DEFAULT '',ip TEXT DEFAULT '',online INTEGER DEFAULT 0,registered_at INTEGER DEFAULT 0,last_online_at INTEGER DEFAULT 0,task_ok INTEGER DEFAULT 0,task_fail INTEGER DEFAULT 0);
+    CREATE TABLE crawler_business_device(business_id INTEGER NOT NULL,device_id INTEGER NOT NULL,PRIMARY KEY(business_id,device_id),FOREIGN KEY(business_id) REFERENCES crawler_business(id) ON DELETE CASCADE,FOREIGN KEY(device_id) REFERENCES crawler_device(id) ON DELETE CASCADE);
     CREATE TABLE crawler_task_executor(task_id INTEGER,username TEXT,PRIMARY KEY(task_id,username));
     CREATE TABLE crawler_task_log(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER,line TEXT,created_at INTEGER);
     """)
@@ -188,6 +189,8 @@ public final class CollectionTest {
         policy("otherapp","app.two","post","resource");policy("othertype","app.one","user","resource");policy("plain","app.one","detail","none");
         Db.execute("INSERT INTO crawler_device(name,username,enabled) VALUES ('phone','worker',1)");
         Db.execute("INSERT INTO crawler_device(name,username,enabled) VALUES ('foreign','bob',1)");
+        Db.execute("INSERT INTO crawler_device(name,username,enabled) VALUES ('reuse-phone','worker',1)");
+        Db.execute("INSERT INTO crawler_business_device(business_id,device_id) SELECT b.id,d.id FROM crawler_business b,crawler_device d WHERE d.name='reuse-phone'");
         task(1,0,0,"rootbiz","alice","phone",1,"running");task(2,1,1,"rootbiz","alice","phone",1,"running");
         task(3,0,0,"otherbiz","bob","phone",1,"running");task(4,3,1,"otherbiz","bob","phone",1,"running");
         task(5,0,0,"plain","bob","foreign",1,"running");
@@ -226,7 +229,7 @@ public final class CollectionTest {
         check(CollectorDelivery.publishes==1,"Source association published MQ update");
         Map<String,Object> skip=upload(4,1,"P","other-record","{\"n\":3}","late");check(Boolean.TRUE.equals(skip.get("skipped"))&&CollectorDelivery.publishes==1,"Global successful upload did not skip");
         Db.execute("UPDATE crawler_task SET status='success' WHERE id=?",canonical);
-        Map<String,Object> reuse=(Map<String,Object>)new Request("worker","taskId",canonical,"device","phone").pull();check(Boolean.TRUE.equals(reuse.get("reused")),"Already collected generated task not reused");
+        Map<String,Object> reuse=(Map<String,Object>)new Request("worker","taskId",canonical,"device","reuse-phone").pull();check(Boolean.TRUE.equals(reuse.get("reused")),"Already collected generated task not reused");
         new Request("alice","id",canonical).run();running(canonical,2);
         upload(canonical,2,"P","refresh","{\"n\":4}","a");check(CollectorDelivery.publishes==2,"Manual original task rerun did not refresh");
         upload(canonical,2,"P","second-body","{\"n\":5}","a");check(CollectorDelivery.publishes==2,"One refresh round published twice for same resource");
@@ -282,15 +285,15 @@ public final class CollectionTest {
         // Pending detail is completed by reuse when another producing layer already sent its resource.
         long pending=n(detail(2,1,"EARLY","detailbiz",0,"a").get("taskId"));
         CollectorDelivery.duringPublish=()->{
-            Map<?,?> deferred=(Map<?,?>)new Request("worker","taskId",pending,"device","phone").pull();
+            Map<?,?> deferred=(Map<?,?>)new Request("worker","taskId",pending,"device","reuse-phone").pull();
             check(!Boolean.TRUE.equals(deferred.get("claimed"))&&"resource_publishing".equals(deferred.get("reason")),"Pending detail ran concurrently with resource upload");
         };
         upload(4,1,"EARLY","early","{}","b");
-        Map<String,Object> pendingReuse=(Map<String,Object>)new Request("worker","taskId",pending,"device","phone").pull();
+        Map<String,Object> pendingReuse=(Map<String,Object>)new Request("worker","taskId",pending,"device","reuse-phone").pull();
         check(Boolean.TRUE.equals(pendingReuse.get("reused"))&&"success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=?",pending)),"Pending canonical task collected again");
         new Request("alice","id",pending).run();
         Db.execute("UPDATE crawler_task SET status='success' WHERE id=2");
-        Map<String,Object> claimed=(Map<String,Object>)new Request("worker","taskId",pending,"device","phone").pull();
+        Map<String,Object> claimed=(Map<String,Object>)new Request("worker","taskId",pending,"device","reuse-phone").pull();
         check(Boolean.TRUE.equals(claimed.get("claimed"))&&n(((Map<?,?>)claimed.get("task")).get("runCount"))==1,"Explicit rerun/Pull runCount lost");
         running(2,1);
         // Source query cannot expose another owner's foreign params or unauthorized source relationships.
@@ -439,6 +442,8 @@ public final class CollectionTest {
         Map<String,Object> delayedParams=Json.readMap((String)Db.cell("SELECT params FROM crawler_task WHERE id=?",delayedId));
         check(n(delayedParams.get("_wait_task_id"))==2000&&n(delayedParams.get("_wait_run_count"))==1,"Caller overrode server dependency");
         var claim=TaskManager.class.getDeclaredMethod("claimTask",long.class,String.class,int.class);claim.setAccessible(true);
+        Db.execute("INSERT INTO crawler_business_device(business_id,device_id) SELECT b.id,d.id FROM crawler_business b,crawler_device d WHERE b.code='detailbiz' AND d.name='phone'");
+        Db.execute("UPDATE crawler_task SET status='success' WHERE device_name='phone' AND status='running' AND id<>2000");
         for(String state:List.of("running","pending","fail")){
             Db.execute("UPDATE crawler_task SET status=? WHERE id=2000",state);
             check(Boolean.FALSE.equals(TaskManager.pullTask("worker",delayedId,"phone").get("claimed")),"HTTP child ran before producer success: "+state);

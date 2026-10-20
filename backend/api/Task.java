@@ -63,6 +63,11 @@ public class Task extends Api {
                 new ApiParam("taskId").type("int").require(true).desc("要拉取的任务编号（跟任务或子任务）"),
                 new ApiParam("device").max(64).desc("设备名（缺省=登录账号名；首次拉取自动注册设备档，停用设备拒绝）")
         ));
+        rules.put("devicesync", List.of(
+                new ApiParam("device").max(64).desc("设备名，缺省使用登录账号名；自动注册并保活"),
+                new ApiParam("afterAt").type("long").def("0").min(0).desc("上次返回的任务时间游标"),
+                new ApiParam("afterId").type("long").def("0").min(0).desc("上次返回的任务编号游标")
+        ));
         rules.put("children", List.of(
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id"),
                 new ApiParam("includeAncestors").type("int").def("0").min(0).max(1)
@@ -239,6 +244,8 @@ public class Task extends Api {
         synchronized (AuthManager.class) {
             CollectionStore.requireSession(getUsername(), getToken());
             synchronized (Db.class) {
+                if (!TaskManager.deviceReadyForTask(getUsername(), getLong("taskId"), getString("device")))
+                    return Map.of("claimed", false, "reason", "设备未绑定该业务、业务已停用或设备忙碌");
                 Map<String, Object> reused = CollectionStore.reuseCollected(getUsername(), getLong("taskId"));
                 if (reused != null) return reused;
                 Map<String, Object> claimed = TaskManager.pullTask(getUsername(), getLong("taskId"), getString("device"));
@@ -248,6 +255,17 @@ public class Task extends Api {
                 }
                 return claimed;
             }
+        }
+    }
+
+    @Title("同步设备业务与待执行任务")
+    @Desc("自动注册/心跳并返回云端绑定的已启用业务，以及该账号获授权且到期的任务。"
+            + "不认领、不重跑任务；不同业务的子任务独立分配。hasMore 时使用返回游标继续，扫描结束游标归零")
+    @ReturnNote("device/bizCodes/taskIds/hasMore/afterAt/afterId；每页最多100任务")
+    public Object deviceSync() {
+        synchronized (AuthManager.class) {
+            CollectionStore.requireSession(getUsername(), getToken());
+            return TaskManager.deviceSync(getUsername(), getString("device"), getLong("afterAt"), getLong("afterId"));
         }
     }
 

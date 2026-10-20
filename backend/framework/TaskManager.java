@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 下级任务两个来源：执行器跑完上级任务后通过 WS spawn 消息自动申报；或用户在页面手动创建。
  *
  * 调度循环（3 秒一轮）：到期任务（enabled、非 running、next_run_at 到点）分给「支持该业务且
- * 空闲」的在线设备；单设备并发上限 4；执行超时或设备断开自动判失败，间隔任务自动重排下一轮。
+ * 空闲」且云端已绑定的在线设备；单设备串行；执行超时或设备断开自动判失败，间隔任务自动重排下一轮。
  *
  * 内存只保存在线设备的 WS 连接句柄；重启后设备全部置离线，执行器重连即自动恢复。
  */
@@ -35,7 +35,7 @@ public final class TaskManager {
     public static final int LEVEL_2 = 2;
     private static final int MAX_LEVEL = 2;
     /** 单设备同时执行的任务上限 */
-    private static final int MAX_PER_DEVICE = 4;
+    private static final int MAX_PER_DEVICE = 1;
     /** 调度轮询间隔（秒） */
     private static final int TICK_SECONDS = 3;
     /** 连接后允许的 hello 认证时限 */
@@ -180,6 +180,11 @@ public final class TaskManager {
                 + " username VARCHAR(32) NOT NULL, PRIMARY KEY (task_id, username),"
                 + " KEY idx_executor (username), FOREIGN KEY (task_id) REFERENCES crawler_task(id) ON DELETE CASCADE)"
                 + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='管理员授权执行任务的账号'");
+        Db.execute("CREATE TABLE IF NOT EXISTS crawler_business_device (business_id BIGINT NOT NULL,"
+                + " device_id BIGINT NOT NULL, PRIMARY KEY (business_id, device_id), KEY idx_device (device_id),"
+                + " FOREIGN KEY (business_id) REFERENCES crawler_business(id) ON DELETE CASCADE,"
+                + " FOREIGN KEY (device_id) REFERENCES crawler_device(id) ON DELETE CASCADE)"
+                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='云端业务设备绑定'");
     }
 
     // ---------------- WS 消息 ----------------
@@ -522,6 +527,11 @@ public final class TaskManager {
                         .append(String.join(",", java.util.Collections.nCopies(d.types.size(), "?"))).append(')');
                 eligibilityParams.addAll(d.types);
             }
+            eligibility.append(" AND EXISTS (SELECT 1 FROM crawler_business_device bd"
+                    + " JOIN crawler_business b ON b.id = bd.business_id"
+                    + " JOIN crawler_device dd ON dd.id = bd.device_id"
+                    + " WHERE bd.device_id = ? AND b.code = t.biz_code AND b.enabled = 1 AND dd.enabled = 1)");
+            eligibilityParams.add(d.deviceId);
             eligibility.append(')');
         }
         if (candidates.isEmpty()) return;
@@ -554,6 +564,7 @@ public final class TaskManager {
                     if (!d.types.isEmpty() && !d.types.contains(biz)) continue;
                     if (d.running.get() >= MAX_PER_DEVICE) continue;
                     if (!canExecute(row, d.username)) continue;
+                    if (!deviceAllows(d.name, biz)) continue;
                     if (best == null || d.running.get() < best.running.get()) best = d;
                 }
                 if (best == null) continue; // 没有可用设备，留到下一轮
@@ -601,7 +612,9 @@ public final class TaskManager {
         // interleave between these statements in this server.
         synchronized (Db.class) {
             List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", id);
-            if (rows.isEmpty() || !dependencyReady(rows.get(0))) return false;
+            if (rows.isEmpty() || !dependencyReady(rows.get(0))
+                    || !deviceAllows(deviceName, str(rows.get(0).get("biz_code")))
+                    || Db.cell("SELECT 1 FROM crawler_task WHERE device_name = ? AND status = 'running' LIMIT 1", deviceName) != null) return false;
             Map<String, Object> upd = Db.execute(
                     "UPDATE crawler_task SET status = 'running', device_name = ?, run_count = ?,"
                             + " last_run_at = ?, last_status = '', last_message = '' WHERE id = ?"
@@ -760,11 +773,112 @@ public final class TaskManager {
         return device.isEmpty() ? safeName(username) : device;
     }
 
+    /** Must be checked again at the atomic claim boundary, including WS callers. */
+    private static boolean deviceAllows(String deviceName, String bizCode) {
+        return Db.cell("SELECT 1 FROM crawler_business_device bd"
+                + " JOIN crawler_business b ON b.id = bd.business_id"
+                + " JOIN crawler_device d ON d.id = bd.device_id"
+                + " WHERE d.name = ? AND b.code = ? AND d.enabled = 1 AND b.enabled = 1 LIMIT 1",
+                deviceName, bizCode) != null;
+    }
+
+    /** Check before collection reuse as well as ordinary claims; never grants account permissions. */
+    public static boolean deviceReadyForTask(String username, long taskId, String deviceParam) {
+        synchronized (AuthManager.class) {
+            synchronized (Db.class) {
+                List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
+                if (rows.isEmpty()) throw new ApiException("任务不存在：" + taskId);
+                requireExecutor(rows.get(0), username);
+                String device = pullDevice(deviceParam, username);
+                pullTouch(device, username);
+                return deviceAllows(device, str(rows.get(0).get("biz_code")))
+                        && Db.cell("SELECT 1 FROM crawler_task WHERE device_name = ? AND status = 'running' LIMIT 1", device) == null;
+            }
+        }
+    }
+
+    /** Register/heartbeat even when unbound. Flat cursor scanning makes cross-business children reachable. */
+    public static Map<String, Object> deviceSync(String username, String deviceParam, long afterAt, long afterId) {
+        synchronized (AuthManager.class) {
+            synchronized (Db.class) {
+                String device = pullDevice(deviceParam, username);
+                pullTouch(device, username);
+                List<String> codes = new ArrayList<>();
+                for (Map<String, Object> row : Db.query("SELECT b.code FROM crawler_business_device bd"
+                        + " JOIN crawler_business b ON b.id = bd.business_id JOIN crawler_device d ON d.id = bd.device_id"
+                        + " WHERE d.name = ? AND d.enabled = 1 AND b.enabled = 1 ORDER BY b.code", device)) {
+                    codes.add(str(row.get("code")));
+                }
+                List<Long> ids = new ArrayList<>();
+                List<Map<String, Object>> rows = List.of();
+                if (!codes.isEmpty() && Db.cell("SELECT 1 FROM crawler_task WHERE device_name = ? AND status = 'running' LIMIT 1", device) == null) {
+                    // The account grant check remains independent from the device/business binding.
+                    rows = Db.query("SELECT t.* FROM crawler_task t LEFT JOIN crawler_task p ON p.id = t.parent_id"
+                            + " JOIN crawler_business b ON b.code = t.biz_code AND b.enabled = 1"
+                            + " JOIN crawler_business_device bd ON bd.business_id = b.id"
+                            + " JOIN crawler_device d ON d.id = bd.device_id"
+                            + " WHERE d.name = ? AND d.enabled = 1 AND t.enabled = 1 AND t.status <> 'running'"
+                            + " AND t.next_run_at <= ? AND (t.interval_seconds > 0 OR t.status = 'pending')"
+                            + " AND (t.submitter = ? OR ? = 1 OR EXISTS (SELECT 1 FROM crawler_task_executor e"
+                            + " WHERE e.username = ? AND e.task_id IN (t.id, t.parent_id, p.parent_id)))"
+                            + " AND (t.next_run_at > ? OR (t.next_run_at = ? AND t.id > ?))"
+                            + " ORDER BY t.next_run_at, t.id LIMIT 100",
+                            device, now(), username,
+                            AuthManager.ADMIN_GROUP.equals(AuthManager.findUser(username).group) ? 1 : 0,
+                            username, afterAt, afterAt, afterId);
+                    for (Map<String, Object> row : rows) {
+                        if (canExecute(row, username) && dependencyReady(row)) ids.add(asLong(row.get("id")));
+                    }
+                }
+                boolean more = rows.size() == 100;
+                Map<String, Object> last = rows.isEmpty() ? Map.of() : rows.get(rows.size() - 1);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("device", device);
+                out.put("bizCodes", codes);
+                out.put("taskIds", ids);
+                out.put("hasMore", more);
+                out.put("afterAt", more ? asLong(last.get("next_run_at")) : 0L);
+                out.put("afterId", more ? asLong(last.get("id")) : 0L);
+                return out;
+            }
+        }
+    }
+
+    public static List<Map<String, Object>> bizDevices(long businessId) {
+        synchronized (Db.class) {
+            requireBiz(businessId);
+            return Db.query("SELECT d.id, d.name, d.username, d.enabled, d.online FROM crawler_business_device bd"
+                    + " JOIN crawler_device d ON d.id = bd.device_id WHERE bd.business_id = ? ORDER BY d.name", businessId);
+        }
+    }
+
+    public static void setBizDevices(long businessId, List<Long> deviceIds) {
+        synchronized (Db.class) {
+            requireBiz(businessId);
+            for (long id : deviceIds) {
+                if (Db.cell("SELECT id FROM crawler_device WHERE id = ?", id) == null)
+                    throw new ApiException("设备不存在：" + id);
+            }
+            Db.txBegin();
+            try {
+                Db.execute("DELETE FROM crawler_business_device WHERE business_id = ?", businessId);
+                for (long id : deviceIds) Db.execute(
+                        "INSERT INTO crawler_business_device (business_id, device_id) VALUES (?, ?)", businessId, id);
+                Db.txCommit();
+            } catch (RuntimeException | Error failure) {
+                try { Db.txRollback(); } catch (RuntimeException ignored) { }
+                throw failure;
+            }
+        }
+    }
+
     /**
      * HTTP 拉取：按编号认领任务。到期（pending 一次性 / 间隔到点）则原子认领并返回完整任务；
      * 未到期/被抢先返回 claimed=false 供礼貌轮询。首次拉取自动注册设备档，停用设备拒绝。
      */
     public static Map<String, Object> pullTask(String username, long taskId, String deviceParam) {
+        if (!deviceReadyForTask(username, taskId, deviceParam))
+            return Map.of("taskId", taskId, "claimed", false, "reason", "设备未绑定该业务、业务已停用或设备忙碌");
         String device = pullDevice(deviceParam, username);
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
         if (rows.isEmpty()) throw new ApiException("任务不存在：" + taskId);
