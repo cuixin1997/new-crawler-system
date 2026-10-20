@@ -4,13 +4,12 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "predev": "node scripts/copyBlocklyMedia.mjs",
-    "prebuild": "node scripts/copyBlocklyMedia.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "test:script-sdk": "node --test tests/scriptCommands.test.mjs",
-    "test:visual": "node --test tests/visualPython.test.mjs"
+    "test:visual": "node --test tests/visualPython.test.mjs",
+    "test:commands": "node --test tests/scriptCommandList.test.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
@@ -21,7 +20,6 @@
     "@mui/material": "^9.5.0",
     "@mui/x-charts": "^9.15.0",
     "@mui/x-data-grid": "^9.15.0",
-    "blockly": "^13.4.0",
     "monaco-editor": "^0.57.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.0",

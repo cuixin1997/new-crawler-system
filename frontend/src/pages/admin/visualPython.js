@@ -29,7 +29,7 @@ export function expressionCode(value) {
   if (nodes.length !== 1 || nodes[0].name !== 'ExpressionStatement' || children(nodes[0]).length !== 1)
     fail(`不是单个 Python 表达式：${code.slice(0, 60)}`);
   const cursor = nodes[0].cursor();
-  do { if (/^(AwaitExpression|YieldExpression)$/.test(cursor.name)) fail('await / yield 暂不支持图形转换，请继续代码编辑。'); } while (cursor.next());
+  do { if (/^(AwaitExpression|YieldExpression)$/.test(cursor.name)) fail('await / yield 暂不支持普通视图转换，请继续代码编辑。'); } while (cursor.next());
   return code;
 }
 
@@ -167,7 +167,7 @@ function statements(source, body, loopDepth = 0) {
       }
       result.push(elseBody);
     } else if (node.name === 'WhileStatement' || node.name === 'ForStatement') {
-      if (parts.some((part) => part.name === 'else' || part.name === 'async')) fail('循环 else / async for 暂不支持图形转换。');
+      if (parts.some((part) => part.name === 'else' || part.name === 'async')) fail('循环 else / async for 暂不支持普通视图转换。');
       const isFor = node.name === 'ForStatement', bodyNode = parts.find((part) => part.name === 'Body');
       const loopBody = statements(source, bodyNode, loopDepth + 1);
       const inIndex = parts.findIndex((part) => part.name === 'in');
@@ -183,7 +183,7 @@ function statements(source, body, loopDepth = 0) {
       const final = finallyIndex >= 0 && statements(source, parts[finallyIndex + 1], loopDepth);
       result.push({ type: 'py_try', fields: { TYPE: exceptType, NAME: asIndex >= 0 ? text(source, parts[asIndex + 1]) : '', CATCH: exceptIndex >= 0 ? 'TRUE' : 'FALSE' },
         inputs: { ...(tryBody ? { DO: input(tryBody) } : {}), ...(handler ? { EXCEPT: input(handler) } : {}), ...(final ? { FINALLY: input(final) } : {}) } });
-    } else fail(`暂不支持 ${node.name} 的图形转换（第 ${source.slice(0, node.from).split('\n').length} 行）；源码已保留，可继续代码编辑。`);
+    } else fail(`暂不支持 ${node.name} 的普通视图转换（第 ${source.slice(0, node.from).split('\n').length} 行）；源码已保留，可继续代码编辑。`);
   }
   return chain(result);
 }
@@ -194,7 +194,7 @@ export function pythonToWorkspace(source, targetId) {
   // A trailing inline comment must never be silently moved onto a different statement.
   for (const line of target.body.split('\n')) {
     const trimmed = line.trim();
-    if (trimmed && !trimmed.startsWith('#') && line.match(/^[ \t]*/)[0].length < target.indent.length) fail('缩进或函数边界不支持图形转换。');
+    if (trimmed && !trimmed.startsWith('#') && line.match(/^[ \t]*/)[0].length < target.indent.length) fail('缩进或函数边界不支持普通视图转换。');
   }
   const flow = statements(source, target.node);
   return { target, workspace: { blocks: { languageVersion: 0, blocks: [{ type: 'py_start', x: 30, y: 30, inputs: flow ? { DO: input(flow) } : {} }] } } };
@@ -204,13 +204,13 @@ const coreTypes = new Set(['py_start', 'py_expression', 'py_string', 'py_number'
   'py_list', 'py_dict', 'py_execute', 'py_assign', 'py_update', 'py_if', 'py_for', 'py_while', 'py_return', 'py_raise', 'py_try', 'py_comment', 'py_pass', 'py_break', 'py_continue']);
 export function validateWorkspace(state) {
   const blocks = state?.blocks?.blocks;
-  if (!Array.isArray(blocks)) fail('图形数据缺少工作区。');
+  if (!Array.isArray(blocks)) fail('命令数据缺少工作区。');
   let count = 0;
   function visit(block, depth = 0) {
-    if (!block || depth > 120 || ++count > 1000) fail('图形工作区超过 1000 个积木或嵌套过深。');
-    if (!coreTypes.has(block.type) && !sdkTypes.has(block.type)) fail(`不能加载未知积木 ${block.type}。`);
-    if (block.enabled === false || block.disabledReasons?.length) fail('暂不支持停用积木；请删除对应积木或在代码视图编辑。');
-    for (const value of Object.values(block.fields || {})) if (!['string', 'number', 'boolean'].includes(typeof value)) fail('积木字段格式无效。');
+    if (!block || depth > 120 || ++count > 1000) fail('命令列表超过 1000 个节点或嵌套过深。');
+    if (!coreTypes.has(block.type) && !sdkTypes.has(block.type)) fail(`不能加载未知命令节点 ${block.type}。`);
+    if (block.enabled === false || block.disabledReasons?.length) fail('暂不支持停用命令；请删除对应命令或在代码视图编辑。');
+    for (const value of Object.values(block.fields || {})) if (!['string', 'number', 'boolean'].includes(typeof value)) fail('命令字段格式无效。');
     for (const link of [...Object.values(block.inputs || {}), ...(block.next ? [block.next] : [])]) {
       if (link?.block) visit(link.block, depth + 1);
       if (link?.shadow) visit(link.shadow, depth + 1);
@@ -224,7 +224,7 @@ export function validateWorkspace(state) {
 export function workspaceToPython(state) {
   validateWorkspace(state);
   const roots = state.blocks.blocks;
-  if (roots.length !== 1) fail('请把所有积木连接到流程入口；游离积木不会被执行。');
+  if (roots.length !== 1) fail('旧草稿含有游离内容，请检查草稿后重新转换。');
   const value = (block, key, fallback) => {
     const link = block.inputs?.[key], next = link?.block || link?.shadow;
     if (!next && fallback === undefined) fail(`请填写 ${block.type} 的 ${key} 输入。`);
@@ -259,9 +259,9 @@ export function workspaceToPython(state) {
       case 'py_compare': if (!['==', '!=', '<', '<=', '>', '>=', 'in', 'not in', 'is', 'is not'].includes(fields.OP)) fail('比较符号无效。');
         return `(${value(block, 'A')} ${fields.OP} ${value(block, 'B')})`;
       case 'py_logic': if (!['and', 'or'].includes(fields.OP)) fail('逻辑符号无效。'); return `(${value(block, 'A')} ${fields.OP} ${value(block, 'B')})`;
-      case 'py_list': { const code = expressionCode(fields.CODE); if (checkedTree(code).firstChild?.firstChild?.name !== 'ArrayExpression') fail('列表须使用 [...] 字面量；其它表达式使用 Python 表达式积木。'); return code; }
-      case 'py_dict': { const code = expressionCode(fields.CODE); if (checkedTree(code).firstChild?.firstChild?.name !== 'DictionaryExpression') fail('字典须使用 {...} 字面量；其它表达式使用 Python 表达式积木。'); return code; }
-      default: fail('此积木不是表达式。');
+      case 'py_list': { const code = expressionCode(fields.CODE); if (checkedTree(code).firstChild?.firstChild?.name !== 'ArrayExpression') fail('列表须使用 [...] 字面量；其它表达式使用 Python 表达式。'); return code; }
+      case 'py_dict': { const code = expressionCode(fields.CODE); if (checkedTree(code).firstChild?.firstChild?.name !== 'DictionaryExpression') fail('字典须使用 {...} 字面量；其它表达式使用 Python 表达式。'); return code; }
+      default: fail('此命令不是表达式。');
     }
   }
   function suite(block, key, depth) {
@@ -283,7 +283,7 @@ export function workspaceToPython(state) {
         case 'py_for': code += `for ${targetName(fields.NAME)} in ${value(block, 'ITER')}:\n${indent(suite(block, 'DO', loopDepth + 1))}`; break;
         case 'py_try': {
           const hasCatch = fields.CATCH === 'TRUE' || fields.CATCH === true, hasFinally = !!block.inputs?.FINALLY?.block;
-          if (!hasCatch && block.inputs?.EXCEPT?.block) fail('未启用捕获异常，但异常处理区仍有积木，请先移出或删除。');
+          if (!hasCatch && block.inputs?.EXCEPT?.block) fail('未启用捕获异常，但异常处理区仍有命令，请先移出或删除。');
           if (!hasCatch && !hasFinally) fail('try 至少需要 except 或 finally。');
           code += `try:\n${indent(suite(block, 'DO', loopDepth))}`;
           if (hasCatch) {
@@ -299,7 +299,7 @@ export function workspaceToPython(state) {
         case 'py_comment': code += `# ${String(fields.TEXT || '').replace(/[\r\n]/g, ' ')}\n`; break;
         case 'py_pass': code += 'pass\n'; break;
         case 'py_break': case 'py_continue': if (!loopDepth) fail('break / continue 只能在循环内使用。'); code += `${block.type.slice(3)}\n`; break;
-        default: fail('流程中出现了不能执行的积木。');
+        default: fail('流程中出现了不能执行的命令。');
       }
     }
     // A suite containing only comments still needs a Python statement.
@@ -313,7 +313,7 @@ export function workspaceToPython(state) {
 
 export function replaceTargetBody(source, targetId, expectedBody, generated) {
   const target = listPythonTargets(source).find((item) => item.id === targetId);
-  if (!target || target.body !== expectedBody) fail('函数源码已变化，旧积木不能覆盖新代码。请重新从当前代码转换。');
+  if (!target || target.body !== expectedBody) fail('函数源码已变化，旧命令列表不能覆盖新代码。请重新从当前代码转换。');
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const body = generated.trimEnd().split('\n').map((line) => line ? target.indent + line : '').join(newline) + newline;
   const next = source.slice(0, target.start) + body + source.slice(target.end);
@@ -324,7 +324,7 @@ export function replaceTargetBody(source, targetId, expectedBody, generated) {
 export function readVisualMetadata(content) {
   if (!content) return { format: 'crawler-visual', version: 1, targets: Object.create(null) };
   const meta = JSON.parse(content);
-  if (meta?.format !== 'crawler-visual' || meta.version !== 1 || !meta.targets || typeof meta.targets !== 'object' || Array.isArray(meta.targets)) fail('图形元数据格式或版本不支持。');
+  if (meta?.format !== 'crawler-visual' || meta.version !== 1 || !meta.targets || typeof meta.targets !== 'object' || Array.isArray(meta.targets)) fail('命令元数据格式或版本不支持。');
   return { ...meta, targets: Object.assign(Object.create(null), meta.targets) };
 }
 
@@ -337,17 +337,17 @@ export function pendingVisualFiles(files) {
 
 export function validateProjectFiles(files) {
   const encoder = new TextEncoder();
-  if (files.length > 100) fail('图形布局也占一个项目文件，项目最多 100 个文件。');
+  if (files.length > 100) fail('命令编辑数据也占一个项目文件，项目最多 100 个文件。');
   let total = 0; const names = new Set();
   for (const file of files) {
-    if (file.path.length > 255 || !/^[A-Za-z0-9_\-./]+$/.test(file.path) || file.path.split('/').some((part) => !part || part === '.' || part === '..')) fail('图形文件路径无效或过长。');
-    if (names.has(file.path)) fail('图形文件路径发生冲突。'); names.add(file.path);
+    if (file.path.length > 255 || !/^[A-Za-z0-9_\-./]+$/.test(file.path) || file.path.split('/').some((part) => !part || part === '.' || part === '..')) fail('命令编辑文件路径无效或过长。');
+    if (names.has(file.path)) fail('命令编辑文件路径发生冲突。'); names.add(file.path);
     const size = encoder.encode(file.content).length;
-    if (size > 512 * 1024) fail(`文件 ${file.path} 超过 512 KiB，尚未应用图形修改。`);
+    if (size > 512 * 1024) fail(`文件 ${file.path} 超过 512 KiB，尚未应用命令修改。`);
     total += size;
   }
   for (const name of names) for (let slash = name.indexOf('/'); slash >= 0; slash = name.indexOf('/', slash + 1))
-    if (names.has(name.slice(0, slash))) fail('图形文件与已有目录发生冲突。');
-  if (total > 4 * 1024 * 1024) fail('项目超过 4 MiB，尚未应用图形修改。');
+    if (names.has(name.slice(0, slash))) fail('命令编辑文件与已有目录发生冲突。');
+  if (total > 4 * 1024 * 1024) fail('项目超过 4 MiB，尚未应用命令修改。');
   return files;
 }

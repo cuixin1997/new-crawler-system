@@ -68,7 +68,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const confirm = useConfirm();
   const theme = useTheme();
   const dockDocs = useMediaQuery(theme.breakpoints.up('lg'));
-  const [docsOpen, setDocsOpen] = useState(null);
+  const [docsOpen, setDocsOpen] = useState(false);
   const showDocs = docsOpen ?? dockDocs;
   const wideFiles = useMediaQuery(theme.breakpoints.up('sm'));
   const [treeOpen, setTreeOpen] = useState(null);
@@ -157,7 +157,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
     if (publishInFlight.current) return false;
     try {
       const current = filesRef.current;
-      if (current.find((file) => file.path === path)?.content !== expectedCode) throw new Error('源码已变化，图形修改未应用；请重新转换。');
+      if (current.find((file) => file.path === path)?.content !== expectedCode) throw new Error('源码已变化，命令修改未应用；请重新转换。');
       const graphPath = visualPath(path);
       let next = current.filter((file) => file.path !== graphPath)
         .map((file) => file.path === path && code !== undefined ? { ...file, content: code } : file);
@@ -171,7 +171,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const validate = (forPublish = false, snapshot = filesRef.current) => {
     const files = snapshot;
     try { validateProjectFiles(files); } catch (failure) { return failure.message; }
-    if (forPublish && pendingVisualFiles(files).length) return '存在尚未应用或无效的图形草稿；请应用到代码，或保留代码并清除图形后再发布。';
+    if (forPublish && pendingVisualFiles(files).length) return '存在尚未应用或无效的命令草稿；请应用到代码，或保留代码并清除命令草稿后再发布。';
     if (!/^[A-Za-z0-9_\-]{2,64}$/.test(form.name)) return '包标识需为 2-64 位字母、数字、下划线或横线';
     if (!form.bizCode) return '请选择业务';
     if (!validPath(form.entry) || form.entry.length > 128) return '入口文件路径无效或超过 128 位';
@@ -244,7 +244,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
     const { mode, target } = pathDialog;
     const path = pathDialog.value.trim().replace(/\\/g, '/');
     if (!validPath(path)) { pathError('路径只能包含字母、数字、下划线、横线、点和斜杠'); return; }
-    if (path.startsWith(VISUAL_PREFIX) || path === VISUAL_PREFIX.slice(0, -1)) { pathError('_visual 目录用于自动保存图形布局，请使用其它路径。'); return; }
+    if (path.startsWith(VISUAL_PREFIX) || path === VISUAL_PREFIX.slice(0, -1)) { pathError('_visual 目录用于自动保存命令编辑数据，请使用其它路径。'); return; }
     if ((mode === 'renameFile' || mode === 'renameFolder') && path === target) { setPathDialog(null); return; }
     if (mode === 'newFile' || mode === 'newFolder') {
       const filePath = mode === 'newFolder' ? `${path}/__init__.py` : path;
@@ -257,7 +257,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
       setSelected(filePath); setSelectedFolder(null);
     } else if (mode === 'renameFile') {
       if (/\.py$/i.test(target) && !/\.py$/i.test(path) && files.some((file) => file.path === visualPath(target))) {
-        pathError('请先保留代码并清除图形布局，再修改 Python 文件扩展名。'); return;
+        pathError('请先保留代码并清除命令编辑数据，再修改 Python 文件扩展名。'); return;
       }
       if (hasPathConflict(files.map((f) => f.path === target ? path : f.path))) {
         pathError('目标文件路径已存在或与文件夹冲突'); return;
@@ -450,7 +450,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
         <Box sx={{ px: 2, py: 0.5, borderTop: 1, borderColor: 'divider', display: 'flex', gap: 2,
           flexShrink: 0, bgcolor: 'background.default' }}>
           <Typography variant="caption">{files.length} 个文件{files.some((file) => isPairedVisualFile(file, files))
-            ? `（含 ${files.filter((file) => isPairedVisualFile(file, files)).length} 个图形布局）` : ''}</Typography>
+            ? `（含 ${files.filter((file) => isPairedVisualFile(file, files)).length} 份命令编辑数据）` : ''}</Typography>
           <Typography variant="caption">{changes.length} 处文件变化</Typography>
           <Typography variant="caption" color={dirty ? 'warning.main' : 'text.secondary'}>
             {dirty ? '有未保存修改' : draftId ? '草稿已保存' : '尚未保存'}
