@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControlLabel, IconButton, MenuItem, Stack, TextField, Tooltip, Typography, useMediaQuery, useTheme,
@@ -14,8 +14,8 @@ import { useConfirm } from '../../feedback.jsx';
 import { downloadProjectZip } from './scriptZip.js';
 import ScriptFileTree from './ScriptFileTree.jsx';
 import ScriptCommandDocs from './ScriptCommandDocs.jsx';
-
-const ScriptCodeEditor = lazy(() => import('./ScriptCodeEditor.jsx'));
+import ScriptEditorPane from './ScriptEditorPane.jsx';
+import { visualPath, VISUAL_PREFIX, validateProjectFiles, pendingVisualFiles, isPairedVisualFile } from './visualPython.js';
 
 const TEMPLATE = [
   { path: 'init.py', content: `# 执行器启动/脚本版本更新时加载；不依赖任务被认领。
@@ -70,10 +70,18 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const dockDocs = useMediaQuery(theme.breakpoints.up('lg'));
   const [docsOpen, setDocsOpen] = useState(null);
   const showDocs = docsOpen ?? dockDocs;
+  const wideFiles = useMediaQuery(theme.breakpoints.up('sm'));
+  const [treeOpen, setTreeOpen] = useState(null);
+  const showFiles = treeOpen ?? wideFiles;
   const [draftId, setDraftId] = useState(initialDraftId);
   const [base, setBase] = useState(null);
   const [form, setForm] = useState(null);
   const [files, setFiles] = useState([]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const visualFlush = useRef(null);
+  const registerVisualFlush = useCallback((fn) => { visualFlush.current = fn; }, []);
+  const flushVisual = () => !visualFlush.current || visualFlush.current();
   const [selected, setSelected] = useState('app.py');
   const [selectedFolder, setSelectedFolder] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(!initialDraftId && !script);
@@ -141,10 +149,29 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   };
   const changeFile = (content) => {
     if (publishInFlight.current) return;
-    setFiles((current) => current.map((f) => f.path === selected ? { ...f, content } : f));
+    const next = filesRef.current.map((f) => f.path === selected ? { ...f, content } : f);
+    filesRef.current = next; setFiles(next);
     markDirty();
   };
-  const validate = (forPublish = false) => {
+  const commitVisual = ({ path, expectedCode, code, metadata }) => {
+    if (publishInFlight.current) return false;
+    try {
+      const current = filesRef.current;
+      if (current.find((file) => file.path === path)?.content !== expectedCode) throw new Error('源码已变化，图形修改未应用；请重新转换。');
+      const graphPath = visualPath(path);
+      let next = current.filter((file) => file.path !== graphPath)
+        .map((file) => file.path === path && code !== undefined ? { ...file, content: code } : file);
+      if (metadata) next.push({ path: graphPath, content: JSON.stringify(metadata) });
+      validateProjectFiles(next);
+      if (code !== undefined || metadata === null) setError('');
+      if (JSON.stringify(next) === JSON.stringify(current)) return true;
+      filesRef.current = next; setFiles(next); markDirty(); return true;
+    } catch (failure) { setError(failure.message); return false; }
+  };
+  const validate = (forPublish = false, snapshot = filesRef.current) => {
+    const files = snapshot;
+    try { validateProjectFiles(files); } catch (failure) { return failure.message; }
+    if (forPublish && pendingVisualFiles(files).length) return '存在尚未应用或无效的图形草稿；请应用到代码，或保留代码并清除图形后再发布。';
     if (!/^[A-Za-z0-9_\-]{2,64}$/.test(form.name)) return '包标识需为 2-64 位字母、数字、下划线或横线';
     if (!form.bizCode) return '请选择业务';
     if (!validPath(form.entry) || form.entry.length > 128) return '入口文件路径无效或超过 128 位';
@@ -164,9 +191,10 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   };
   const payload = () => ({ id: draftId, scriptId: form.scriptId, baseVersion: form.baseVersion,
     name: form.name, bizCode: form.bizCode, entry: form.entry,
-    capabilities: form.capabilities.join(',') || 'none', descr: form.descr, filesJson: JSON.stringify(files) });
+    capabilities: form.capabilities.join(',') || 'none', descr: form.descr, filesJson: JSON.stringify(filesRef.current) });
   const persistDraft = async () => {
     if (saveInFlight.current) return 0;
+    if (!flushVisual()) return 0;
     const issue = validate();
     if (issue) { setError(issue); setSettingsOpen(true); return 0; }
     const revision = editRevision.current;
@@ -185,6 +213,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const saveDraft = () => publishInFlight.current ? 0 : persistDraft();
   const publish = async () => {
     if (saveInFlight.current || publishInFlight.current) return;
+    if (!flushVisual()) return;
     const issue = validate(true);
     if (issue) { setError(issue); setSettingsOpen(true); return; }
     publishInFlight.current = true;
@@ -210,9 +239,12 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const pathError = (message) => setPathDialog((current) => ({ ...current, error: message }));
   const applyPath = () => {
     if (!pathDialog || publishInFlight.current) return;
+    if (!flushVisual()) return;
+    const files = filesRef.current;
     const { mode, target } = pathDialog;
     const path = pathDialog.value.trim().replace(/\\/g, '/');
     if (!validPath(path)) { pathError('路径只能包含字母、数字、下划线、横线、点和斜杠'); return; }
+    if (path.startsWith(VISUAL_PREFIX) || path === VISUAL_PREFIX.slice(0, -1)) { pathError('_visual 目录用于自动保存图形布局，请使用其它路径。'); return; }
     if ((mode === 'renameFile' || mode === 'renameFolder') && path === target) { setPathDialog(null); return; }
     if (mode === 'newFile' || mode === 'newFolder') {
       const filePath = mode === 'newFolder' ? `${path}/__init__.py` : path;
@@ -224,10 +256,16 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
       setFiles((current) => [...current, { path: filePath, content: '' }]);
       setSelected(filePath); setSelectedFolder(null);
     } else if (mode === 'renameFile') {
+      if (/\.py$/i.test(target) && !/\.py$/i.test(path) && files.some((file) => file.path === visualPath(target))) {
+        pathError('请先保留代码并清除图形布局，再修改 Python 文件扩展名。'); return;
+      }
       if (hasPathConflict(files.map((f) => f.path === target ? path : f.path))) {
         pathError('目标文件路径已存在或与文件夹冲突'); return;
       }
-      setFiles((current) => current.map((f) => f.path === target ? { ...f, path } : f));
+      const renamed = files.map((f) => f.path === target ? { ...f, path }
+        : f.path === visualPath(target) ? { ...f, path: visualPath(path) } : f);
+      try { validateProjectFiles(renamed); } catch (failure) { pathError(failure.message); return; }
+      setFiles(renamed);
       if (form.entry === target) change('entry', path);
       setSelected(path); setSelectedFolder(null);
     } else {
@@ -236,7 +274,8 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
         pathError('目标文件夹已存在，或不能移动到自身内部'); return;
       }
       const renamed = files.map((f) => f.path.startsWith(`${target}/`)
-        ? { ...f, path: `${path}${f.path.slice(target.length)}` } : f);
+        ? { ...f, path: `${path}${f.path.slice(target.length)}` }
+        : f.path.startsWith(`${VISUAL_PREFIX}${target}/`) ? { ...f, path: `${VISUAL_PREFIX}${path}${f.path.slice(VISUAL_PREFIX.length + target.length)}` } : f);
       if (renamed.some((f) => !validPath(f.path)) || hasPathConflict(renamed.map((f) => f.path))) {
         pathError('重命名后文件路径无效或重复'); return;
       }
@@ -249,6 +288,8 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   };
   const removeTarget = async () => {
     if (publishInFlight.current) return;
+    if (!flushVisual()) return;
+    const files = filesRef.current;
     if (selectedFolder === '') return;
     const paths = selectedFolder !== null ? files.filter((f) => f.path.startsWith(`${selectedFolder}/`)).map((f) => f.path)
       : selected ? [selected] : [];
@@ -258,14 +299,15 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
       content: `删除「${selectedFolder}」及其中 ${paths.length} 个文件？保存草稿后生效。`,
       danger: true, confirmText: '删除文件夹' }))) return;
     if (publishInFlight.current) return;
-    const removing = new Set(paths);
+    const removing = new Set([...paths, ...paths.map(visualPath)]);
     const remaining = files.filter((f) => !removing.has(f.path));
     setFiles(remaining);
-    if (removing.has(selected)) setSelected(remaining[0]?.path || '');
+    if (removing.has(selected)) setSelected(remaining.find((file) => !isPairedVisualFile(file, remaining))?.path || '');
     setSelectedFolder(null); markDirty();
   };
   const importZip = async (file) => {
     if (!file || saveInFlight.current || publishInFlight.current) return;
+    if (!flushVisual()) return;
     if (file.size > 4 * 1024 * 1024) { setError('ZIP 超过 4MB'); return; }
     if (!(await confirm({ title: '导入 ZIP', content: '导入会覆盖当前草稿的全部文件，包括已保存的内容。建议先导出 ZIP 备份。',
       danger: true, confirmText: '覆盖草稿' }))) return;
@@ -295,7 +337,9 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
     .map((f) => f.path));
   const requestClose = async () => {
     if (saveInFlight.current || publishInFlight.current) return;
-    if (dirty && !(await confirm({ title: '关闭脚本编辑器', content: '当前有未保存的修改，确定放弃并关闭？',
+    const revision = editRevision.current;
+    if (!flushVisual()) return;
+    if ((dirty || editRevision.current !== revision) && !(await confirm({ title: '关闭脚本编辑器', content: '当前有未保存的修改，确定放弃并关闭？',
       danger: true, confirmText: '放弃修改' }))) return;
     if (saveInFlight.current || publishInFlight.current) return;
     onClose();
@@ -310,13 +354,14 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
         {form?.name || '新建脚本项目'}{draftId ? ` · 草稿 #${draftId}` : ''}
       </Typography>
       <Box sx={{ flex: 1 }} />
+      <Button size="small" aria-expanded={showFiles} onClick={() => setTreeOpen(!showFiles)}>文件</Button>
       <Button size="small" variant={showDocs ? 'outlined' : 'text'} aria-expanded={showDocs}
         onClick={() => setDocsOpen(!showDocs)}>内置命令</Button>
       <Button size="small" startIcon={<SettingsIcon />} variant={settingsOpen ? 'contained' : 'text'}
         onClick={() => setSettingsOpen((open) => !open)}>项目设置</Button>
       <Button component="label" size="small" disabled={!form || busy}>导入 ZIP<input hidden type="file" accept=".zip"
         onChange={(e) => { importZip(e.target.files?.[0]); e.target.value = ''; }} /></Button>
-      <Button size="small" disabled={!form} onClick={() => downloadProjectZip(files, form.name)}>导出 ZIP</Button>
+      <Button size="small" disabled={!form} onClick={() => { if (flushVisual()) downloadProjectZip(filesRef.current, form.name); }}>导出 ZIP</Button>
       <Button size="small" disabled={!form || busy || publishLocked} onClick={saveDraft}>保存草稿</Button>
       <Button size="small" variant="contained" disabled={!form || busy || publishLocked} onClick={publish}>发布版本</Button>
     </Box>
@@ -359,7 +404,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
           </Stack>
         </Box>}
         <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex' }}>
-          <Box sx={{ width: { xs: 150, sm: 230, xl: 270 }, flexShrink: 0, display: 'flex', flexDirection: 'column',
+          {showFiles && <Box sx={{ width: { xs: 150, sm: 230, xl: 270 }, flexShrink: 0, display: 'flex', flexDirection: 'column',
             borderRight: 1, borderColor: 'divider', bgcolor: 'background.default', minHeight: 0 }}>
             <Box sx={{ px: 1, py: 0.6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
               <Typography variant="subtitle2" sx={{ pl: 0.7, flex: 1 }}>文件</Typography>
@@ -377,15 +422,14 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
                 disabled={publishLocked || selectedFolder === '' || selectedFolder === null && !selectedFile} onClick={removeTarget}>
                 <DeleteOutlineIcon fontSize="small" /></IconButton></span></Tooltip>
             </Box>
-            <ScriptFileTree files={files} entry={form.entry} selectedFile={selected} selectedFolder={selectedFolder}
-              changedPaths={changedPaths} onSelectFile={(path) => { setSelected(path); setSelectedFolder(null); }}
+            <ScriptFileTree files={files.filter((file) => !isPairedVisualFile(file, files))} entry={form.entry} selectedFile={selected} selectedFolder={selectedFolder}
+              changedPaths={changedPaths} onSelectFile={(path) => { if (flushVisual()) { setSelected(path); setSelectedFolder(null); } }}
               onSelectFolder={setSelectedFolder} />
-          </Box>
+          </Box>}
           <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            {selectedFile ? <Suspense fallback={<Box sx={{ flex: 1, p: 2 }}>正在加载代码编辑器…</Box>}>
-              <ScriptCodeEditor path={selected} value={selectedFile.content} files={files}
-                onChange={changeFile} onSave={saveDraft} readOnly={publishLocked} />
-            </Suspense> : <Box sx={{ flex: 1, display: 'grid', placeItems: 'center' }}>左侧选择文件开始编辑</Box>}
+            {selectedFile ? <ScriptEditorPane key={selected} path={selected} value={selectedFile.content} files={files}
+              onChange={changeFile} onSave={saveDraft} readOnly={publishLocked} onVisualCommit={commitVisual} registerVisualFlush={registerVisualFlush} />
+              : <Box sx={{ flex: 1, display: 'grid', placeItems: 'center' }}>左侧选择文件开始编辑</Box>}
             {selectedFile && old.get(selected) !== selectedFile.content && <Box component="details"
               sx={{ borderTop: 1, borderColor: 'divider', px: 1.5, py: 0.7, maxHeight: '28vh', overflowY: 'auto' }}>
               <Typography component="summary" variant="body2" sx={{ cursor: 'pointer' }}>
@@ -405,7 +449,8 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
         </Box>
         <Box sx={{ px: 2, py: 0.5, borderTop: 1, borderColor: 'divider', display: 'flex', gap: 2,
           flexShrink: 0, bgcolor: 'background.default' }}>
-          <Typography variant="caption">{files.length} 个文件</Typography>
+          <Typography variant="caption">{files.length} 个文件{files.some((file) => isPairedVisualFile(file, files))
+            ? `（含 ${files.filter((file) => isPairedVisualFile(file, files)).length} 个图形布局）` : ''}</Typography>
           <Typography variant="caption">{changes.length} 处文件变化</Typography>
           <Typography variant="caption" color={dirty ? 'warning.main' : 'text.secondary'}>
             {dirty ? '有未保存修改' : draftId ? '草稿已保存' : '尚未保存'}

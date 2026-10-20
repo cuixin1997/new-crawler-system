@@ -7,6 +7,7 @@ __pycache__/
 # 前端（依赖与构建产物，不入库；克隆后 cd frontend && npm install && npm run build）
 frontend/node_modules/
 frontend/dist/
+frontend/public/blockly-media/
 
 # 安卓执行器（构建产物与本机配置不入库；gradlew/wrapper 必须入库）
 client-android/.gradle/
