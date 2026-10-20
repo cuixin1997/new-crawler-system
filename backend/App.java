@@ -31,6 +31,7 @@ public class App {
         }
         try {
             framework.AuthManager.load();  // 加载用户/权限配置（首次自动初始化 admin 账号）
+            api.CollectionStore.ensure(); // Install collection policies before either execution protocol can claim.
             framework.TaskManager.start(wsPort); // 爬虫任务引擎：建表 + 执行器 WS + 调度循环
             framework.ScriptManager.start(); // 脚本仓库：建包、版本、文件、版本元信息和草稿表（幂等）
             Runtime.getRuntime().addShutdownHook(new Thread(framework.TaskManager::shutdown));

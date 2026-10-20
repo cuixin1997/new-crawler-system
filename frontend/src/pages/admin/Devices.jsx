@@ -269,7 +269,7 @@ export default function Devices() {
                   <Typography variant="subtitle2">第 1 步 · 登录拿 token（已自动获取，下面报文可直接用）</Typography>
                 </Stack>
                 <Box sx={{ bgcolor: 'grey.50', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.25, fontFamily: 'Consolas,monospace', fontSize: 13, wordBreak: 'break-all' }}>
-                  {`curl "${obHost}/?s=Auth.Login&username=${obResult?.username}&password=${obResult?.password}"`}
+                  {`curl "${obHost}/?s=Auth.Login" --data "${new URLSearchParams({ username: obResult?.username || '', password: obResult?.password || '' }).toString()}"`}
                 </Box>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.5, flexWrap: 'wrap' }}>
                   <Typography variant="body2">密码：<code>{obResult?.password}</code></Typography>

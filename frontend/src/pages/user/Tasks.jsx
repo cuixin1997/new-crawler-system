@@ -19,6 +19,7 @@ import LinkIcon from '@mui/icons-material/Link';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, getLoginUser } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
+import { paramsToText, textToParams } from '../../taskParams.js';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
 /** 任务级别文案与配色 */
@@ -58,45 +59,6 @@ const splitInterval = (sec) => {
 /** 表单间隔值 → 秒数 */
 const intervalToSeconds = (val, unitIdx) => Math.max(1, Math.round(Number(val) || 0)) * UNITS[unitIdx].sec;
 
-/** 参数 JSON → 「参数名=值」多行文本（每行一个；对象/数组的值仍以 JSON 表示），用户不直接接触 JSON 语法 */
-const paramsToText = (json) => {
-  const s = (json && typeof json === 'object' ? JSON.stringify(json) : String(json || '')).trim();
-  if (!s) return '';
-  let obj;
-  try { obj = JSON.parse(s); } catch { return s; }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return s;
-  return Object.entries(obj).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
-};
-/** 「参数名=值」的值 → 自动识别类型：整数/小数/true/false/对象数组（前导零保留为字符串） */
-const coerceParamValue = (s) => {
-  if (/^-?\d+$/.test(s) && !/^-?0\d/.test(s)) return Number(s);
-  if (/^-?(0|[1-9]\d*)\.\d+$/.test(s)) return Number(s);
-  if (s === 'true' || s === 'false') return s === 'true';
-  if (s.startsWith('{') || s.startsWith('[')) { try { return JSON.parse(s); } catch { /* 不是合法 JSON 就当字符串 */ } }
-  return s;
-};
-/** 「参数名=值」多行文本 → JSON 对象串；直接粘 JSON 对象也兼容。解析失败返回 null，空文本返回 ''（用业务默认参数） */
-const textToParams = (text) => {
-  const t = text.trim();
-  if (!t) return '';
-  if (t.startsWith('{')) {
-    try {
-      const v = JSON.parse(t);
-      if (v && typeof v === 'object' && !Array.isArray(v)) return t;
-    } catch { /* 落到按行解析 */ }
-  }
-  const out = {};
-  for (const line of t.split('\n')) {
-    const s = line.trim();
-    if (!s) continue;
-    const i = s.indexOf('=');
-    if (i <= 0) return null;
-    const key = s.slice(0, i).trim();
-    if (!key) return null;
-    out[key] = coerceParamValue(s.slice(i + 1).trim());
-  }
-  return JSON.stringify(out);
-};
 /** 批量名称解析：换行/空格/逗号/顿号/分号分隔，去重保序 */
 const parseNames = (text) => {
   const seen = new Set();
@@ -302,7 +264,8 @@ export default function Tasks() {
     setEditFor(row);
     setEditForm({
       name: row.name,
-      params: paramsToText(row.params),
+      params: paramsToText(row.paramsJson ?? row.params),
+      originalParams: paramsToText(row.paramsJson ?? row.params),
       runMode: row.intervalSeconds > 0 ? 'interval' : 'once',
       intervalVal: itv.val,
       intervalUnit: itv.unitIdx,
@@ -335,8 +298,10 @@ export default function Tasks() {
         intervalSeconds,
         timeoutSeconds: Math.max(10, Math.round(editForm.timeoutSec) || 600),
       };
-      if (params === '') payload.resetParams = 1; // 参数留空 = 恢复业务默认参数
-      else payload.params = params;
+      if (editForm.params !== editForm.originalParams) {
+        if (params === '') payload.resetParams = 1;
+        else payload.params = params;
+      }
       await api('Task.Update', payload);
       setEditFor(null);
       toast('任务已保存');

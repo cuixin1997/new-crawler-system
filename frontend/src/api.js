@@ -36,7 +36,8 @@ export function api(service, params = {}, opts = {}) {
   const token = opts.token ?? getToken();
   if (token) headers.token = token;
   let init = { headers };
-  if (opts.post) {
+  const hasSecret = Object.keys(params).some((key) => /password|secret|webhook/i.test(key));
+  if (opts.post || hasSecret) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
     init = { ...init, method: 'POST', body: new URLSearchParams(params) };
   } else {
@@ -56,7 +57,7 @@ export function api(service, params = {}, opts = {}) {
         throw Object.assign(new Error(`服务返回异常（HTTP ${r.status}），请稍后重试`), { ret: r.status });
       }
       if (j.ret === 200) return j.data;
-      if (j.ret === 401 && !opts.silent) {
+      if (j.ret === 401 && !opts.silent && getToken() === token) {
         clearLogin();
         // 留一次性提示：被踢/过期弹回登录页时让用户知道原因
         try {

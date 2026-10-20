@@ -255,6 +255,36 @@ public final class AuthManager {
         }
     }
 
+    /** Publish in-memory mutations only together with their database transaction. */
+    private static void persistChange(Runnable change) {
+        List<User> oldUsers = new ArrayList<>();
+        for (User u : users) {
+            User copy = new User();
+            copy.username=u.username; copy.salt=u.salt; copy.hash=u.hash; copy.group=u.group; copy.createdAt=u.createdAt;
+            oldUsers.add(copy);
+        }
+        List<Group> oldGroups = groupList();
+        Map<String, Session> oldSessions = new LinkedHashMap<>(sessions);
+        Map<String, Fail> oldFailures = new LinkedHashMap<>(LOGIN_FAILS);
+        long oldHours = tokenExpireHours;
+        synchronized (Db.class) {
+            Db.txBegin();
+            try {
+                change.run();
+                rewriteAll();
+                Db.txCommit();
+            } catch (RuntimeException | Error failure) {
+                try { Db.txRollback(); } catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+                users.clear(); users.addAll(oldUsers);
+                groups.clear(); groups.addAll(oldGroups);
+                sessions.clear(); sessions.putAll(oldSessions);
+                LOGIN_FAILS.clear(); LOGIN_FAILS.putAll(oldFailures);
+                tokenExpireHours = oldHours;
+                throw failure;
+            }
+        }
+    }
+
     private static void rewriteAll() {
         Db.execute("DELETE FROM auth_user");
         Db.execute("DELETE FROM auth_group");
@@ -279,7 +309,7 @@ public final class AuthManager {
      * 请求拦截校验：放行返回 null；拒绝返回带 401/403 的 ApiResult。
      * admin 组用户直接放行一切接口。
      */
-    public static ApiResult check(String service, String token) {
+    public static synchronized ApiResult check(String service, String token) {
         Map<String, Object> eff = effective(service);
         String access = str(eff.get("access"));
         if ("public".equals(access)) return null;
@@ -484,6 +514,14 @@ public final class AuthManager {
     }
 
     public static synchronized User findUser(String username) {
+        User u = mutableUser(username);
+        if (u == null) return null;
+        User copy = new User();
+        copy.username=u.username; copy.salt=u.salt; copy.hash=u.hash; copy.group=u.group; copy.createdAt=u.createdAt;
+        return copy;
+    }
+
+    private static User mutableUser(String username) {
         if (username == null) return null;
         for (User u : users) if (u.username.equals(username)) return u;
         return null;
@@ -505,20 +543,20 @@ public final class AuthManager {
         u.hash = sh[1];
         u.group = group;
         u.createdAt = System.currentTimeMillis() / 1000;
-        users.add(u);
-        save();
+        persistChange(() -> users.add(u));
     }
 
     public static synchronized void userDel(String username) {
         if (ADMIN_USER.equals(username)) throw new ApiException("内置管理员 admin 不可删除");
-        User u = findUser(username);
+        User u = mutableUser(username);
         if (u == null) throw new ApiException("用户不存在：" + username);
         // 执行器授权按用户名存储；删除账号时一并撤销，避免同名新账号继承旧授权。
-        Db.execute("DELETE FROM crawler_task_executor WHERE username = ?", u.username);
-        users.remove(u);
-        sessions.values().removeIf(s -> s.username.equals(u.username));
-        LOGIN_FAILS.remove(u.username);
-        save();
+        persistChange(() -> {
+            Db.execute("DELETE FROM crawler_task_executor WHERE username = ?", u.username);
+            users.remove(u);
+            sessions.values().removeIf(s -> s.username.equals(u.username));
+            LOGIN_FAILS.remove(u.username);
+        });
     }
 
     public static synchronized void userSetGroup(String username, String group) {
@@ -527,8 +565,7 @@ public final class AuthManager {
         if (ADMIN_USER.equals(u.username) && !ADMIN_GROUP.equals(group)) {
             throw new ApiException("内置管理员 admin 必须属于 admin 组");
         }
-        u.group = group;
-        save(); // 会话只存用户名，改组后权限立即生效
+        persistChange(() -> u.group = group);
     }
 
     /** 管理员重置他人密码：重置后该用户所有会话下线，登录锁定一并解除 */
@@ -536,11 +573,11 @@ public final class AuthManager {
         User u = requireUser(username);
         if (newPassword == null || newPassword.length() < 6) throw new ApiException("密码至少 6 位");
         String[] sh = hashPassword(newPassword);
-        u.salt = sh[0];
-        u.hash = sh[1];
-        sessions.values().removeIf(s -> s.username.equals(u.username));
-        LOGIN_FAILS.remove(u.username);
-        save();
+        persistChange(() -> {
+            u.salt = sh[0]; u.hash = sh[1];
+            sessions.values().removeIf(s -> s.username.equals(u.username));
+            LOGIN_FAILS.remove(u.username);
+        });
     }
 
     /** 用户自助改密（需验证旧密码），成功后当前会话保留 */
@@ -549,9 +586,7 @@ public final class AuthManager {
         if (!verifyPassword(u, oldPassword)) throw new ApiException("旧密码不正确");
         if (newPassword == null || newPassword.length() < 6) throw new ApiException("新密码至少 6 位");
         String[] sh = hashPassword(newPassword);
-        u.salt = sh[0];
-        u.hash = sh[1];
-        save();
+        persistChange(() -> { u.salt = sh[0]; u.hash = sh[1]; });
     }
 
     // ---------------- 权限组 ----------------
@@ -575,8 +610,7 @@ public final class AuthManager {
         Group g = new Group();
         g.name = name;
         g.desc = desc == null ? "" : desc.trim();
-        groups.add(g);
-        save();
+        persistChange(() -> groups.add(g));
     }
 
     public static synchronized void groupDel(String name) {
@@ -585,14 +619,12 @@ public final class AuthManager {
         if (g == null) throw new ApiException("权限组不存在：" + name);
         boolean used = users.stream().anyMatch(u -> name.equals(u.group));
         if (used) throw new ApiException("权限组下仍有用户，请先移走用户再删除");
-        groups.remove(g);
-        save();
+        persistChange(() -> groups.remove(g));
     }
 
     public static synchronized void groupSetDesc(String name, String desc) {
         Group g = requireGroup(name);
-        g.desc = desc == null ? "" : desc.trim();
-        save();
+        persistChange(() -> g.desc = desc == null ? "" : desc.trim());
     }
 
     /**
@@ -616,8 +648,7 @@ public final class AuthManager {
                 throw new ApiException("接口格式应为 类名.方法名 / 类名.* / *：" + p);
             }
         }
-        g.apis = out;
-        save();
+        persistChange(() -> g.apis = out);
     }
 
     // ---------------- 其他配置 ----------------
@@ -628,8 +659,7 @@ public final class AuthManager {
 
     public static synchronized void setTokenExpireHours(long hours) {
         if (hours < 1 || hours > 24 * 365) throw new ApiException("token 有效期需在 1 小时 ~ 1 年之间");
-        tokenExpireHours = hours;
-        save();
+        persistChange(() -> tokenExpireHours = hours);
     }
 
     // ---------------- 密码工具 ----------------
@@ -677,7 +707,7 @@ public final class AuthManager {
     }
 
     private static User requireUser(String username) {
-        User u = findUser(username);
+        User u = mutableUser(username);
         if (u == null) throw new ApiException("用户不存在：" + username);
         return u;
     }

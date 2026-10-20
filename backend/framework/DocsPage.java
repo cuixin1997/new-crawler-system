@@ -290,14 +290,18 @@ function sampleUrl(m){
   return location.origin+'/?'+qs;
 }
 function testUrl(m){
-  var qs='s='+encodeURIComponent(m.service);
+  return location.origin+'/?s='+encodeURIComponent(m.service);
+}
+function testOptions(m){
+  var body=new URLSearchParams();
   m.params.forEach(function(p){
     var el=document.getElementById('p_'+p.name);
-    if(el&&el.value!=='')qs+='&'+encodeURIComponent(p.name)+'='+encodeURIComponent(el.value);
+    if(el&&el.value!=='')body.set(p.name,el.value);
   });
   var tk=document.getElementById('tk');
-  if(tk&&tk.value.trim())qs+='&token='+encodeURIComponent(tk.value.trim());
-  return location.origin+'/?'+qs;
+  var headers={'Content-Type':'application/x-www-form-urlencoded'};
+  if(tk&&tk.value.trim())headers.token=tk.value.trim();
+  return {method:'POST',headers:headers,body:body};
 }
 function badge(m){
   var a=m&&m.access?m.access:{};
@@ -310,7 +314,7 @@ function sendTest(){
   var m=byService(CUR);if(!m)return;
   var url=testUrl(m),resp=document.getElementById('resp');
   resp.style.display='block';resp.textContent='请求中...';
-  fetch(url).then(function(r){
+  fetch(url,testOptions(m)).then(function(r){
     return r.text().then(function(t){return {ok:r.ok,t:t}});
   }).then(function(o){
     var p;
@@ -320,7 +324,7 @@ function sendTest(){
     resp.textContent='请求失败：'+e;
   });
   var link=document.getElementById('exurl');
-  if(link)link.innerHTML='<code>GET <a href="'+url+'" target="_blank">'+esc(url)+'</a></code>';
+  if(link)link.textContent='POST '+url;
 }
 var NL=String.fromCharCode(10);
 var LANG='fetch';
@@ -350,10 +354,12 @@ function kvQuery(kv){
 }
 function genCode(m,lang){
   var kv=buildKv(m);
-  var url=location.origin+'/?'+kvQuery(kv);
-  if(lang==='curl'){return 'curl "'+url+'"'}
+  var url=location.origin+'/?s='+encodeURIComponent(m.service);
+  delete kv.s;
+  var form=kvQuery(kv);
+  if(lang==='curl'){return 'curl "'+url+'" --data "'+form+'"'}
   if(lang==='fetch'){
-    return ['fetch("'+url+'")',
+    return ['fetch("'+url+'", {method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded"}, body:'+JSON.stringify(form)+'})',
       '  .then(function(r){return r.json()})',
       '  .then(function(j){',
       '    if(j.ret===200){ console.log(j.data) }',
@@ -362,7 +368,7 @@ function genCode(m,lang){
   }
   if(lang==='axios'){
     return ['// 需先引入 axios',
-      'axios.get("'+location.origin+'/?", { params: '+JSON.stringify(kv)+' })',
+      'axios.post("'+url+'", new URLSearchParams('+JSON.stringify(kv)+'))',
       '  .then(function(r){ console.log(r.data) })',
       '  .catch(function(e){ console.error(e) });'].join(NL);
   }
@@ -375,7 +381,7 @@ function genCode(m,lang){
     }
     return ['import requests',
       '',
-      "r = requests.get('"+location.origin+"/?', params={"+pd.join(', ')+'})',
+      "r = requests.post('"+url+"', data={"+pd.join(', ')+'})',
       'print(r.json())'].join(NL);
   }
   // Markdown 文档
@@ -383,7 +389,7 @@ function genCode(m,lang){
   md.push('## '+m.service+(m.title&&m.title!==m.service?' '+m.title:''));
   if(m.desc){md.push(m.desc)}
   md.push('');
-  md.push('- 请求：GET '+location.origin+'/?s='+encodeURIComponent(m.service));
+  md.push('- 请求：POST '+location.origin+'/?s='+encodeURIComponent(m.service));
   md.push('- 返回：`{ "ret": 200, "data": {...}, "msg": "" }`');
   if(m.params.length){
     md.push('');

@@ -95,7 +95,8 @@ public class ApiServer {
         try {
             if ("OPTIONS".equals(ex.getRequestMethod())) {
                 ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-                ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+                ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, token, Authorization, Mcp-Session-Id, MCP-Protocol-Version");
+                ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
                 ex.sendResponseHeaders(204, -1);
                 return;
             }
@@ -143,6 +144,10 @@ public class ApiServer {
             Map<String, String> raw = new LinkedHashMap<>();
             String q = ex.getRequestURI().getRawQuery();
             if (q != null) parsePairs(q, raw);
+            if (raw.keySet().stream().anyMatch(key -> key.toLowerCase(java.util.Locale.ROOT).matches(".*(password|secret|webhook).*"))) {
+                send(ex, 200, "application/json; charset=utf-8", ApiResult.fail(400, "敏感参数必须通过POST请求体提交，不能放在URL中").toJson());
+                return;
+            }
             int bodyLength = 0;
             if ("POST".equals(ex.getRequestMethod()) || "PUT".equals(ex.getRequestMethod())) {
                 // 无论 Content-Type 都消费请求体，避免 keep-alive 连接被残留数据污染。

@@ -107,7 +107,7 @@ public final class BusinessDevicesTest {
         check(ids(sync("worker","phone",0,0)).isEmpty(),"unbinding not applied");
         check(TaskManager.pullTask("worker",7,"phone").get("claimed").equals(false),"stale candidate bypassed unbinding");
         check(Boolean.FALSE.equals(wsClaim.invoke(null,7L,"phone",0)),"WS stale candidate bypassed unbinding");
-        TaskManager.reportTask("phone","worker",1,"success","finished after unbinding");
+        TaskManager.reportTask("phone","worker",1,"success","finished after unbinding",1);
         check("success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=1")),"unbinding interrupted current round/report");
         check(numbers(ids(sync("worker","detail-phone",0,0))).equals(Set.of(2L,8L)),"producer completion did not release dependent detail on another device");
         Db.execute("UPDATE crawler_business SET enabled=0 WHERE id=2");
@@ -162,7 +162,7 @@ public final class BusinessDevicesTest {
         CollectionStore.runtimeConfig("bob","bob-token",400);
         check(TaskManager.canExecuteTask(CollectionStore.requireTask(400),"bob"),"unbinding revoked in-flight execution");
         check(!TaskManager.canExecuteTask(CollectionStore.requireTask(401),"bob"),"business grant leaked into another business via parent");
-        TaskManager.reportTask("delegated-phone","bob",400,"success","completed after full unbinding");
+        TaskManager.reportTask("delegated-phone","bob",400,"success","completed after full unbinding",1);
         check("success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=400")),"unbound in-flight report failed");
         denied(403,()->CollectionStore.runtimeConfig("bob","bob-token",400));
         check("login".equals(AuthManager.effective("Task.DeviceSync").get("access")),"sync is public");

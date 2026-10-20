@@ -56,7 +56,7 @@ public class Admin extends Api {
                 new ApiParam("newPassword").require(true).min(6).max(64).desc("新密码，至少 6 位（该用户全部登录会下线，登录锁定一并解除）")
         ));
         rules.put("sessionkick", List.of(
-                new ApiParam("token").require(true).desc("要踢下线的会话 token")
+                new ApiParam("sessionToken").require(true).desc("要踢下线的会话 token，与认证Header分开")
         ));
         rules.put("tokenexpireset", List.of(
                 new ApiParam("hours").type("int").require(true).min(1).max(8760).desc("token 有效期（小时，1~8760）")
@@ -173,7 +173,7 @@ public class Admin extends Api {
     @Desc("使指定 token 立即失效")
     @ReturnNote("ok 踢出成功")
     public Object sessionKick() {
-        if (!AuthManager.sessionKick(getString("token"))) throw new ApiException("该 token 不存在或已失效");
+        if (!AuthManager.sessionKick(getString("sessionToken"))) throw new ApiException("该 token 不存在或已失效");
         return ok();
     }
 

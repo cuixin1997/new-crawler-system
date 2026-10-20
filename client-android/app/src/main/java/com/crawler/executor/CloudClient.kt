@@ -83,12 +83,15 @@ class CloudClient(private val baseUrl: String) {
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
             conn.requestMethod = if (post) "POST" else "GET"
+            conn.instanceFollowRedirects = false
             if (sessionToken.isNotEmpty()) conn.setRequestProperty("token", sessionToken)
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 conn.outputStream.use { it.write(body) }
             }
+            val httpStatus = conn.responseCode
+            if (httpStatus !in 200..299) throw CloudApiException(httpStatus, "平台 API HTTP $httpStatus")
             val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
             val j = JSONObject(text)
             if (j.optInt("ret") != 200) {
@@ -270,11 +273,12 @@ class CloudClient(private val baseUrl: String) {
 
     /** 父任务执行期间申报下级任务；服务端会校验级别、设备归属与数量上限。 */
     fun spawn(parentTaskId: Long, device: String, name: String, bizCode: String,
-              paramsJson: String, intervalSeconds: Long): Long {
+              paramsJson: String, intervalSeconds: Long, runCount: Long): Long {
         val result = call(
             "Task.Spawn",
             mapOf(
                 "parentTaskId" to parentTaskId.toString(),
+                "runCount" to runCount.toString(),
                 "device" to device,
                 "name" to name,
                 "bizCode" to bizCode,
@@ -288,20 +292,20 @@ class CloudClient(private val baseUrl: String) {
         return id
     }
 
-    fun report(taskId: Long, status: String, message: String, device: String) {
+    fun report(taskId: Long, status: String, message: String, device: String, runCount: Long) {
         call(
             "Task.Report",
-            mapOf("taskId" to taskId.toString(), "status" to status, "message" to message, "device" to device),
+            mapOf("taskId" to taskId.toString(), "status" to status, "message" to message, "device" to device, "runCount" to runCount.toString()),
             post = true,
         )
     }
 
-    fun addLog(taskId: Long, lines: List<String>, device: String) {
+    fun addLog(taskId: Long, lines: List<String>, device: String, runCount: Long) {
         val arr = JSONArray()
         lines.forEach { arr.put(it) }
         call(
             "Task.AddLog",
-            mapOf("taskId" to taskId.toString(), "lines" to arr.toString(), "device" to device),
+            mapOf("taskId" to taskId.toString(), "lines" to arr.toString(), "device" to device, "runCount" to runCount.toString()),
             post = true,
         )
     }

@@ -418,7 +418,7 @@ class TaskLoopService : Service() {
         val resting = AtomicBoolean(false)
         ExecutorState.update { it.copy(currentTask = "#$taskId $name", status = "执行中") }
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
-        val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device) }
+        val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device, runCount) }
         var status = "fail"
         var message = ""
         try {
@@ -448,7 +448,7 @@ class TaskLoopService : Service() {
                     buffer.add(line)
                 },
                 onSpawn = { childName, childBiz, childParams, interval ->
-                    client.spawn(taskId, device, childName, childBiz, childParams, interval)
+                    client.spawn(taskId, device, childName, childBiz, childParams, interval, runCount)
                 },
                 runCount = runCount,
                 level = taskLevel,
@@ -516,7 +516,7 @@ class TaskLoopService : Service() {
         } else if (status == "fail") {
             notifyFailure(client, taskId, runCount, device, "task_failure", targetApp, "")
         }
-        val report = runCatching { client.report(taskId, status, message, device) }
+        val report = runCatching { client.report(taskId, status, message, device, runCount) }
         report.onFailure {
             ExecutorState.log("任务 #$taskId 结果上报失败：${it.message}（云端可能按超时处理）")
         }
@@ -566,33 +566,5 @@ class TaskLoopService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .build()
-    }
-}
-
-/** 脚本日志缓冲：攒批上报 Task.AddLog（服务端单次上限 100 条，这里 50 条/批，1.5s 或满批冲刷） */
-class LogBuffer(private val flusher: (List<String>) -> Unit) {
-
-    private val buf = mutableListOf<String>()
-    private var lastFlush = System.currentTimeMillis()
-
-    @Synchronized
-    fun add(line: String) {
-        buf.add(line.take(2000))
-        if (buf.size >= 50 || System.currentTimeMillis() - lastFlush >= 1500) flushLocked()
-    }
-
-    @Synchronized
-    fun flush() = flushLocked()
-
-    private fun flushLocked() {
-        if (buf.isEmpty()) return
-        val lines = buf.toList()
-        buf.clear()
-        lastFlush = System.currentTimeMillis()
-        try {
-            flusher(lines)
-        } catch (e: Exception) {
-            ExecutorState.log("${lines.size} 条任务日志上报失败：${e.message}")
-        }
     }
 }

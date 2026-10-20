@@ -107,17 +107,19 @@ public final class WsProtocol {
                         "必须在连接后 " + e.get("helloTimeoutSec") + " 秒内发出，且只发一次；成功收 welcome，被拒收 bye 并断开")));
         out.add(msg("log", "up", "上报运行日志", "执行过程中随时批量上报，页面任务详情实时可见",
                 """
-                        {"action":"log","taskId":9,"lines":["开始抓取第 1 页","共 40 条"]}""",
+                        {"action":"log","taskId":9,"runCount":1,"lines":["开始抓取第 1 页","共 40 条"]}""",
                 List.of(
-                        field("taskId", "long", true, "必须是派给自己的任务，其余静默忽略"),
+                        field("taskId", "long", true, "必须是派给自己的任务"),
+                        field("runCount", "int", true, "原样回传run轮次，缺少或过期拒绝"),
                         field("lines", "array", true, "字符串数组；单条超长截断；空串跳过")),
                 List.of(
                         "单条消息最多 " + e.get("logBatchMax") + " 条生效，每任务保留最近 " + e.get("logKeepPerTask") + " 行")));
         out.add(msg("status", "up", "任务结束回报", "每个 run 最终必须回报一次，成功失败都要回",
                 """
-                        {"action":"status","taskId":9,"status":"success","message":"共抓取 40 条"}""",
+                        {"action":"status","taskId":9,"runCount":1,"status":"success","message":"共抓取 40 条"}""",
                 List.of(
                         field("taskId", "long", true, "同 run 的 taskId"),
+                        field("runCount", "int", true, "原样回传run轮次"),
                         field("status", "string", true, "只接受 success / fail，其他值忽略"),
                         field("message", "string", false, "结果说明；失败时写明原因便于排查")),
                 List.of(
@@ -125,10 +127,11 @@ public final class WsProtocol {
                         "只结算派给本设备的任务（防串报），重复回报忽略")));
         out.add(msg("spawn", "up", "申报下级任务", "跑完「列表」后把发现的「详情」登记为下级任务",
                 """
-                        {"action":"spawn","parentTaskId":9,"name":"详情-1001","bizCode":"demo_detail",
+                        {"action":"spawn","parentTaskId":9,"runCount":1,"name":"详情-1001","bizCode":"demo_detail",
                          "params":{"url":"https://example.com/item/1001"},"intervalSeconds":0}""",
                 List.of(
                         field("parentTaskId", "long", true, "父任务 id（当前正在执行的 run 的 taskId）"),
+                        field("runCount", "int", true, "父任务当前run轮次"),
                         field("name", "string", false, "子任务名；缺省为 父任务名-L<级别>"),
                         field("bizCode", "string", false, "业务编码；缺省继承父任务"),
                         field("params", "object", false, "JSON 对象或 JSON 字符串（必须为合法对象，可为空）"),
@@ -148,13 +151,14 @@ public final class WsProtocol {
         out.add(msg("run", "down", "派单", "服务端把到期任务派给本设备",
                 """
                         {"action":"run","taskId":9,"name":"每日列表抓取","bizCode":"demo_list",
-                         "level":0,"parentTaskId":0,"timeoutSeconds":600,"params":{"keyword":"手机","pages":3}}""",
+                         "level":0,"parentTaskId":0,"runCount":1,"timeoutSeconds":600,"params":{"keyword":"手机","pages":3}}""",
                 List.of(
                         field("taskId", "long", true, "任务 id，log/status/spawn 靠它关联"),
                         field("name", "string", false, "任务名"),
                         field("bizCode", "string", true, "业务编码——执行器据此路由到自己的抓取逻辑"),
                         field("level", "int", false, "0=跟任务 1=一级 2=二级"),
                         field("parentTaskId", "long", false, "上级任务 id（跟任务为 0）"),
+                        field("runCount", "int", true, "本次执行轮次，log/status/spawn必须原样回传"),
                         field("timeoutSeconds", "int", true, "超时秒数；超时未回报服务端判 fail"),
                         field("params", "object", false, "任务参数，无参数时为 {}")),
                 List.of(

@@ -16,7 +16,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /** Collection metadata only: payloads go to MQ and are never stored in these tables. */
-final class CollectionStore {
+public final class CollectionStore {
     private static volatile boolean ready;
     private static String schemaIdentity = "";
     private static final int MAX_DATA = 20 * 1024 * 1024;
@@ -25,7 +25,7 @@ final class CollectionStore {
     private CollectionStore() { }
 
     // No DDL inside a transaction (MySQL DDL would implicitly commit it).
-    static void ensure() {
+    public static void ensure() {
         synchronized (Db.class) {
             String identity = Json.write(Db.info());
             if (ready && identity.equals(schemaIdentity)) return;
@@ -57,6 +57,12 @@ final class CollectionStore {
                     + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
             Db.execute("CREATE TABLE IF NOT EXISTS crawler_collection_replay (task_id BIGINT PRIMARY KEY,"
                     + " next_run_count INT NOT NULL, created_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            Db.execute("CREATE TABLE IF NOT EXISTS crawler_collection_producer_success (task_id BIGINT PRIMARY KEY,"
+                    + " run_count INT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            TaskManager.collectionPolicy((user, id) -> reuseCollected(user, id) == null,
+                    CollectionStore::hasSuccessfulSource, (id, run) -> Db.execute(
+                            "INSERT INTO crawler_collection_producer_success(task_id,run_count) VALUES(?,?)"
+                                    + " ON DUPLICATE KEY UPDATE run_count=GREATEST(run_count,VALUES(run_count))", id, run));
             ready = true;
             schemaIdentity = identity;
         }
@@ -206,7 +212,7 @@ final class CollectionStore {
             Map<String, Object> parent = requireTask(parentId);
             requireAccess(parent, username);
             boolean direct = parentId == sourceTaskId;
-            if (number(parent.get("enabled")) != 1 || (!direct && (level != 0
+            if ((!direct && number(parent.get("enabled")) != 1) || (!direct && (level != 0
                     || number(parent.get("level")) != 1 || number(parent.get("parent_id")) != sourceTaskId))) {
                 throw new ApiException("parentTaskId 必须为当前来源或其已启用一级子任务");
             }
@@ -415,6 +421,7 @@ final class CollectionStore {
         Map<String, Object> task = requireTask(taskId);
         requireAccess(task, username);
         if (number(task.get("enabled")) != 1 || "running".equals(text(task.get("status")))) return null;
+        if (number(task.get("next_run_at")) > now()) return null;
         List<Map<String, Object>> resources = Db.query("SELECT resource_key,collected FROM crawler_collection_resource WHERE task_id=? AND managed_detail=1 LIMIT 1", taskId);
         if (resources.isEmpty()) return null;
         Map<String, Object> resource = resources.get(0);
@@ -424,8 +431,9 @@ final class CollectionStore {
         }
         if (number(resource.get("collected")) != 1 || number(Db.cell("SELECT next_run_count FROM crawler_collection_replay WHERE task_id = ?", taskId))
                 == number(task.get("run_count")) + 1) return null;
-        Db.execute("UPDATE crawler_task SET status='success',last_status='success',last_message=?,last_finish_at=? WHERE id=? AND status<>'running'",
-                "资源已成功采集，本轮复用已采标识", now(), taskId);
+        long interval = number(task.get("interval_seconds"));
+        Db.execute("UPDATE crawler_task SET status='success',last_status='success',last_message=?,last_finish_at=?,next_run_at=? WHERE id=? AND status<>'running'",
+                "资源已成功采集，本轮复用已采标识", now(), interval > 0 ? now() + interval : 0, taskId);
         return map("taskId", taskId, "claimed", false, "status", "success", "reason", "already_collected", "reused", true);
     }
 
@@ -439,12 +447,22 @@ final class CollectionStore {
                 || number(devices.get(0).get("enabled")) != 1 || !actualDevice.equals(text(task.get("device_name")))) {
             throw new ApiException(403, "任务未分配给当前账号的启用设备");
         }
-        if (number(task.get("enabled")) != 1 || !"running".equals(text(task.get("status")))
+        if (!"running".equals(text(task.get("status")))
                 || runCount <= 0 || number(task.get("run_count")) != runCount) throw new ApiException(409, "任务已停止或执行轮次已变化");
         if (number(task.get("last_run_at")) <= 0 || number(task.get("last_run_at")) + number(task.get("timeout_seconds")) <= now()) {
             throw new ApiException(409, "当前任务轮次已超时");
         }
         return new LinkedHashMap<>(task);
+    }
+
+    private static boolean hasSuccessfulSource(Map<String, Object> task) {
+        long taskId = number(task.get("id"));
+        return Db.cell("SELECT 1 FROM crawler_collection_source s"
+                + " LEFT JOIN crawler_task p ON p.id=s.source_task_id"
+                + " LEFT JOIN crawler_collection_producer_success ok ON ok.task_id=s.source_task_id"
+                + " WHERE s.detail_task_id=? AND s.source_task_id<>? AND (p.id IS NULL OR p.enabled=1)"
+                + " AND ((p.status='success' AND p.run_count>=s.source_run_count) OR ok.run_count>=s.source_run_count) LIMIT 1",
+                taskId, taskId) != null;
     }
 
     private static List<Map<String, Object>> visibleSources(String username, long taskId, long after, int limit) {
@@ -558,6 +576,7 @@ final class CollectionStore {
                 "lastMessage", text(row.get("last_message")), "lastFinishAt", number(row.get("last_finish_at")),
                 "createdAt", number(row.get("created_at")), "lastRunAt", number(row.get("last_run_at")),
                 "params", objectParams(text(row.get("params"))), "status", text(row.get("status")), "runCount", number(row.get("run_count")),
+                "paramsJson", text(row.get("params")),
                 "enabled", number(row.get("enabled")) == 1, "nextRunAt", number(row.get("next_run_at")),
                 "timeoutSeconds", number(row.get("timeout_seconds")), "intervalSeconds", number(row.get("interval_seconds")));
     }

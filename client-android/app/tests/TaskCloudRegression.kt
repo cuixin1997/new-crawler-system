@@ -64,6 +64,16 @@ object TaskCloudRegression {
             val client = CloudClient("http://127.0.0.1:${server.address.port}")
             handlers["Auth.Login"] = { exchange, _ -> reply(exchange, """{"ret":200,"data":{"token":"fixture-session"},"msg":""}""") }
             client.login("fixture", "not-a-live-password")
+            for (service in listOf("Task.Report", "Task.AddLog", "Task.Spawn")) {
+                handlers[service] = { exchange, input ->
+                    verify(exchange.requestMethod == "POST" && input["runCount"] == "7", "execution identity missing from $service")
+                    verify(input["device"] == "phone", "execution device missing from $service")
+                    reply(exchange, """{"ret":200,"data":{"taskId":99},"msg":""}""")
+                }
+            }
+            client.report(9, "success", "fixture", "phone", 7)
+            client.addLog(9, listOf("fixture"), "phone", 7)
+            verify(client.spawn(9, "phone", "child", "sample", "{}", 0, 7) == 99L, "spawn reply")
             handlers["Task.DeviceSync"] = { exchange, input ->
                 verify(exchange.requestMethod == "GET", "device sync uses GET")
                 verify(exchange.requestHeaders.getFirst("token") == "fixture-session", "device sync carries session")

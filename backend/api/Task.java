@@ -78,6 +78,7 @@ public class Task extends Api {
                         .desc("关注的任务编号，逗号分隔，最多 100 个正整数；只读初始化，不认领任务或注册设备")
         ));
         rules.put("spawn", List.of(
+                new ApiParam("runCount").type("int").require(true).min(1).desc("父任务当前执行轮次，由run/Pull返回"),
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id（当前执行的 run 的 taskId）"),
                 new ApiParam("device").max(64).desc("执行器设备名（须与 Pull 时一致；缺省=登录账号名）"),
                 new ApiParam("name").max(128).desc("子任务名，缺省为 父任务名-L<级别>"),
@@ -86,6 +87,7 @@ public class Task extends Api {
                 new ApiParam("intervalSeconds").type("int").def("0").desc("0=一次性；≥10 周期重复（跟任务常用）")
         ));
         rules.put("report", List.of(
+                new ApiParam("runCount").type("int").require(true).min(1).desc("当前执行轮次，由run/Pull返回"),
                 new ApiParam("taskId").type("int").require(true).desc("任务 id"),
                 new ApiParam("status").require(true).desc("success / fail"),
                 new ApiParam("message").max(1000).desc("结果说明（失败写明原因）"),
@@ -93,6 +95,7 @@ public class Task extends Api {
         ));
         // 注意：规则表按方法名全小写查找（ApiServer 用 toLowerCase 取 key），驼峰方法名的 key 必须全小写
         rules.put("addlog", List.of(
+                new ApiParam("runCount").type("int").require(true).min(1).desc("当前执行轮次，由run/Pull返回"),
                 new ApiParam("taskId").type("int").require(true).desc("任务 id"),
                 new ApiParam("lines").require(true).max(8000).desc("日志行 JSON 数组串，如 [\"行1\",\"行2\"]；单条≤2000 字、单次≤100 条"),
                 new ApiParam("device").max(64).desc("设备名（缺省=登录账号名）")
@@ -153,11 +156,14 @@ public class Task extends Api {
     @Desc("创建爬虫任务并入队。跟任务可设 intervalSeconds 周期重复；1级/2级任务必须指定上级任务（也可由执行器跑完后自动派生）")
     @ReturnNote("id 新任务 id")
     public Object submit() {
-        long id = TaskManager.taskSubmit(getUsername(), isAdmin(), getString("name"), getString("bizCode"),
-                getInt("level"), getLong("parentId"), getString("params"), getInt("intervalSeconds"), getInt("timeoutSeconds"));
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("id", id);
-        return data;
+        synchronized (AuthManager.class) {
+            CollectionStore.requireSession(getUsername(), getToken());
+            synchronized (Db.class) {
+                long id = TaskManager.taskSubmit(getUsername(), isAdmin(), getString("name"), getString("bizCode"),
+                        getInt("level"), getLong("parentId"), getString("params"), getInt("intervalSeconds"), getInt("timeoutSeconds"));
+                return Map.of("id", id);
+            }
+        }
     }
 
     @Title("任务列表")
@@ -397,7 +403,7 @@ public class Task extends Api {
     public Object spawn() {
         return TaskManager.spawnChild(getUsername(), getString("device") == null ? getUsername() : getString("device"),
                 getLong("parentTaskId"), getString("name"), getString("bizCode"),
-                getString("params"), getLong("intervalSeconds"));
+                getString("params"), getLong("intervalSeconds"), getInt("runCount"));
     }
 
     @Title("回报执行结果")
@@ -409,7 +415,7 @@ public class Task extends Api {
         if (!"success".equals(st) && !"fail".equals(st)) {
             throw new ApiException("status 只接受 success / fail");
         }
-        TaskManager.reportTask(getString("device"), getUsername(), getLong("taskId"), st, getString("message"));
+        TaskManager.reportTask(getString("device"), getUsername(), getLong("taskId"), st, getString("message"), getInt("runCount"));
         return ok();
     }
 
@@ -417,7 +423,7 @@ public class Task extends Api {
     @Desc("拉模式：批量追加任务运行日志（与 WS log 同规则：单条≤2000 字、单次≤100 条、只认自己拉取的任务）")
     @ReturnNote("ok 已写入")
     public Object addLog() {
-        TaskManager.appendLogLines(getString("device"), getUsername(), getLong("taskId"), getString("lines"));
+        TaskManager.appendLogLines(getString("device"), getUsername(), getLong("taskId"), getString("lines"), getInt("runCount"));
         return ok();
     }
 

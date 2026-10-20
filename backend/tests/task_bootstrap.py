@@ -48,6 +48,7 @@ public final class Db {
 
     public static Object cell(String sql, Object... params) {
         reads++;
+        if (sql.startsWith("SELECT 1 FROM crawler_business_device") || sql.startsWith("SELECT 1 FROM crawler_device")) return null;
         long id = ((Number) params[0]).longValue();
         if (sql.startsWith("SELECT 1 FROM crawler_task_executor")) {
             return grants.getOrDefault(id, Set.of()).contains(params[1]) ? 1 : null;

@@ -28,6 +28,7 @@ public final class McpEndpoint {
     /** MCP 会话 id -&gt; 系统登录 token（仅内存，服务重启即失效） */
     private static final Map<String, String> SESSION_TOKENS = new ConcurrentHashMap<>();
     private static final int MAX_BODY = 10 * 1024 * 1024;
+    private static final int MAX_UPLOAD_BODY = 128 * 1024 * 1024;
 
     private McpEndpoint() {
     }
@@ -57,9 +58,9 @@ public final class McpEndpoint {
                 return;
             }
 
-            byte[] body = ex.getRequestBody().readNBytes(MAX_BODY + 1);
-            if (body.length > MAX_BODY) {
-                reply(ex, null, -32600, "请求体超过 10MB 上限", null);
+            byte[] body = ex.getRequestBody().readNBytes(MAX_UPLOAD_BODY + 1);
+            if (body.length > MAX_UPLOAD_BODY) {
+                reply(ex, null, -32600, "请求体超过 128MiB 上限", null);
                 return;
             }
             Map<String, Object> req;
@@ -79,6 +80,10 @@ public final class McpEndpoint {
             }
             String method = str(req.get("method"));
             Map<String, Object> params = asMap(req.get("params"));
+            if (body.length > MAX_BODY && !("tools/call".equals(method) && "Task_uploadData".equals(str(params.get("name"))))) {
+                reply(ex, id, -32600, "普通MCP请求体超过10MiB上限", null);
+                return;
+            }
             try {
                 switch (method == null ? "" : method) {
                     case "initialize" -> reply(ex, id, 0, null, initialize(ex, params));

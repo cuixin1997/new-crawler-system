@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test:script-sdk": "node --test tests/scriptCommands.test.mjs",
     "test:visual": "node --test tests/visualPython.test.mjs",
-    "test:commands": "node --test tests/scriptCommandList.test.mjs"
+    "test:commands": "node --test tests/scriptCommandList.test.mjs",
+    "test:task-safety": "node --test tests/taskSafety.test.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

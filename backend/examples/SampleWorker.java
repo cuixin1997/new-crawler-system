@@ -49,8 +49,10 @@ public class SampleWorker {
 
         // 1. 登录拿 token（执行器与平台之间用普通接口鉴权）
         HttpResponse<String> loginResp = http.send(
-                HttpRequest.newBuilder(URI.create(apiUrl + "/?s=Auth.Login&username=" + enc(user) + "&password=" + enc(pass)))
-                        .GET().build(), HttpResponse.BodyHandlers.ofString());
+                HttpRequest.newBuilder(URI.create(apiUrl + "/?s=Auth.Login"))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .POST(HttpRequest.BodyPublishers.ofString("username=" + enc(user) + "&password=" + enc(pass)))
+                        .build(), HttpResponse.BodyHandlers.ofString());
         Map<String, Object> resp = parseMap(loginResp.body());
         if (resp == null || toInt(resp.get("ret")) != 200) {
             System.out.println("[执行器] 登录失败：" + (resp == null ? "无响应" : resp.get("msg")));
@@ -121,10 +123,11 @@ public class SampleWorker {
                     + (str(m.get("message")).isEmpty() ? "" : "（" + m.get("message") + "）"));
             case "run" -> {
                 long taskId = toLong(m.get("taskId"));
+                int runCount = toInt(m.get("runCount"));
                 String biz = str(m.get("bizCode"));
                 String name = str(m.get("name"));
                 Map<?, ?> params = m.get("params") instanceof Map<?, ?> p ? p : Map.of();
-                Thread t = new Thread(() -> runTask(taskId, biz, name, params), "task-" + taskId);
+                Thread t = new Thread(() -> runTask(taskId, biz, name, params, runCount), "task-" + taskId);
                 t.setDaemon(true);
                 t.start();
             }
@@ -133,43 +136,44 @@ public class SampleWorker {
     }
 
     /** 执行一次抓取：demo_list 抓完派生 3 个详情子任务，其余业务直接结束 */
-    static void runTask(long taskId, String biz, String name, Map<?, ?> params) {
+    static void runTask(long taskId, String biz, String name, Map<?, ?> params, int runCount) {
         String tag = "任务#" + taskId;
         try {
-            log(taskId, "开始执行：" + biz + "（" + name + "）");
+            log(taskId, runCount, "开始执行：" + biz + "（" + name + "）");
             String url = str(params.get("url"));
             if (url.isEmpty()) url = "https://example.com/";
             long sleep = toLong(params.get("sleep"));
             if (sleep > 0) {
-                log(taskId, "模拟耗时操作 " + sleep + " 秒…");
+                log(taskId, runCount, "模拟耗时操作 " + sleep + " 秒…");
                 Thread.sleep(sleep * 1000);
             }
             HttpResponse<String> resp = http.send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             String body = resp.body();
-            log(taskId, "GET " + url + " → HTTP " + resp.statusCode() + "，" + body.length() + " 字节");
+            log(taskId, runCount, "GET " + url + " → HTTP " + resp.statusCode() + "，" + body.length() + " 字节");
             Matcher mt = TITLE.matcher(body);
-            if (mt.find()) log(taskId, "标题：" + mt.group(1).trim());
+            if (mt.find()) log(taskId, runCount, "标题：" + mt.group(1).trim());
             if ("demo_list".equals(biz)) {
                 String sep = url.contains("?") ? "&" : "?";
                 for (int i = 1; i <= 3; i++) {
                     Map<String, Object> spawn = new LinkedHashMap<>();
                     spawn.put("action", "spawn");
                     spawn.put("parentTaskId", taskId);
+                    spawn.put("runCount", runCount);
                     spawn.put("name", name + "-详情" + i);
                     spawn.put("bizCode", "demo_detail");
                     spawn.put("params", Map.of("url", url + sep + "item=" + i));
                     send(spawn);
                 }
-                log(taskId, "已申报 3 个 1级任务（demo_detail）");
+                log(taskId, runCount, "已申报 3 个 1级任务（demo_detail）");
             }
-            status(taskId, "success", "HTTP " + resp.statusCode());
+            status(taskId, runCount, "success", "HTTP " + resp.statusCode());
             System.out.println("[" + tag + "] 成功");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            log(taskId, "执行出错：" + e);
-            status(taskId, "fail", String.valueOf(e.getMessage()));
+            log(taskId, runCount, "执行出错：" + e);
+            status(taskId, runCount, "fail", String.valueOf(e.getMessage()));
             System.out.println("[" + tag + "] 失败：" + e);
         }
     }
@@ -180,18 +184,20 @@ public class SampleWorker {
         ws.sendText(Json.write(msg), true);
     }
 
-    static void log(long taskId, String line) {
+    static void log(long taskId, int runCount, String line) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("action", "log");
         m.put("taskId", taskId);
+        m.put("runCount", runCount);
         m.put("lines", List.of(line));
         send(m);
     }
 
-    static void status(long taskId, String st, String message) {
+    static void status(long taskId, int runCount, String st, String message) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("action", "status");
         m.put("taskId", taskId);
+        m.put("runCount", runCount);
         m.put("status", st);
         m.put("message", message);
         send(m);

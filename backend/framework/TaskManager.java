@@ -69,6 +69,18 @@ public final class TaskManager {
     private static final Map<Long, Long> helloDeadline = new ConcurrentHashMap<>();
     /** connId -&gt; 对端 IP（hello 注册设备时记录） */
     private static final Map<Long, String> connIp = new ConcurrentHashMap<>();
+    private static volatile java.util.function.BiPredicate<String, Long> collectionClaim = (user, id) -> true;
+    private static volatile java.util.function.Predicate<Map<String, Object>> collectionDependency = task -> false;
+    private static volatile java.util.function.BiConsumer<Long, Integer> producerSuccess = (id, run) -> { };
+
+    /** Business policies run only inside the common authorization/database claim boundary. */
+    public static void collectionPolicy(java.util.function.BiPredicate<String, Long> claim,
+                                        java.util.function.Predicate<Map<String, Object>> dependency,
+                                        java.util.function.BiConsumer<Long, Integer> success) {
+        collectionClaim = claim;
+        collectionDependency = dependency;
+        producerSuccess = success;
+    }
 
     /** 一个在线设备连接（身份与统计以 crawler_device 表为准） */
     public static class DeviceConn {
@@ -214,13 +226,13 @@ public final class TaskManager {
                 if (d != null) {
                     String st = str(m.get("status"));
                     if (st.equals("success") || st.equals("fail")) {
-                        finishTask(d, asLong(m.get("taskId")), st, str(m.get("message")));
+                        reportTask(d.name, d.username, asLong(m.get("taskId")), st, str(m.get("message")), asInt(m.get("runCount")));
                     }
                 }
             }
             case "log" -> {
                 DeviceConn d = devices.get(connId);
-                if (d != null) appendLog(d.name, asLong(m.get("taskId")), m.get("lines"));
+                if (d != null) appendLogLines(d.name, d.username, asLong(m.get("taskId")), Json.write(m.get("lines")), asInt(m.get("runCount")));
             }
             case "spawn" -> spawn(sender, m);
             default -> ws.close(connId, "未知 action：" + str(m.get("action")));
@@ -319,35 +331,46 @@ public final class TaskManager {
      * WS 设备并发额度（DeviceConn.running）只在结算成功时归还一次：迟到的重复回报在 status 检查处被
      * 直接忽略、不重复扣减（超时清扫/离线清理路径已代为归还），保证每次派单的 +1 恰好对应一次 -1。
      */
-    private static void settleTask(String reporterName, long taskId, String status, String message) {
+    private static void settleTask(String reporterName, long taskId, String status, String message, int runCount) {
+        synchronized (Db.class) {
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
         if (rows.isEmpty()) return;
         Map<String, Object> row = rows.get(0);
+        if (runCount <= 0 || asInt(row.get("run_count")) != runCount) return;
         if (reporterName != null && !reporterName.equals(str(row.get("device_name")))) return; // 非本设备任务，忽略
         if (!"running".equals(str(row.get("status")))) return; // 已被超时/离线/重复回报结算过，迟到回报忽略
+        Db.txBegin();
+        try {
+        if ("success".equals(status)) producerSuccess.accept(taskId, runCount);
         long interval = asLong(row.get("interval_seconds"));
         String deviceName = str(row.get("device_name"));
         long now = now();
         // 条件更新保证并发下（回报 vs 超时清扫 vs 断连清理）只有一方生效
         Map<String, Object> r = Db.execute(
                 "UPDATE crawler_task SET status = ?, last_status = ?, last_message = ?, last_finish_at = ?,"
-                        + " next_run_at = ? WHERE id = ? AND status = 'running'",
-                status, status, cut(message, MSG_MAX_LEN), now, interval > 0 ? now + interval : 0, taskId);
-        if (asLong(r.get("affectedRows")) == 0) return;
+                        + " next_run_at = ? WHERE id = ? AND status = 'running' AND run_count = ? AND device_name = ?",
+                status, status, cut(message, MSG_MAX_LEN), now, interval > 0 ? now + interval : 0, taskId, runCount, deviceName);
+        if (asLong(r.get("affectedRows")) == 0) { Db.txRollback(); return; }
         // 归还该次派单占用的 WS 并发额度（拉取设备无连接句柄，findDeviceByName 自然为 null 跳过）
-        DeviceConn owner = findDeviceByName(deviceName);
-        if (owner != null) owner.running.updateAndGet(v -> Math.max(0, v - 1));
         if (!deviceName.isEmpty()) {
             Db.execute("UPDATE crawler_device SET task_ok = task_ok + ?, task_fail = task_fail + ? WHERE name = ?",
                     "success".equals(status) ? 1 : 0, "fail".equals(status) ? 1 : 0, deviceName);
         }
         addLog(taskId, "执行结束：" + ("success".equals(status) ? "成功" : "失败") + (message.isEmpty() ? "" : " — " + cut(message, 200)));
         pruneLogs(taskId);
+        Db.txCommit();
+        DeviceConn owner = findDeviceByName(deviceName);
+        if (owner != null) owner.running.updateAndGet(v -> Math.max(0, v - 1));
+        } catch (RuntimeException | Error failure) {
+            try { Db.txRollback(); } catch (RuntimeException ignored) { }
+            throw failure;
+        }
+        }
     }
 
     /** WS 回报入口（HTTP 拉取回报走 api 层直接调 settleTask） */
-    private static void finishTask(DeviceConn reporter, long taskId, String status, String message) {
-        settleTask(reporter == null ? null : reporter.name, taskId, status, message);
+    private static void finishTask(String device, long taskId, int runCount, String status, String message) {
+        settleTask(device, taskId, status, message, runCount);
     }
 
     /** 执行器批量写日志（WS 与 HTTP 拉取共用；只允许写自己名下的任务，防串写与孤儿行） */
@@ -380,7 +403,7 @@ public final class TaskManager {
     private static void spawn(DeviceConn reporter, Map<String, Object> m) {
         ws.send(reporter.connId, Json.write(spawnChild(reporter.username, reporter.name,
                 asLong(m.get("parentTaskId")), str(m.get("name")), str(m.get("bizCode")),
-                m.get("params"), asLong(m.get("intervalSeconds")))));
+                m.get("params"), asLong(m.get("intervalSeconds")), asInt(m.get("runCount")))));
     }
 
     /**
@@ -389,7 +412,19 @@ public final class TaskManager {
      * 返回回执 {action:"spawned", parentTaskId, taskId（0=被拒）, message}。
      */
     public static Map<String, Object> spawnChild(String username, String deviceName, long parentId,
-                                                  String name, String bizCode, Object paramsVal, long intervalSeconds) {
+                                                  String name, String bizCode, Object paramsVal, long intervalSeconds, int runCount) {
+        // Match API cleanup/claim locking: a validated WS/HTTP spawn cannot insert
+        // a child after another request has removed its parent. Keep auth before DB.
+        synchronized (AuthManager.class) {
+            synchronized (Db.class) {
+                requireAssignedTask(username, deviceName, parentId, runCount);
+                return spawnChildLocked(username, deviceName, parentId, name, bizCode, paramsVal, intervalSeconds);
+            }
+        }
+    }
+
+    private static Map<String, Object> spawnChildLocked(String username, String deviceName, long parentId,
+                                                       String name, String bizCode, Object paramsVal, long intervalSeconds) {
         Map<String, Object> reply = new LinkedHashMap<>();
         reply.put("action", "spawned");
         reply.put("parentTaskId", parentId);
@@ -574,6 +609,7 @@ public final class TaskManager {
                 run.put("level", asInt(row.get("level")));
                 run.put("parentTaskId", asLong(row.get("parent_id")));
                 run.put("timeoutSeconds", asInt(row.get("timeout_seconds")));
+                run.put("runCount", prevRun + 1);
                 Map<String, Object> params = new LinkedHashMap<>();
                 String raw = str(row.get("params"));
                 if (!raw.isEmpty()) {
@@ -604,11 +640,17 @@ public final class TaskManager {
         // The single shared DB connection is also the serialization boundary for
         // dependency inspection and the claim. Parent completion/retry cannot
         // interleave between these statements in this server.
-        synchronized (Db.class) {
+        synchronized (AuthManager.class) { synchronized (Db.class) {
             List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", id);
-            if (rows.isEmpty() || !dependencyReady(rows.get(0))
+            String username = str(Db.cell("SELECT username FROM crawler_device WHERE name = ?", deviceName));
+            if (rows.isEmpty() || asInt(rows.get(0).get("enabled")) != 1
+                    || "running".equals(str(rows.get(0).get("status")))
+                    || asLong(rows.get(0).get("next_run_at")) > now()
+                    || asInt(rows.get(0).get("run_count")) != prevRunCount
+                    || !canExecute(rows.get(0), username)
                     || !deviceAllows(deviceName, str(rows.get(0).get("biz_code")))
-                    || Db.cell("SELECT 1 FROM crawler_task WHERE device_name = ? AND status = 'running' LIMIT 1", deviceName) != null) return false;
+                    || Db.cell("SELECT 1 FROM crawler_task WHERE device_name = ? AND status = 'running' LIMIT 1", deviceName) != null
+                    || !collectionClaim.test(username, id) || !dependencyReady(rows.get(0))) return false;
             Map<String, Object> upd = Db.execute(
                     "UPDATE crawler_task SET status = 'running', device_name = ?, run_count = ?,"
                             + " last_run_at = ?, last_status = '', last_message = '' WHERE id = ?"
@@ -616,7 +658,7 @@ public final class TaskManager {
                             + " AND (interval_seconds > 0 OR status = 'pending') AND run_count = ?",
                     deviceName, prevRunCount + 1, now(), id, now(), prevRunCount);
             return asLong(upd.get("affectedRows")) == 1;
-        }
+        } }
     }
 
     /** Optional dependency on a successful producer run; old tasks keep their behavior. */
@@ -629,19 +671,19 @@ public final class TaskManager {
         if (!(id instanceof Long || id instanceof Integer) || !(run instanceof Long || run instanceof Integer)
                 || asLong(id) <= 0 || asLong(run) <= 0 || asLong(id) == asLong(row.get("id"))) return false;
         List<Map<String, Object>> parents = Db.query("SELECT enabled,status,run_count FROM crawler_task WHERE id = ?", asLong(id));
-        if (parents.isEmpty()) return false;
+        if (parents.isEmpty()) return collectionDependency.test(row);
         Map<String, Object> parent = parents.get(0);
-        return asInt(parent.get("enabled")) == 1 && "success".equals(str(parent.get("status")))
-                && asLong(parent.get("run_count")) >= asLong(run);
+        return (asInt(parent.get("enabled")) == 1 && "success".equals(str(parent.get("status")))
+                && asLong(parent.get("run_count")) >= asLong(run)) || collectionDependency.test(row);
     }
 
     /** 执行超时清扫：running 且超过 timeout_seconds 无回应的判失败（间隔任务自动重排） */
     private static void sweepTimeout() {
         List<Map<String, Object>> stuck = Db.query(
-                "SELECT id FROM crawler_task WHERE status = 'running' AND last_run_at > 0"
+                "SELECT id,run_count,device_name FROM crawler_task WHERE status = 'running' AND last_run_at > 0"
                         + " AND last_run_at + timeout_seconds < ?", now());
         for (Map<String, Object> row : stuck) {
-            finishTask(null, asLong(row.get("id")), "fail", "执行超时（超时未回报，设备可能卡死）");
+            finishTask(str(row.get("device_name")), asLong(row.get("id")), asInt(row.get("run_count")), "fail", "执行超时（超时未回报，设备可能卡死）");
         }
     }
 
@@ -650,8 +692,8 @@ public final class TaskManager {
         try {
             Db.execute("UPDATE crawler_device SET online = 0, last_online_at = ? WHERE id = ?", now(), d.deviceId);
             for (Map<String, Object> row : Db.query(
-                    "SELECT id FROM crawler_task WHERE device_name = ? AND status = 'running'", d.name)) {
-                finishTask(null, asLong(row.get("id")), "fail", "设备断开连接");
+                    "SELECT id,run_count FROM crawler_task WHERE device_name = ? AND status = 'running'", d.name)) {
+                finishTask(d.name, asLong(row.get("id")), asInt(row.get("run_count")), "fail", "设备断开连接");
             }
         } catch (Exception e) {
             System.out.println("[任务] 设备离线清理出错：" + e.getMessage());
@@ -977,14 +1019,16 @@ public final class TaskManager {
     }
 
     /** HTTP 回报结算（与 WS status 同规则：校验设备名防串报、条件更新、间隔任务重排、迟到回报忽略） */
-    public static void reportTask(String deviceParam, String username, long taskId, String status, String message) {
+    public static void reportTask(String deviceParam, String username, long taskId, String status, String message, int runCount) {
+        synchronized (AuthManager.class) { synchronized (Db.class) {
         String device = pullDevice(deviceParam, username);
-        requireAssignedTask(username, device, taskId);
-        settleTask(device, taskId, status, message);
+        requireAssignedTask(username, device, taskId, runCount);
+        settleTask(device, taskId, status, message, runCount);
+        } }
     }
 
     /** HTTP 追加运行日志（linesJson 为 JSON 数组串；与 WS log 同规则：单条≤2000 字、单次≤100 条、只认自己名下任务） */
-    public static void appendLogLines(String deviceParam, String username, long taskId, String linesJson) {
+    public static void appendLogLines(String deviceParam, String username, long taskId, String linesJson, int runCount) {
         Object lines;
         try {
             lines = Json.read(linesJson);
@@ -993,8 +1037,10 @@ public final class TaskManager {
         }
         if (!(lines instanceof List<?> l) || l.isEmpty()) throw new ApiException("lines 须为非空 JSON 数组");
         String device = pullDevice(deviceParam, username);
-        requireAssignedTask(username, device, taskId);
+        synchronized (AuthManager.class) { synchronized (Db.class) {
+        requireAssignedTask(username, device, taskId, runCount);
         appendLog(device, taskId, lines);
+        } }
     }
 
     /** 业务目录（含在用任务数） */
@@ -1308,6 +1354,9 @@ public final class TaskManager {
 
     /** 删除任务及其日志（执行中/有下级任务时拒绝） */
     public static void taskDelete(long id, String username, boolean isAdmin) {
+        synchronized (AuthManager.class) { synchronized (Db.class) {
+        Db.txBegin();
+        try {
         Map<String, Object> t = requireTask(id, username, isAdmin);
         if ("running".equals(str(t.get("status")))) {
             throw new ApiException("任务正在执行中，不能删除（等本轮结束或超时判定后）");
@@ -1315,6 +1364,12 @@ public final class TaskManager {
         if (asInt(t.get("child_count")) > 0) throw new ApiException("存在下级任务，请先删除下级任务");
         Db.execute("DELETE FROM crawler_task_log WHERE task_id = ?", id);
         Db.execute("DELETE FROM crawler_task WHERE id = ?", id);
+        Db.txCommit();
+        } catch (RuntimeException | Error failure) {
+            try { Db.txRollback(); } catch (RuntimeException ignored) { }
+            throw failure;
+        }
+        } }
     }
 
     // ---------------- 内部工具 ----------------
@@ -1380,10 +1435,12 @@ public final class TaskManager {
         if (!canExecute(task, username)) throw new ApiException(403, "未获授权执行此任务");
     }
 
-    private static Map<String, Object> requireAssignedTask(String username, String deviceName, long taskId) {
+    private static Map<String, Object> requireAssignedTask(String username, String deviceName, long taskId, int runCount) {
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
         if (rows.isEmpty()) throw new ApiException("任务不存在：" + taskId);
         Map<String, Object> task = rows.get(0);
+        if (runCount <= 0 || asInt(task.get("run_count")) != runCount)
+            throw new ApiException(409, "任务执行轮次已变化或缺少runCount，请更新执行器");
         requireExecutor(task, username);
         String owner = str(Db.cell("SELECT username FROM crawler_device WHERE name = ?", deviceName));
         if (!username.equals(owner) || !deviceName.equals(str(task.get("device_name")))) {

@@ -238,11 +238,11 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 | 方向 | 消息 | 说明 |
 |---|---|---|
 | 设备→服务端 | `{"action":"hello","token":"...","name":"设备名","types":["业务编码",...]}` | 注册；types 为支持的业务编码，空 = 接受任意业务 |
-| 设备→服务端 | `{"action":"log","taskId":1,"lines":["行1","行2"]}` | 追加运行日志（单条上限 2000 字） |
-| 设备→服务端 | `{"action":"status","taskId":1,"status":"success","message":"..."}` | 结束回报，status 为 success/fail |
-| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 仅认证设备可对当前分配给自己的执行中父任务申报下级任务（level=父+1，最多到 2级）；保护上限：单父任务 500 个子任务、全库 10000 个任务 |
+| 设备→服务端 | `{"action":"log","taskId":1,"runCount":1,"lines":["行1","行2"]}` | 追加运行日志（单条上限 2000 字） |
+| 设备→服务端 | `{"action":"status","taskId":1,"runCount":1,"status":"success","message":"..."}` | 结束回报，status 为 success/fail |
+| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"runCount":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 仅认证设备可对当前分配给自己的执行中父任务申报下级任务（level=父+1，最多到 2级）；保护上限：单父任务 500 个子任务、全库 10000 个任务 |
 | 服务端→设备 | `{"action":"welcome","deviceId":1,"name":"..."}` | 注册成功 |
-| 服务端→设备 | `{"action":"run","taskId":1,"name":"...","bizCode":"...","level":0,"parentTaskId":0,"timeoutSeconds":600,"params":{...}}` | 派单（超时不回报会被判失败） |
+| 服务端→设备 | `{"action":"run","taskId":1,"runCount":1,"name":"...","bizCode":"...","level":0,"parentTaskId":0,"timeoutSeconds":600,"params":{...}}` | 派单（超时不回报会被判失败） |
 | 服务端→设备 | `{"action":"spawned","parentTaskId":1,"taskId":9,"message":""}` | spawn 回执（taskId=0 表示被拒，看 message） |
 | 服务端→设备 | `{"action":"bye","reason":"..."}` | 被拒绝/被踢（token 无效、设备被停用等） |
 
@@ -495,3 +495,12 @@ JSON Schema），直接生成参数调用，无需查文档。
 
 定时/异步能力按「接口，从简单开始」的思路按需扩展：目前的任务调度（`TaskManager` + `WsServer`）
 就是在此骨架上长出来的第一个业务模块，后续同类需求照此模式扩展。
+
+
+### 2026-10-20 执行协议安全更新
+
+HTTP Pull 与 WS run 均返回 `runCount`；Report/AddLog/Spawn 和 WS status/log/spawn 必须原样回传。缺少轮次或迟到旧轮次拒绝，不推断当前轮次。升级后端时须同步升级执行器。日志 HTTP 的 lines 字段最多8000字符，应按JSON编码后长度拆批。暂停仅停止后续调度，已分配轮次可继续上传与收尾。多来源详情可由任一已成功来源释放，HTTP/WS共用资源复用检查。
+
+认证与修改口令使用 POST 表单，不把口令放URL；Admin.SessionKick 的目标参数为 `sessionToken`，认证token放Header。MCP普通请求10MiB，Task_uploadData传输预算128MiB，业务JSON仍限UTF-8 20MiB。
+
+安全回归（仓库根执行，均为临时目录/影子数据库/本机夹具，不接触真实MySQL或设备）：`python -B -X utf8 backend/tests/bug_regressions.py`、`python -B -X utf8 backend/tests/transport_regressions.py`；前端 `npm.cmd run test:task-safety`；安卓 `python -B -X utf8 client-android/app/tests/run_task_cloud.py`（从仓库根运行）。
