@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControlLabel, IconButton, MenuItem, Stack, TextField, Tooltip, Typography,
+  FormControlLabel, IconButton, MenuItem, Stack, TextField, Tooltip, Typography, useMediaQuery, useTheme,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import CreateNewFolderIcon from '@mui/icons-material/CreateNewFolder';
@@ -13,6 +13,7 @@ import { api } from '../../api.js';
 import { useConfirm } from '../../feedback.jsx';
 import { downloadProjectZip } from './scriptZip.js';
 import ScriptFileTree from './ScriptFileTree.jsx';
+import ScriptCommandDocs from './ScriptCommandDocs.jsx';
 
 const ScriptCodeEditor = lazy(() => import('./ScriptCodeEditor.jsx'));
 
@@ -65,6 +66,10 @@ const hasPathConflict = (paths) => {
 
 export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = null, bizs, onClose, onSaved }) {
   const confirm = useConfirm();
+  const theme = useTheme();
+  const dockDocs = useMediaQuery(theme.breakpoints.up('lg'));
+  const [docsOpen, setDocsOpen] = useState(null);
+  const showDocs = docsOpen ?? dockDocs;
   const [draftId, setDraftId] = useState(initialDraftId);
   const [base, setBase] = useState(null);
   const [form, setForm] = useState(null);
@@ -297,7 +302,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   };
 
   return <Dialog open fullScreen onClose={requestClose}>
-    <Box sx={{ minHeight: 58, px: 1.5, display: 'flex', alignItems: 'center', gap: 1,
+    <Box sx={{ minHeight: 58, px: 1.5, py: 0.5, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap',
       borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
       <Tooltip title="关闭编辑器"><span><IconButton onClick={requestClose} disabled={busy}
         aria-label="关闭编辑器"><CloseIcon /></IconButton></span></Tooltip>
@@ -305,6 +310,8 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
         {form?.name || '新建脚本项目'}{draftId ? ` · 草稿 #${draftId}` : ''}
       </Typography>
       <Box sx={{ flex: 1 }} />
+      <Button size="small" variant={showDocs ? 'outlined' : 'text'} aria-expanded={showDocs}
+        onClick={() => setDocsOpen(!showDocs)}>内置命令</Button>
       <Button size="small" startIcon={<SettingsIcon />} variant={settingsOpen ? 'contained' : 'text'}
         onClick={() => setSettingsOpen((open) => !open)}>项目设置</Button>
       <Button component="label" size="small" disabled={!form || busy}>导入 ZIP<input hidden type="file" accept=".zip"
@@ -352,9 +359,9 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
           </Stack>
         </Box>}
         <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex' }}>
-          <Box sx={{ width: { xs: 200, sm: 270 }, flexShrink: 0, display: 'flex', flexDirection: 'column',
+          <Box sx={{ width: { xs: 150, sm: 230, xl: 270 }, flexShrink: 0, display: 'flex', flexDirection: 'column',
             borderRight: 1, borderColor: 'divider', bgcolor: 'background.default', minHeight: 0 }}>
-            <Box sx={{ px: 1, py: 0.6, display: 'flex', alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
+            <Box sx={{ px: 1, py: 0.6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
               <Typography variant="subtitle2" sx={{ pl: 0.7, flex: 1 }}>文件</Typography>
               <Tooltip title="新建文件"><span><IconButton size="small" aria-label="新建文件"
                 disabled={publishLocked} onClick={() => openPathDialog('newFile')}>
@@ -394,6 +401,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
               </Stack>
             </Box>}
           </Box>
+          <ScriptCommandDocs open={showDocs} docked={dockDocs} onClose={() => setDocsOpen(false)} />
         </Box>
         <Box sx={{ px: 2, py: 0.5, borderTop: 1, borderColor: 'divider', display: 'flex', gap: 2,
           flexShrink: 0, bgcolor: 'background.default' }}>

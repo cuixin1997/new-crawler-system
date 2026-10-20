@@ -296,6 +296,14 @@ java -cp out SampleWorker worker1 worker123
 完整版本（一业务一包，保留最近 10 版可回滚）。草稿不下发设备；每次发布后设备下次领任务才拉取。
 草稿编辑器为全屏工作区：左侧目录树管理文件和文件夹（新文件夹自动创建 `__init__.py`），
 右侧代码编辑器提供 Python 高亮、项目文件与执行器 API 补全；`Ctrl+S` 保存草稿。
+工作区最右侧提供可折叠的「内置命令文档」，可按名称、用途或分类搜索，展开查看参数、默认值、
+返回值、能力要求和可复制示例；窄窗口通过顶部「内置命令」按钮打开抽屉。
+文档与补全、悬停说明、参数提示共用 `frontend/src/pages/admin/scriptCommands.js` 清单。
+输入 `self.`、`self.ui.`、`self.tasks.` 等触发联想，`Ctrl+Space` 手动补全，
+`Ctrl+Shift+Space` 查看函数参数；页面对象支持 `self.task` / `task`，初始化文件支持 `ctx`。
+这是 SDK 清单与项目符号扫描，不是完整 Python 类型检查或任意变量类型推断。
+修改执行器公开接口时同步更新清单；在 `frontend/` 运行 `npm.cmd run test:script-sdk`，
+会用本机 Python 校对实际 SDK 方法、参数名 / 默认值及示例语法，并验证参数提示解析。
 脚本包可在根目录放可选的 `init.py`，配置目标 APP、精确 URL 规则及启动初始化；`app.py`
 仍按任务执行。安卓执行器首次联网启动先用只读 `Task.Bootstrap` 获取关注任务的业务码，
 再用 `Script.Pull` 拉取已发布包并初始化，之后重启优先恢复本地缓存，有网时每 60 秒刷新。
