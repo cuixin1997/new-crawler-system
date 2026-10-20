@@ -58,11 +58,15 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
         output = str(work / "classes")
         subprocess.run(["java", "-cp", os.pathsep.join(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                         "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
-                        "-d", output, str(source / "CloudClient.kt"), str(tests / "TaskCloudRegression.kt"),
+                        "-d", output, str(source / "CloudClient.kt"), str(source / "DevicePresence.kt"),
+                        str(tests / "TaskCloudRegression.kt"), str(tests / "DevicePresenceRegression.kt"),
                         *map(str, work.glob("*.kt"))], check=True, timeout=60)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp",
                         os.pathsep.join([output, classpath]), "com.crawler.executor.TaskCloudRegression"],
                        check=True, timeout=35)
+        subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp",
+                        os.pathsep.join([output, classpath]), "com.crawler.executor.DevicePresenceRegression"],
+                       check=True, timeout=25)
 
 
 if __name__ == "__main__":

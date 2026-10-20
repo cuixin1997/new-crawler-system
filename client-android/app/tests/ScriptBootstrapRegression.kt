@@ -158,7 +158,14 @@ fun main(args: Array<String>) {
             expectFailure { refresh(f) }
             stopped(directory)
         }
-        "disabled-restore", "revoked-restore" -> {
+        "device-rejected" -> {
+            val f = fixture(directory)
+            refresh(f)
+            ScriptBootstrap.revoke(f.context, f.cfg)
+            ScriptBootstrap.revoke(f.context, f.cfg)
+            stopped(directory)
+        }
+        "disabled-restore", "revoked-restore", "device-rejected-restore" -> {
             val f = fixture(directory)
             verify(PyRunner.calls.isEmpty(), "cold process must not initialize revoked/disabled cached package")
             verify(f.client.bootstrapCalls == 0 && f.client.pulls.isEmpty(), "rejection tombstone is enforced offline")

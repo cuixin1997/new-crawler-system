@@ -11,6 +11,8 @@ object ExecutorState {
     data class Ui(
         val running: Boolean = false,
         val preparing: Boolean = false,
+        val connected: Boolean = false,
+        val connectionStatus: String = "未连接平台",
         val rootResult: RootAccessibility.Result? = null,
         val watchdogStatus: String = "ROOT 守护未启用",
         val status: String = "未启动",

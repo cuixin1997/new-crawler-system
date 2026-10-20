@@ -20,12 +20,13 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
- * 拉模式主循环（前台服务常驻）：登录 → 轮询 Task.Pull 认领跟任务 → 顺带拉其下级任务 →
+ * 前台服务常驻：独立登录/心跳 → 同步云端业务范围 → 逐项认领到期任务 →
  * 确保脚本包最新（Script.Pull 热更新）→ 能力就绪检查 → Python 执行 → 日志/结果回报。
  */
 class TaskLoopService : Service() {
 
     private val gateLogKeys = mutableMapOf<Long, String>()
+    private val capabilityWaits = mutableMapOf<String, String>()
     private val notificationKeys = ConcurrentHashMap.newKeySet<String>()
 
     companion object {
@@ -41,17 +42,18 @@ class TaskLoopService : Service() {
         var running = false
             private set
 
-        fun start(context: Context) {
-            startService(context, ACTION_START)
+        fun start(context: Context, prepareAccessibility: Boolean = true) {
+            startService(context, ACTION_START, prepareAccessibility)
         }
 
         fun startAtBoot(context: Context) {
             startService(context, ACTION_BOOT_START)
         }
 
-        private fun startService(context: Context, action: String) {
+        private fun startService(context: Context, action: String, prepareAccessibility: Boolean? = null) {
             setDesiredRunning(context, true)
             val intent = Intent(context, TaskLoopService::class.java).setAction(action)
+            if (prepareAccessibility != null) intent.putExtra("prepareAccessibility", prepareAccessibility)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
             else context.startService(intent)
         }
@@ -87,6 +89,7 @@ class TaskLoopService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val loopFlag = AtomicBoolean(false)
     @Volatile private var loopThread: Thread? = null
+    @Volatile private var connectionConfig: Config? = null
     private var restartAfterStop = false
     private var restartPrepareAccessibility = false
     private lateinit var overlay: ExecutorOverlay
@@ -125,7 +128,8 @@ class TaskLoopService : Service() {
                 running = false
                 loopThread?.interrupt()
                 ExecutorState.update {
-                    it.copy(running = false, status = if (loopThread != null) "正在停止，等待当前任务退出" else "已停止")
+                    it.copy(running = false, connected = false, connectionStatus = "已停止",
+                        status = if (loopThread != null) "正在停止，等待当前任务退出" else "已停止")
                 }
                 if (loopThread == null) finishStop()
                 return START_NOT_STICKY
@@ -135,7 +139,17 @@ class TaskLoopService : Service() {
                 if (running) {
                     refreshOverlay()
                     val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
-                    RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
+                    val old = connectionConfig
+                    if (old != null && listOf(old.serverUrl, old.username, old.password, old.deviceName) !=
+                        listOf(cfg.serverUrl, cfg.username, cfg.password, cfg.deviceName)) {
+                        // Wait for the old task/connection loop to exit before logging in with new credentials.
+                        restartAfterStop = true
+                        restartPrepareAccessibility = cfg.autoRootAccessibility
+                        loopFlag.set(false)
+                        loopThread?.interrupt()
+                        ExecutorState.update { it.copy(connected = false, connectionStatus = "连接配置已更新，正在重新登录",
+                            status = "等待当前任务退出后重新连接") }
+                    } else RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
                 } else stopSelf(startId)
                 return if (running) START_STICKY else START_NOT_STICKY
             }
@@ -155,8 +169,9 @@ class TaskLoopService : Service() {
                     Build.VERSION.SDK_INT >= 29 -> startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                     else -> startForeground(NOTIF_ID, notification)
                 }
-                val prepareAccessibility = intent?.action != ACTION_START &&
-                    Config.load(getSharedPreferences("config", MODE_PRIVATE)).autoRootAccessibility
+                val prepareAccessibility = intent?.getBooleanExtra("prepareAccessibility",
+                    Config.load(getSharedPreferences("config", MODE_PRIVATE)).autoRootAccessibility)
+                    ?: Config.load(getSharedPreferences("config", MODE_PRIVATE)).autoRootAccessibility
                 if (loopThread == null) {
                     startLoop(prepareAccessibility)
                 } else if (!loopFlag.get()) {
@@ -181,7 +196,7 @@ class TaskLoopService : Service() {
         overlayVisible = false
         HookReceiver.stop()
         ExecutorState.update {
-            it.copy(running = false, preparing = false,
+            it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止",
                 status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
         }
         super.onDestroy()
@@ -214,8 +229,8 @@ class TaskLoopService : Service() {
         loopFlag.set(true)
         running = true
         ExecutorState.update {
-            it.copy(running = true, preparing = prepareAccessibility,
-                status = if (prepareAccessibility) "正在恢复无障碍…" else "初始化 Python…")
+            it.copy(running = true, preparing = false, connected = false,
+                connectionStatus = "正在登录平台…", status = "正在登录平台…")
         }
         loopThread = thread(start = false, name = "task-loop") {
             val worker = Thread.currentThread()
@@ -238,7 +253,7 @@ class TaskLoopService : Service() {
     private fun finishStop() {
         HookReceiver.stop()
         ExecutorState.update {
-            it.copy(running = false, preparing = false, currentTask = "",
+            it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止", currentTask = "",
                 status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -246,28 +261,34 @@ class TaskLoopService : Service() {
     }
 
     private fun loop(prepareAccessibility: Boolean) {
+        var presence: DevicePresence? = null
         try {
             val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
+            connectionConfig = cfg
             // The Service can survive a stop/start hand-off while the account or device changes.
             store = ScriptStore(this)
             HookRegistry.open(filesDir, HookRegistry.scopeOf(cfg))
             require(cfg.serverUrl.isNotBlank() && cfg.username.isNotBlank()) {
                 "请先填写服务器和账号"
             }
-            if (prepareAccessibility) {
-                // 先进入前台服务保持进程，再等待首次 ROOT 授权和真实无障碍连接。
-                val result = RootAccessibility.enable(applicationContext)
-                if (!loopFlag.get()) return
-                ExecutorState.log(result.message)
-                ExecutorState.update { it.copy(preparing = false, rootResult = result) }
-                check(result.connected) { result.message }
-            }
-            if (!loopFlag.get()) return
-            RootMode.awaitReady(applicationContext)
-            if (!loopFlag.get()) return
-            RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
             val device = cfg.deviceName.ifBlank { cfg.username }
             val client = CloudClient(cfg.serverUrl)
+            val connection = DevicePresence(client, cfg.username, cfg.password, device, { loopFlag.get() },
+                { online, message -> ExecutorState.update { it.copy(connected = online, connectionStatus = message) } })
+            presence = connection
+            connection.start()
+            // ROOT/Python must never prevent authenticated registration and independent heartbeats.
+            while (loopFlag.get() && !connection.isOnline()) {
+                if (connection.rejected) ScriptBootstrap.revoke(applicationContext, cfg)
+                Thread.sleep(200L)
+            }
+            if (!loopFlag.get()) return
+            ExecutorState.log("设备已登录在线：$device")
+            if (prepareAccessibility) ExecutorStartup.enableRootOnly(applicationContext)
+            RootMode.awaitReady(applicationContext)
+            if (!loopFlag.get()) return
+            TargetAccountDetector.start(applicationContext)
+            RootWatchdog.sync(applicationContext, cfg.rootWatchdog)
             RequestLimiter.init(applicationContext)
             ExecutorState.update { it.copy(running = true, status = "初始化 Python…") }
             var failStreak = 0
@@ -275,6 +296,12 @@ class TaskLoopService : Service() {
             var afterId = 0L
             while (loopFlag.get()) {
                 try {
+                    if (!connection.isOnline()) {
+                        if (connection.rejected) ScriptBootstrap.revoke(applicationContext, cfg)
+                        ExecutorState.update { it.copy(connected = false, status = "等待平台连接恢复") }
+                        Thread.sleep(500L)
+                        continue
+                    }
                     // 前台服务可在 Activity 从未打开时由系统冷重启，必须在工作线程自行初始化。
                     PyRunner.init(applicationContext)
                     if (PyRunner.isBusy()) {
@@ -283,12 +310,9 @@ class TaskLoopService : Service() {
                         continue
                     }
                     ScriptBootstrap.restore(applicationContext, cfg, store)
-                    if (client.token.isEmpty()) {
-                        client.login(cfg.username, cfg.password)
-                        ExecutorState.log("已登录：${cfg.username}（设备 $device）")
-                        ExecutorState.update { it.copy(status = "已连接，等待任务") }
-                    }
                     val sync = ScriptBootstrap.refresh(client, cfg, store, afterAt, afterId)
+                    val bound = sync.getJSONArray("bizCodes").toSet()
+                    capabilityWaits.keys.retainAll(bound)
                     afterAt = sync.optLong("afterAt")
                     afterId = sync.optLong("afterId")
                     if (PyRunner.isBusy()) continue
@@ -300,7 +324,7 @@ class TaskLoopService : Service() {
                     }
                     if (sync.getJSONArray("bizCodes").length() == 0)
                         ExecutorState.update { it.copy(status = "未绑定业务，等待云端绑定") }
-                    else if (!didWork && gateLogKeys.isEmpty())
+                    else if (!didWork && gateLogKeys.isEmpty() && capabilityWaits.isEmpty())
                         ExecutorState.update { it.copy(status = "已连接，等待绑定业务的到期任务") }
                     failStreak = 0
                     if (loopFlag.get()) Thread.sleep(if (didWork || sync.optBoolean("hasMore")) 200L else cfg.pollSeconds * 1000L)
@@ -311,7 +335,6 @@ class TaskLoopService : Service() {
                     val wait = minOf(30_000L, 1000L * (1L shl minOf(failStreak, 5)))
                     ExecutorState.log("出错：${e.message}，${wait / 1000}s 后重试")
                     ExecutorState.update { it.copy(status = "出错：${e.message}") }
-                    client.resetToken() // token 过期/服务重启时重新登录
                     if (loopFlag.get()) try {
                         Thread.sleep(wait)
                     } catch (_: InterruptedException) {
@@ -327,6 +350,8 @@ class TaskLoopService : Service() {
             RootWatchdog.disarm(applicationContext)
             ExecutorState.log("执行器无法启动：${e.message}")
             ExecutorState.update { it.copy(running = false, status = "无法启动：${e.message}") }
+        } finally {
+            presence?.close()
         }
     }
 
@@ -336,6 +361,18 @@ class TaskLoopService : Service() {
         val runtime = client.runtimeConfig(taskId,
             TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
         if (!loopFlag.get()) return false
+        val bizCode = runtime.getString("bizCode")
+        val meta = store.meta(bizCode) ?: ensureScript(client, bizCode)
+        val missing = meta?.optJSONArray("capabilities")?.toSet().orEmpty().mapNotNull { cap ->
+            val (ready, reason) = Capability.isReady(this, cap)
+            if (ready) null else "${Capability.label(cap)}：$reason"
+        }.joinToString("；")
+        if (missing.isNotEmpty()) {
+            if (capabilityWaits.put(bizCode, missing) != missing) ExecutorState.log("业务 $bizCode 等待能力：$missing")
+            ExecutorState.update { it.copy(status = "设备在线，等待能力就绪：$missing") }
+            return false
+        }
+        capabilityWaits.remove(bizCode)
         RequestLimiter.applyPolicy(runtime)
         val targetApp = runtime.optString("targetApp")
         TargetAccountDetector.prepare(targetApp)
@@ -480,7 +517,6 @@ class TaskLoopService : Service() {
         val report = runCatching { client.report(taskId, status, message, device) }
         report.onFailure {
             ExecutorState.log("任务 #$taskId 结果上报失败：${it.message}（云端可能按超时处理）")
-            client.resetToken()
         }
         ExecutorState.log("任务结束：#$taskId $status${if (message.isNotEmpty()) " — ${message.take(150)}" else ""}")
         ExecutorState.update {

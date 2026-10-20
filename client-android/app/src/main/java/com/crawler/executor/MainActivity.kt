@@ -141,14 +141,16 @@ fun ExecutorApp() {
                 }
                 StatusPill(
                     when {
-                        state.preparing -> "准备中"
                         state.running && state.currentTask.isNotEmpty() -> "执行中"
-                        state.running -> "运行中"
+                        state.connected && state.preparing -> "在线 · 准备中"
+                        state.connected -> "在线"
+                        state.running -> "连接中"
+                        state.preparing -> "准备中"
                         else -> "已停止"
                     },
                     when {
-                        state.preparing -> ConsoleColors.Warning
-                        state.running -> ConsoleColors.Success
+                        state.connected -> ConsoleColors.Success
+                        state.running || state.preparing -> ConsoleColors.Warning
                         else -> ConsoleColors.Muted
                     },
                 )
@@ -206,16 +208,18 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
             .background(Brush.linearGradient(listOf(Color(0xFF18345B), Color(0xFF2D568E)))).padding(21.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(7.dp).background(if (state.running) Color(0xFF7FE1C3) else Color(0xFFC3D2E8), CircleShape))
+                    Box(Modifier.size(7.dp).background(if (state.connected) Color(0xFF7FE1C3) else Color(0xFFC3D2E8), CircleShape))
                     Text("EXECUTOR / 运行中心", color = Color(0xFFCBD8EC), style = MaterialTheme.typography.labelMedium)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(when {
-                        state.preparing -> "正在准备运行"
                         state.running && state.currentTask.isNotEmpty() -> "任务正在执行"
-                        state.running -> "执行器运行中"
+                        state.connected -> "设备已在线"
+                        state.running -> "正在连接平台"
+                        state.preparing -> "正在准备运行"
                         else -> "准备好，随时启动"
                     }, style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                    Text(state.connectionStatus, color = Color(0xFFD1DCEF), style = MaterialTheme.typography.bodyMedium)
                     Text(state.status, color = Color(0xFFD1DCEF), style = MaterialTheme.typography.bodyMedium)
                 }
                 if (state.currentTask.isNotEmpty()) {
@@ -255,7 +259,7 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
         }
         TargetAccountCards(state.currentTask.isNotEmpty())
         CapabilityCard(state)
-        Text("执行器保持后台运行时，将自动领取云端绑定业务的到期任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted, modifier = Modifier.padding(horizontal = 3.dp))
+        Text("打开 APP 后自动登录在线；云端绑定业务且执行能力就绪后，自动领取到期任务。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted, modifier = Modifier.padding(horizontal = 3.dp))
         Spacer(Modifier.height(6.dp))
     }
 }

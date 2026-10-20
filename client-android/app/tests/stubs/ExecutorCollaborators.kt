@@ -38,12 +38,14 @@ object TaskLoopService {
     val bootStarts = AtomicInteger()
     val stops = AtomicInteger()
     var rejectStart = false
+    var lastPrepareAccessibility = false
     fun startAtBoot(context: Context) {
         bootStarts.incrementAndGet()
     }
-    fun start(context: Context) {
+    fun start(context: Context, prepareAccessibility: Boolean = true) {
         check(!rejectStart) { "System rejected the foreground service" }
         starts.incrementAndGet()
+        lastPrepareAccessibility = prepareAccessibility
         running = true
         ExecutorState.update { it.copy(running = true, status = "执行中") }
     }

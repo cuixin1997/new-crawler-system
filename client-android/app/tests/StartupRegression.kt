@@ -9,7 +9,6 @@ import java.util.concurrent.TimeUnit
 private fun requireThat(condition: Boolean, message: String) = check(condition) { message }
 private fun noStart() = requireThat(TaskLoopService.starts.get() == 0, "Service unexpectedly started")
 private fun completedStart() {
-    Handler.runNext()
     requireThat(TaskLoopService.starts.get() == 1, "Expected exactly one service start")
     requireThat(ExecutorState.ui.value.running && !ExecutorState.ui.value.preparing,
         "Startup did not hand off to the service")
@@ -47,35 +46,30 @@ fun main(args: Array<String>) {
         "success" -> {
             holdRoot()
             ExecutorStartup.onAppOpened(app)
-            awaitRoot()
-            requireThat(ExecutorState.ui.value.preparing, "Preparation is not visible")
-            requireThat(!ExecutorStartup.requestStart(app), "Duplicate start was accepted during ROOT preparation")
-            requireThat(!ExecutorStartup.enableRootOnly(app), "ROOT button started a concurrent preparation")
-            RootAccessibility.release!!.countDown()
             completedStart()
-            requireThat(RootAccessibility.calls.get() == 1, "ROOT preparation ran more than once")
-            requireThat(ExecutorState.ui.value.rootResult?.connected == true, "ROOT result was not exposed")
+            requireThat(RootAccessibility.calls.get() == 0, "Connection was blocked on ROOT before service start")
+            requireThat(TaskLoopService.lastPrepareAccessibility, "Service did not receive the auto-ROOT option")
             requireThat(!ExecutorStartup.requestStart(app), "Running service accepted another startup")
         }
         "root-failure" -> {
             RootAccessibility.result = RootAccessibility.Result(false, "ROOT 被拒绝")
             ExecutorStartup.onAppOpened(app)
-            Handler.runNext()
-            noStart()
-            requireThat(!ExecutorState.ui.value.preparing && !ExecutorState.ui.value.running,
-                "Failed preparation left the executor busy")
-            requireThat(ExecutorState.ui.value.status.contains("ROOT 被拒绝"), "ROOT failure is not visible")
-            RootAccessibility.result = RootAccessibility.Result(true, "已连接")
-            requireThat(ExecutorStartup.requestStart(app), "Explicit retry was not accepted after failure")
             completedStart()
+            ExecutorStartup.enableRootOnly(app)
+            Handler.runNext()
+            requireThat(ExecutorState.ui.value.running && !ExecutorState.ui.value.preparing,
+                "ROOT refusal shut down the online connection")
+            requireThat(ExecutorState.ui.value.rootResult?.connected == false, "ROOT failure is not visible")
         }
         "cancel-late" -> {
             holdRoot()
+            Config.current = Config(autoStartOnOpen = false)
             ExecutorStartup.onAppOpened(app)
+            ExecutorStartup.enableRootOnly(app)
             awaitRoot()
             ExecutorStartup.stop(app)
             requireThat(ExecutorState.ui.value.preparing, "Cancelled ROOT must remain busy until worker exits")
-            requireThat(!ExecutorStartup.requestStart(app), "New preparation overlapped an uncancelled ROOT worker")
+            requireThat(!ExecutorStartup.enableRootOnly(app), "New ROOT preparation overlapped a cancelled worker")
             RootAccessibility.release!!.countDown()
             Handler.runNext()
             noStart()
@@ -87,7 +81,7 @@ fun main(args: Array<String>) {
             completedStart()
         }
         "cancel-queued" -> {
-            ExecutorStartup.onAppOpened(app)
+            ExecutorStartup.enableRootOnly(app)
             Handler.awaitQueued()
             ExecutorStartup.stop(app)
             Handler.runNext()
@@ -99,7 +93,7 @@ fun main(args: Array<String>) {
             completedStart()
             ExecutorStartup.stop(app)
             repeat(5) { ExecutorStartup.onAppOpened(app) }
-            requireThat(TaskLoopService.starts.get() == 1 && RootAccessibility.calls.get() == 1,
+            requireThat(TaskLoopService.starts.get() == 1 && RootAccessibility.calls.get() == 0,
                 "Activity recreation restarted an executor the user stopped")
         }
         "root-only" -> {
@@ -122,6 +116,7 @@ fun main(args: Array<String>) {
             ExecutorStartup.onAppOpened(app)
             completedStart()
             requireThat(RootAccessibility.calls.get() == 0, "HTTP-only startup requested ROOT")
+            requireThat(!TaskLoopService.lastPrepareAccessibility, "HTTP-only service option changed")
         }
         "manual-http" -> {
             Config.current = Config(autoStartOnOpen = false)
@@ -133,7 +128,6 @@ fun main(args: Array<String>) {
         "start-failure" -> {
             TaskLoopService.rejectStart = true
             ExecutorStartup.onAppOpened(app)
-            Handler.runNext()
             noStart()
             requireThat(!ExecutorState.ui.value.running && !ExecutorState.ui.value.preparing,
                 "Rejected foreground service left a false running status")
@@ -142,9 +136,10 @@ fun main(args: Array<String>) {
         "root-exception" -> {
             RootAccessibility.throwFailure = true
             ExecutorStartup.onAppOpened(app)
+            completedStart()
+            ExecutorStartup.enableRootOnly(app)
             Handler.runNext()
-            noStart()
-            requireThat(!ExecutorState.ui.value.preparing && ExecutorState.ui.value.rootResult?.connected == false,
+            requireThat(ExecutorState.ui.value.running && !ExecutorState.ui.value.preparing && ExecutorState.ui.value.rootResult?.connected == false,
                 "Unexpected ROOT failure did not release preparation state")
         }
         "boot-off" -> {

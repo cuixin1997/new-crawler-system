@@ -219,7 +219,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
             if (active) Color.rgb(28, 78, 70) else Color.rgb(71, 85, 105), 22)
         bubble?.contentDescription = "执行器：${state.status}，点按展开，拖动移动"
         heading?.setTextColor(if (active) Color.rgb(134, 239, 172) else Color.rgb(203, 213, 225))
-        status?.text = state.status.ifBlank { if (active) "运行中" else "未启动" }
+        status?.text = if (active) "${state.connectionStatus} · ${state.status}" else state.status.ifBlank { "未启动" }
         task?.text = state.currentTask.ifBlank { "当前无任务" }
         counts?.text = "成功 ${state.taskOk} · 失败 ${state.taskFail}"
         scheduleBoundsRefresh()

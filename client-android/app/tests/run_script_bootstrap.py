@@ -51,6 +51,7 @@ def main():
                      ("cache-seed", "cache"), ("cache-restore", "cache"),
                      ("disabled", "disabled"), ("disabled-restore", "disabled"),
                      ("revoked", "revoked"), ("revoked-restore", "revoked"),
+                     ("device-rejected", "device-rejected"), ("device-rejected-restore", "device-rejected"),
                      ("temporary", "temporary"), ("init-failure", "init-failure"),
                      ("legacy", "legacy")]
         for scenario, directory in scenarios:

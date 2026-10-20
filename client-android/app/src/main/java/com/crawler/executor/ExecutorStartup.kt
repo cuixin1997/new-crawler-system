@@ -6,7 +6,7 @@ import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-/** 打开 APP、保存配置和手动按钮共用的启动准备，生命周期变化不会重复申请 ROOT。 */
+/** Open/save starts the connection immediately; optional ROOT recovery runs independently. */
 object ExecutorStartup {
     private val lock = Any()
     private val main = Handler(Looper.getMainLooper())
@@ -16,8 +16,6 @@ object ExecutorStartup {
 
     private class Preparation(
         val generation: Long,
-        val startAfter: Boolean,
-        val prepareAccessibility: Boolean,
         val onResult: (RootAccessibility.Result) -> Unit,
     ) {
         val cancelled = AtomicBoolean(false)
@@ -45,7 +43,7 @@ object ExecutorStartup {
         }
     }
 
-    /** false 表示已有启动准备或执行器正在运行，不创建第二个准备线程。 */
+    /** false 表示执行器正在运行或配置不完整，不创建第二个连接循环。 */
     fun requestStart(context: Context, prepareAccessibility: Boolean = true): Boolean {
         val app = context.applicationContext
         val config = Config.load(app.getSharedPreferences("config", Context.MODE_PRIVATE))
@@ -56,52 +54,59 @@ object ExecutorStartup {
             }
             return false
         }
-        return prepare(app, startAfter = true, prepareAccessibility = prepareAccessibility)
+        synchronized(lock) {
+            if (TaskLoopService.running || ExecutorState.ui.value.running) return false
+            ExecutorState.update { it.copy(running = true, status = "正在登录平台…") }
+            try {
+                // Start the connection immediately; the service prepares capabilities after going online.
+                TaskLoopService.start(app, prepareAccessibility)
+            } catch (_: Exception) {
+                ExecutorState.update { it.copy(running = false, status = "无法启动执行器，请保持 APP 在前台后重试") }
+                ExecutorState.log("无法启动执行器，请保持 APP 在前台后重试")
+                return false
+            }
+            return true
+        }
     }
 
     /** 手动恢复无障碍也走同一准备入口，成功后不自动启动执行器。回调在主线程执行。 */
     fun enableRootOnly(
         context: Context,
         onResult: (RootAccessibility.Result) -> Unit = {},
-    ): Boolean = prepare(context.applicationContext, false, true, onResult)
+    ): Boolean = prepare(context.applicationContext, onResult)
 
     private fun prepare(
         app: Context,
-        startAfter: Boolean,
-        prepareAccessibility: Boolean,
         onResult: (RootAccessibility.Result) -> Unit = {},
     ): Boolean {
         val operation: Preparation
         synchronized(lock) {
-            if (pending != null || (startAfter &&
-                    (TaskLoopService.running || ExecutorState.ui.value.running))) return false
-            operation = Preparation(++generation, startAfter, prepareAccessibility, onResult)
+            if (pending != null) return false
+            operation = Preparation(++generation, onResult)
             pending = operation
             ExecutorState.update {
                 it.copy(
                     preparing = true,
-                    rootResult = if (prepareAccessibility) null else it.rootResult,
-                    status = if (it.running) it.status
-                    else if (prepareAccessibility) "正在恢复无障碍…" else "正在启动执行器…",
+                    rootResult = null,
+                    status = if (it.running) it.status else "正在恢复无障碍…",
                 )
             }
             operation.worker = thread(start = false, name = "executor-startup") {
                 val result = try {
-                    if (prepareAccessibility) RootAccessibility.enable(app)
-                    else RootAccessibility.Result(true, "无需准备无障碍，正在启动执行器")
+                    RootAccessibility.enable(app)
                 } catch (_: InterruptedException) {
                     RootAccessibility.Result(false, "启动准备已取消")
                 } catch (_: Exception) {
                     RootAccessibility.Result(false, "ROOT 开启过程失败，请检查 ROOT 管理器和系统无障碍设置")
                 }
-                main.post { finish(app, operation, result) }
+                main.post { finish(operation, result) }
             }
             operation.worker!!.start()
         }
         return true
     }
 
-    private fun finish(app: Context, operation: Preparation, result: RootAccessibility.Result) {
+    private fun finish(operation: Preparation, result: RootAccessibility.Result) {
         var callbackResult = result
         synchronized(lock) {
             if (pending !== operation) return
@@ -112,37 +117,15 @@ object ExecutorStartup {
                     it.copy(preparing = false, status = if (it.running) it.status else "已停止")
                 }
             } else {
-                if (operation.prepareAccessibility) {
-                    ExecutorState.log(result.message)
-                }
-                if (operation.startAfter && result.connected) {
-                    // 先交接运行态，服务收到 Intent 前的短暂窗口内也不会接受第二次启动。
-                    ExecutorState.update {
-                        it.copy(
-                            preparing = false,
-                            running = true,
-                            rootResult = if (operation.prepareAccessibility) result else it.rootResult,
-                            status = "正在启动执行器…",
-                        )
-                    }
-                    try {
-                        TaskLoopService.start(app)
-                    } catch (_: Exception) {
-                        ExecutorState.update {
-                            it.copy(running = false, status = "无法启动执行器，请保持 APP 在前台后重试")
-                        }
-                        ExecutorState.log("无法启动执行器，请保持 APP 在前台后重试")
-                    }
-                } else {
-                    ExecutorState.update {
-                        it.copy(
-                            preparing = false,
-                            rootResult = if (operation.prepareAccessibility) result else it.rootResult,
-                            status = if (it.running) it.status
-                            else if (!result.connected) "启动准备失败：${result.message}"
-                            else result.message,
-                        )
-                    }
+                ExecutorState.log(result.message)
+                ExecutorState.update {
+                    it.copy(
+                        preparing = false,
+                        rootResult = result,
+                        status = if (it.running) it.status
+                        else if (!result.connected) "启动准备失败：${result.message}"
+                        else result.message,
+                    )
                 }
             }
         }
@@ -162,7 +145,7 @@ object ExecutorStartup {
                     preparing = pending != null,
                     status = if (it.running) it.status
                     else if (pending != null) "正在取消启动准备…" else "已停止",
-                    rootResult = if (pending?.prepareAccessibility == true)
+                    rootResult = if (pending != null)
                         RootAccessibility.Result(false, "启动准备已取消") else it.rootResult,
                 )
             }

@@ -15,6 +15,19 @@ object ScriptBootstrap {
     private var restored = false
     private var lastRefresh = 0L
 
+    /** Called on the task loop after an authoritative device/login rejection, never on heartbeat threads. */
+    fun revoke(context: Context, cfg: Config) {
+        val newScope = HookRegistry.scopeOf(cfg)
+        if (restored && scope == newScope && active.isEmpty()) return
+        scope = newScope
+        active.clear()
+        manifest = File(context.filesDir, "script-startup.json")
+        restored = true
+        lastRefresh = 0L
+        HookRegistry.retain(emptySet())
+        saveManifest()
+    }
+
     fun restore(context: Context, cfg: Config, store: ScriptStore) {
         val newScope = HookRegistry.scopeOf(cfg)
         if (restored && newScope == scope) return

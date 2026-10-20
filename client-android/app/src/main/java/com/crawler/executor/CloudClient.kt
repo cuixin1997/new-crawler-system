@@ -54,12 +54,12 @@ class CloudClient(private val baseUrl: String) {
         }
     }
 
-    var token: String = ""
+    @Volatile var token: String = ""
         private set
 
     /** 清掉 token（出错重连时触发重新登录） */
-    fun resetToken() {
-        token = ""
+    @Synchronized fun resetToken(expected: String = token) {
+        if (token == expected) token = ""
     }
 
     private fun call(service: String, params: Map<String, String> = emptyMap(), post: Boolean = false): JSONObject {
@@ -78,11 +78,12 @@ class CloudClient(private val baseUrl: String) {
             }
         }
         val conn = URL("$baseUrl/?$qs").openConnection() as HttpURLConnection
+        val sessionToken = token
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
             conn.requestMethod = if (post) "POST" else "GET"
-            if (token.isNotEmpty()) conn.setRequestProperty("token", token)
+            if (sessionToken.isNotEmpty()) conn.setRequestProperty("token", sessionToken)
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
@@ -90,7 +91,10 @@ class CloudClient(private val baseUrl: String) {
             }
             val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
             val j = JSONObject(text)
-            if (j.optInt("ret") != 200) throw CloudApiException(j.optInt("ret"), j.optString("msg", "接口调用失败"))
+            if (j.optInt("ret") != 200) {
+                if (j.optInt("ret") == 401) resetToken(sessionToken)
+                throw CloudApiException(j.optInt("ret"), j.optString("msg", "接口调用失败"))
+            }
             return j
         } finally {
             conn.disconnect()
@@ -141,6 +145,7 @@ class CloudClient(private val baseUrl: String) {
         val query = "s=" + URLEncoder.encode(service, "UTF-8") +
             if (queryBody != null && queryBody.size() > 0) "&" + queryBody.toString("UTF-8") else ""
         val connection = URL("$baseUrl/?$query").openConnection() as HttpURLConnection
+        val sessionToken = token
         val watcher = taskCancellation.scheduleWithFixedDelay({
             if (!guard.isActive()) runCatching { connection.disconnect() }
         }, 100, 100, TimeUnit.MILLISECONDS)
@@ -149,7 +154,7 @@ class CloudClient(private val baseUrl: String) {
             connection.readTimeout = minOf(30_000, guard.remainingMillis())
             connection.requestMethod = if (post) "POST" else "GET"
             connection.instanceFollowRedirects = false // Never send the session header to a redirect target.
-            if (token.isNotEmpty()) connection.setRequestProperty("token", token)
+            if (sessionToken.isNotEmpty()) connection.setRequestProperty("token", sessionToken)
             if (post) {
                 connection.doOutput = true
                 connection.setFixedLengthStreamingMode(requestBytes)
@@ -189,6 +194,7 @@ class CloudClient(private val baseUrl: String) {
             guard.check()
             return json.getJSONObject("data")
         } catch (failure: Exception) {
+            if (failure is CloudApiException && failure.code == 401) resetToken(sessionToken)
             guard.check() // Translate a disconnect caused by cancellation into a lifecycle error.
             throw failure
         } finally {
@@ -232,9 +238,11 @@ class CloudClient(private val baseUrl: String) {
         callGuarded("Task.NotifyEvent", mapOf("taskId" to taskId.toString(), "runCount" to runCount.toString(),
             "device" to device, "event" to event, "targetApp" to targetApp, "account" to account), guard, post = true)
 
-    fun login(username: String, password: String): String {
-        val data = call("Auth.Login", mapOf("username" to username, "password" to password), post = true)
-            .getJSONObject("data")
+    fun login(username: String, password: String, guard: TaskCallGuard? = null): String {
+        val params = mapOf("username" to username, "password" to password)
+        val data = if (guard == null) call("Auth.Login", params, post = true).getJSONObject("data")
+            else callGuarded("Auth.Login", params, guard, post = true)
+        guard?.check()
         token = data.getString("token")
         return token
     }
@@ -250,9 +258,12 @@ class CloudClient(private val baseUrl: String) {
             "includeAncestors" to "1",
         )).getJSONArray("data")
 
-    fun deviceSync(device: String, afterAt: Long = 0, afterId: Long = 0): JSONObject =
-        call("Task.DeviceSync", mapOf("device" to device, "afterAt" to afterAt.toString(),
-            "afterId" to afterId.toString())).getJSONObject("data")
+    fun deviceSync(device: String, afterAt: Long = 0, afterId: Long = 0,
+                   guard: TaskCallGuard? = null): JSONObject {
+        val params = mapOf("device" to device, "afterAt" to afterAt.toString(), "afterId" to afterId.toString())
+        return if (guard == null) call("Task.DeviceSync", params).getJSONObject("data")
+            else callGuarded("Task.DeviceSync", params, guard)
+    }
 
     /** 父任务执行期间申报下级任务；服务端会校验级别、设备归属与数量上限。 */
     fun spawn(parentTaskId: Long, device: String, name: String, bizCode: String,
