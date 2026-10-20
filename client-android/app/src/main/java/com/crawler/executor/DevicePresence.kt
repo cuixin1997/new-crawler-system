@@ -11,6 +11,7 @@ internal class DevicePresence(
     private val device: String,
     private val active: () -> Boolean,
     private val notify: (Boolean, String) -> Unit,
+    private val onHeartbeat: (TaskCallGuard) -> Unit = {},
     private val intervalMillis: Long = 15_000,
     private val timeoutMillis: Long = 10_000,
 ) : AutoCloseable {
@@ -48,6 +49,8 @@ internal class DevicePresence(
                     guard.check()
                     rejected = false
                     publish(true, "已登录，设备在线")
+                    // Optional metadata work must schedule independently and never change connection success.
+                    runCatching { onHeartbeat(guard) }
                     failures = 0
                 } catch (_: InterruptedException) { break }
                 catch (failure: Exception) {

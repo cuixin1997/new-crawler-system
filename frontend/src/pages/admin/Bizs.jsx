@@ -12,6 +12,7 @@ import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
+import DeviceAppPicker from './DeviceAppPicker.jsx';
 
 /** 业务管理：爬虫业务类型目录（提交任务时必选），执行器按业务编码声明自己能接的单 */
 export default function Bizs() {
@@ -24,6 +25,7 @@ export default function Bizs() {
   const [form, setForm] = useState(emptyForm);
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
+  const [preferredDeviceIds, setPreferredDeviceIds] = useState([]);
   const [binding, setBinding] = useState(null);
   const [deviceRows, setDeviceRows] = useState(null);
   const [selected, setSelected] = useState([]);
@@ -65,12 +67,14 @@ export default function Bizs() {
   };
 
   const openAdd = () => {
+    setPreferredDeviceIds([]);
     setForm(emptyForm);
     setFormErr('');
     setOpen(true);
   };
 
   const openEdit = (row) => {
+    setPreferredDeviceIds((row.boundDevices || []).map((d) => d.id));
     setForm({ ...emptyForm, id: row.id, code: row.code, name: row.name, descr: row.descr, defaultParams: row.defaultParams, enabled: row.enabled ? 1 : 0, targetApp: row.targetApp || '', resourceType: row.resourceType || 'detail', dedupeMode: row.dedupeMode || 'none' });
     setFormErr('');
     setOpen(true);
@@ -224,8 +228,7 @@ export default function Bizs() {
             onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <TextField label="说明" value={form.descr}
             onChange={(e) => setForm({ ...form, descr: e.target.value })} />
-          <TextField label="目标 APP 包名" value={form.targetApp} placeholder="com.example.app"
-            helperText="同一 APP 共用限流；自动交换机命名或资源去重时必填" onChange={(e) => setForm({ ...form, targetApp: e.target.value })} />
+          <DeviceAppPicker value={form.targetApp} preferredDeviceIds={preferredDeviceIds} onChange={(targetApp) => setForm((current) => ({ ...current, targetApp }))} />
           <TextField label="资源类型" value={form.resourceType} helperText="例如 post、product；相同APP+类型+ID共用已采标识"
             onChange={(e) => setForm({ ...form, resourceType: e.target.value })} />
           <TextField select label="上传数据去重" value={form.dedupeMode} onChange={(e) => setForm({ ...form, dedupeMode: e.target.value })}>

@@ -273,8 +273,10 @@ class TaskLoopService : Service() {
             }
             val device = cfg.deviceName.ifBlank { cfg.username }
             val client = CloudClient(cfg.serverUrl)
+            val catalog = InstalledAppCatalog(applicationContext, client, device)
             val connection = DevicePresence(client, cfg.username, cfg.password, device, { loopFlag.get() },
-                { online, message -> ExecutorState.update { it.copy(connected = online, connectionStatus = message) } })
+                { online, message -> ExecutorState.update { it.copy(connected = online, connectionStatus = message) } },
+                onHeartbeat = { catalog.schedule(it) })
             presence = connection
             connection.start()
             // ROOT/Python must never prevent authenticated registration and independent heartbeats.

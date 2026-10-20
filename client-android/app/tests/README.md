@@ -94,3 +94,5 @@ HOOK 通道还使用本机真实回环 socket。它们不连接手机或真实�
 `python -X utf8 client-android/app/tests/run_task_cloud.py` 运行原任务协议回归及DevicePresence的17项真实本机回环HTTP检查：注册前不得显示在线、阻塞工作线程时持续心跳、复用会话、网络恢复、设备停用、401重登录、迟到401不清除新会话、停止后迟到响应及错误账号。仅使用本地测试服务，不连接云端或手机。
 
 `python -X utf8 client-android/app/tests/run_startup.py` 验证打开/保存配置立即交接前台服务，ROOT拒绝与异常不关闭连接、手动恢复/取消、重复启动和开机广播等16场景；不代表Android系统与真机验证。
+
+同一 `run_task_cloud.py` 入口另运行应用目录12项检查：实际枚举/上报生产代码、桌面应用桩和真实回环HTTP，覆盖包管理扫描阻塞时心跳继续、别名去重、Unicode名称、字段最小化、失败重试、60秒内不重复上传及停止后不提交迟到扫描。桩不代表Android包可见性或真机清单验证。

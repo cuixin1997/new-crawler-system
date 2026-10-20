@@ -265,6 +265,9 @@ class CloudClient(private val baseUrl: String) {
             else callGuarded("Task.DeviceSync", params, guard)
     }
 
+    fun reportApps(device: String, apps: String, guard: TaskCallGuard): JSONObject =
+        callGuarded("Device.ReportApps", mapOf("device" to device, "apps" to apps), guard, post = true)
+
     /** 父任务执行期间申报下级任务；服务端会校验级别、设备归属与数量上限。 */
     fun spawn(parentTaskId: Long, device: String, name: String, bizCode: String,
               paramsJson: String, intervalSeconds: Long): Long {

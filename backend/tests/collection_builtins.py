@@ -19,6 +19,7 @@ import tempfile
 
 
 SCHEMAS = {
+    "crawler_device_app_catalog": "device_id INTEGER PRIMARY KEY,apps TEXT NOT NULL,reported_at INTEGER NOT NULL,FOREIGN KEY(device_id) REFERENCES crawler_device(id) ON DELETE CASCADE",
     "crawler_collection_policy": "biz_code TEXT PRIMARY KEY,target_app TEXT NOT NULL DEFAULT '',resource_type TEXT NOT NULL DEFAULT 'detail',dedupe_mode TEXT NOT NULL DEFAULT 'none',updated_at INTEGER NOT NULL",
     "crawler_collection_resource": "resource_key TEXT PRIMARY KEY,target_app TEXT NOT NULL,resource_type TEXT NOT NULL,resource_id TEXT NOT NULL,task_id INTEGER NOT NULL DEFAULT 0,collected INTEGER NOT NULL DEFAULT 0,managed_detail INTEGER NOT NULL DEFAULT 0,last_delivery_id INTEGER NOT NULL DEFAULT 0,success_task_id INTEGER NOT NULL DEFAULT 0,success_run_count INTEGER NOT NULL DEFAULT 0,collected_at INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL",
     "crawler_collection_source": "id INTEGER PRIMARY KEY AUTOINCREMENT,source_key TEXT NOT NULL UNIQUE,resource_key TEXT NOT NULL,detail_task_id INTEGER NOT NULL,source_task_id INTEGER NOT NULL,source_run_count INTEGER NOT NULL,source_level INTEGER NOT NULL,source_biz_code TEXT NOT NULL,source_submitter TEXT NOT NULL,root_task_id INTEGER NOT NULL,parent_task_id INTEGER NOT NULL,source_word TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL",
@@ -42,13 +43,13 @@ def serve():
         try:
             request = json.loads(line)
             sql, params = request["sql"], request.get("params", [])
-            if sql.startswith("CREATE TABLE IF NOT EXISTS crawler_collection_"):
+            if sql.startswith("CREATE TABLE IF NOT EXISTS crawler_collection_") or sql.startswith("CREATE TABLE IF NOT EXISTS crawler_device_app_catalog"):
                 table = re.search(r"EXISTS (\w+)", sql)[1]
                 sql = f"CREATE TABLE IF NOT EXISTS {table} ({SCHEMAS[table]})"
             sql = sql.replace(" FOR UPDATE", "")
             if " ON DUPLICATE KEY UPDATE" in sql:
                 table = re.search(r"INSERT INTO (\w+)", sql)[1]
-                key = {"crawler_collection_policy": "biz_code", "crawler_collection_source": "source_key", "crawler_collection_replay": "task_id", "crawler_device": "name"}[table]
+                key = {"crawler_collection_policy": "biz_code", "crawler_collection_source": "source_key", "crawler_collection_replay": "task_id", "crawler_device": "name", "crawler_device_app_catalog": "device_id"}[table]
                 sql = sql.replace(" ON DUPLICATE KEY UPDATE", f" ON CONFLICT({key}) DO UPDATE SET")
                 sql = sql.replace("IF(username = VALUES(username), 1, online)", "CASE WHEN username = excluded.username THEN 1 ELSE online END")
                 sql = sql.replace("IF(username = VALUES(username), VALUES(last_online_at), last_online_at)", "CASE WHEN username = excluded.username THEN excluded.last_online_at ELSE last_online_at END")

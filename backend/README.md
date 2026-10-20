@@ -329,6 +329,12 @@ AST / 执行语义、旧数据兼容、命令编辑操作及覆盖保护。
 设备无需填写任务编号，未绑定时在线等待。绑定同时约束 HTTP Pull 与 WS 调度，账号任务授权仍独立校验；
 子任务按自身业务绑定分配，解绑允许已认领的一轮完成，不会强制重跑已完成任务。新绑定表初始为空，不自动沿用手机旧订阅。
 回归：`python -X utf8 backend/tests/business_devices.py` 使用影子 Db + 内存 SQLite，不连接真实 MySQL 或手机。
+
+业务编辑的「从手机选择 APP」读取设备上报的应用名称和包名，选中后填入 targetApp，仍需保存业务才生效。
+`Device.ReportApps(device,apps)` 仅允许登录账号上报自己已注册且启用的设备，最多1000项/256KiB；
+`Device.Apps(deviceId)` 仅管理员可读取，返回 apps 和 updatedAt/online/enabled。新表 crawler_device_app_catalog
+仅存可启动应用名称/包名快照与时间，删除设备时级联清理，不包含应用内部数据。未同步与成功扫描空列表分别表示，
+离线列表明确展示历史同步时间；手机约60秒同步一次，页面刷新读取最新快照。回归：`python -X utf8 backend/tests/device_apps.py`。
 草稿不下发；旧包不含 `init.py` 仍可执行原任务入口，但不会自动生成 URL 监听规则。
 脚本包可声明 `capabilities`（accessibility=无障碍 / hook=OkHttp HOOK），执行器按声明启用能力服务。
 URL 规则来自已发布脚本包，HOOK 模块不再内置某个业务的接口；接收端已启动与目标 APP

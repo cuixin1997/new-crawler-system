@@ -32,6 +32,11 @@ public class Device extends Api {
         rules.put("del", List.of(
                 new ApiParam("id").type("int").require(true).desc("设备 id（在线设备拒绝删除）")
         ));
+        rules.put("apps", List.of(new ApiParam("deviceId").type("long").require(true).min(1).desc("设备编号")));
+        rules.put("reportapps", List.of(
+                new ApiParam("device").require(true).min(1).max(64).desc("当前账号已注册的设备名"),
+                new ApiParam("apps").require(true).max(262144).desc("应用名称和包名JSON数组，最多1000项/256KiB")
+        ));
         return rules;
     }
 
@@ -41,6 +46,15 @@ public class Device extends Api {
     public Object list() {
         return TaskManager.deviceInfos();
     }
+
+    @Title("设备已安装应用列表")
+    @Desc("仅管理员读取设备同步的可启动应用名称/包名，包含更新时间；不读取应用内部数据")
+    @ReturnNote("deviceId/deviceName/online/enabled/updatedAt/apps[{packageName,label}]")
+    public Object apps() { return DeviceAppStore.read(getUsername(), getToken(), getLong("deviceId")); }
+
+    @Title("上报本设备应用列表")
+    @Desc("已登录执行器仅能上报自己已启用设备的可启动应用名称/包名；空数组表示成功扫描但没有可启动应用")
+    public Object reportApps() { return DeviceAppStore.report(getUsername(), getToken(), getString("device"), getString("apps")); }
 
     @Title("启用/停用设备")
     @Desc("停用后设备连接立即断开，且无法再接入")
