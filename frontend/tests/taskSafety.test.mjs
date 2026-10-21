@@ -30,7 +30,8 @@ test('password calls always use POST, and old unauthorized responses do not disc
   try {
     for (const [service, params] of [['Auth.Login', { username: 'fixture', password: 'dummy' }],
       ['Auth.ChangePassword', { oldPassword: 'dummy', newPassword: 'dummy2' }],
-      ['Admin.UserResetPassword', { username: 'fixture', newPassword: 'dummy2' }]]) {
+      ['Admin.UserResetPassword', { username: 'fixture', newPassword: 'dummy2' }],
+      ['Admin.UserAdd', { username: 'fixture', password: 'dummy', group: 'fixture' }]]) {
       globalThis.fetch = async (url, init) => {
         assert.equal(init.method, 'POST');
         assert.equal(new URL(url, 'http://isolated.invalid').searchParams.size, 1);

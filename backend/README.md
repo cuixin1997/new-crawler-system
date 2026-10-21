@@ -173,7 +173,7 @@ http://localhost:8080/api/Site/Time
 B=http://localhost:8080
 
 # 1. 登录拿 token（同一账号重复登录会踢掉旧 token，单点在线）
-TK=$(curl -s "$B/?s=Auth.Login&username=admin&password=admin123" | grep -o '"token":"[^"]*' | cut -d'"' -f4)
+TK=$(curl -s "$B/?s=Auth.Login" --data-urlencode "username=admin" --data-urlencode "password=admin123" | grep -o '"token":"[^"]*' | cut -d'"' -f4)
 
 # 2. 携带 token 调用受控接口（三种方式任选）
 curl "$B/?s=Admin.Overview&token=$TK"                # 参数
@@ -183,7 +183,7 @@ curl -H "Authorization: Bearer $TK" "$B/?s=Admin.UserList"
 # 3. 完整配置流：建组 → 勾选接口 → 建用户
 curl "$B/?s=Admin.GroupAdd&name=爬虫组&desc=爬虫业务&token=$TK"
 curl "$B/?s=Admin.GroupSetApis&name=爬虫组&apis=Site.Time&token=$TK"   # 也可整类 Site.* 或 *
-curl "$B/?s=Admin.UserAdd&username=u1&password=123456&group=爬虫组&token=$TK"
+curl -H "token: $TK" "$B/?s=Admin.UserAdd" --data-urlencode "username=u1" --data-urlencode "password=123456" --data-urlencode "group=爬虫组"
 # 此时 Site.Time：无 token → ret=401；u1（爬虫组）→ 200；其他组用户 → 403；admin → 200
 # 未被任何组勾选的接口（如 Site.Index）对所有人公开
 
@@ -191,8 +191,9 @@ curl "$B/?s=Admin.UserAdd&username=u1&password=123456&group=爬虫组&token=$TK"
 curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 ```
 
-> Windows 下 curl 传中文参数建议用 `curl -G "$B/" --data-urlencode "name=爬虫组" ...` 避免编码问题；
-> 浏览器 /ui/ 管理后台页面操作不受影响。
+> 密码、secret、webhook 等敏感字段必须通过 POST 表单体提交，不能放在 URL 中，否则返回 `ret=400`。
+> Windows 下可用 `curl.exe "http://localhost:8080/?s=Auth.Login" --data-urlencode "username=你的账号" --data-urlencode "password=你的密码"`；不要加 `-G`，以免把表单转为 URL 参数。
+> 升级前已打开的网页若仍报此错误，请按 Ctrl+F5 强制刷新后重试；新版 /ui/ 已自动使用 POST 提交敏感字段。
 
 ### 登录状态说明
 

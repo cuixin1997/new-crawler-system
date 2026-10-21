@@ -189,9 +189,8 @@ function select(sv){
   }
   h+='</div>';
 
-  var url=sampleUrl(m);
-  h+='<div class="card"><h3>请求示例 <button class="copy" onclick="copyUrl(this)">复制</button></h3>'
-    +'<div class="url" id="exurl"><code>GET <a href="'+url+'" target="_blank">'+esc(url)+'</a></code></div></div>';
+  h+='<div class="card"><h3>请求示例（POST 表单） <button class="copy" onclick="copyExample(this)">复制 curl</button></h3>'
+    +'<pre class="code" id="exurl">'+esc(genCode(m,'curl'))+'</pre></div>';
 
   h+='<div class="card"><h3>调用代码<span class="lang-tabs" id="langTabs">'
     +'<button class="lang-tab" data-lang="fetch" onclick="setLang(this)">fetch</button>'
@@ -284,11 +283,6 @@ function wsOverview(){
   return h;
 }
 
-function sampleUrl(m){
-  var qs='s='+encodeURIComponent(m.service);
-  m.params.forEach(function(p){if(p.def)qs+='&'+encodeURIComponent(p.name)+'='+encodeURIComponent(p.def)});
-  return location.origin+'/?'+qs;
-}
 function testUrl(m){
   return location.origin+'/?s='+encodeURIComponent(m.service);
 }
@@ -323,8 +317,6 @@ function sendTest(){
   }).catch(function(e){
     resp.textContent='请求失败：'+e;
   });
-  var link=document.getElementById('exurl');
-  if(link)link.textContent='POST '+url;
 }
 var NL=String.fromCharCode(10);
 var LANG='fetch';
@@ -407,7 +399,10 @@ function genCode(m,lang){
     m.returnNote.split(';').forEach(function(r2){r2=r2.trim();if(r2){md.push('- '+r2)}});
   }
   md.push('');
-  md.push('请求示例：'+url);
+  md.push('请求示例（参数放在 POST 表单体中）：');
+  md.push('```bash');
+  md.push('curl "'+url+'" --data "'+form+'"');
+  md.push('```');
   return md.join(NL);
 }
 function renderCode(){
@@ -438,9 +433,9 @@ function copyText(t,btn,resetLabel){
   }
 }
 function copyCode(btn){copyText(document.getElementById('codeBlock').textContent,btn,'一键复制')}
-function copyUrl(btn){
-  var t=document.getElementById('exurl').textContent.replace(/^GET\\s*/,'').trim();
-  copyText(t,btn);
+function copyExample(btn){
+  var m=byService(CUR);if(!m)return;
+  copyText(genCode(m,'curl'),btn,'复制 curl');
 }
 document.getElementById('kw').addEventListener('input',draw);
 document.getElementById('tk').addEventListener('input',function(){
