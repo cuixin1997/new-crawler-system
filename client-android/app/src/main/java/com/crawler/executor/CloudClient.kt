@@ -256,11 +256,15 @@ class CloudClient(private val baseUrl: String) {
         call("Task.Pull", mapOf("taskId" to taskId.toString(), "device" to device)).getJSONObject("data")
 
     // 递归遍历需要看到已完成的一级父节点，否则其二级待办会永远不可达。
-    fun children(parentTaskId: Long): JSONArray =
-        call("Task.Children", mapOf(
+    // Process each page before requesting the next one; do not accumulate all child params on the phone.
+    // An empty page can still have hasMore=true (permission filtering); always follow nextCursor.
+    fun childrenPage(parentTaskId: Long, afterId: Long = 0, limit: Int = 100): JSONObject =
+        call("Task.ChildrenPage", mapOf(
             "parentTaskId" to parentTaskId.toString(),
             "includeAncestors" to "1",
-        )).getJSONArray("data")
+            "afterId" to afterId.toString(),
+            "limit" to limit.toString(),
+        )).getJSONObject("data")
 
     fun deviceSync(device: String, afterAt: Long = 0, afterId: Long = 0,
                    guard: TaskCallGuard? = null): JSONObject {

@@ -107,9 +107,11 @@ export default function Tasks() {
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
   const [bizFilter, setBizFilter] = useState('');
-  const [pageCursors, setPageCursors] = useState([0]);
-  const [pageNext, setPageNext] = useState(0);
-  const [pageMore, setPageMore] = useState(false);
+  const [pagination, setPagination] = useState({ page: 0, pageSize: 50 });
+  const [total, setTotal] = useState(0);
+  const [sortModel, setSortModel] = useState([{ field: 'id', sort: 'desc' }]);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(false);
   const [sourcesFor, setSourcesFor] = useState(null);
   const [sources, setSources] = useState([]);
   const [sourcesCursor, setSourcesCursor] = useState(0);
@@ -125,6 +127,9 @@ export default function Tasks() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ name: '', bizCode: '', level: 0, parentId: 0, params: '', batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 });
   const [parents, setParents] = useState([]);
+  const [parentQuery, setParentQuery] = useState('');
+  const [parentPage, setParentPage] = useState(0);
+  const [parentTotal, setParentTotal] = useState(0);
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -141,26 +146,50 @@ export default function Tasks() {
 
   // 日志弹窗
   const [logFor, setLogFor] = useState(null);
-  // 列表 + 在线设备 5 秒轮询（任务状态由执行器带外变更）
+  const resetPage = () => setPagination((v) => ({ ...v, page: 0 }));
   useEffect(() => {
-    let stop = false;
-    const load = () => {
-      const request = bizFilter
-        ? api('Task.QueryByBiz', { bizCode: bizFilter, level: tab, afterId: pageCursors.at(-1), limit: 100 })
-        : api('Task.List', { ...(tab === -1 ? {} : { level: tab }), ...(childOf ? { parentId: childOf.id } : {}) });
-      request.then((r) => { if (!stop) {
-        setRows(bizFilter ? r.items.map((item) => ({ ...item, parentId: item.parentTaskId })) : r);
-        setPageNext(bizFilter ? r.nextCursor : 0); setPageMore(bizFilter ? r.hasMore : false); setLastAt(Date.now());
-      } })
-        .catch((e) => !stop && setErr(e.message));
-      api('Device.List')
-        .then((r) => { if (!stop) { setDevices(r); setDeviceErr(''); } })
-        .catch((e) => !stop && setDeviceErr(e.message));
+    const timer = setTimeout(() => { setSearch(q.trim()); resetPage(); }, 300);
+    return () => clearTimeout(timer);
+  }, [q]);
+
+  // Every refresh fetches only the visible SQL page. Obsolete requests cannot replace newer filters/pages.
+  useEffect(() => {
+    let stop = false, busy = false;
+    const load = async () => {
+      if (busy) return;
+      busy = true; setLoading(true);
+      try {
+        const sort = sortModel[0] || { field: 'id', sort: 'desc' };
+        const result = await api('Task.Page', {
+          bizCode: bizFilter, level: tab, parentId: childOf?.id || 0, q: search,
+          ...pagination, sort: sort.field, direction: sort.sort,
+        });
+        if (!stop) {
+          setRows(result.items); setTotal(result.total); setErr(''); setLastAt(Date.now());
+          if (result.page !== pagination.page) setPagination((v) => ({ ...v, page: result.page }));
+        }
+      } catch (e) { if (!stop) setErr(e.message); }
+      finally { busy = false; if (!stop) setLoading(false); }
     };
     load();
     const timer = setInterval(load, 5000);
     return () => { stop = true; clearInterval(timer); };
-  }, [tab, tick, bizFilter, pageCursors, childOf]);
+  }, [tab, tick, bizFilter, pagination, sortModel, search, childOf]);
+
+  useEffect(() => {
+    let stop = false, busy = false;
+    const load = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await api('Device.List');
+        if (!stop) { setDevices(result); setDeviceErr(''); }
+      } catch (e) { if (!stop) setDeviceErr(e.message); }
+      finally { busy = false; }
+    };
+    load(); const timer = setInterval(load, 5000);
+    return () => { stop = true; clearInterval(timer); };
+  }, []);
 
   const loadSources = async (row, cursor = 0) => {
     const generation = cursor === 0 ? ++sourceGeneration.current : sourceGeneration.current;
@@ -180,16 +209,21 @@ export default function Tasks() {
     api('Biz.List').then((r) => { setBizs(r); setBizErr(''); }).catch((e) => setBizErr(e.message));
   }, []);
 
-  // 上级任务候选（level≥1 时按相邻级别拉取）
+  // Parent selection uses the same SQL search/page endpoint, including parents older than 500 rows.
   useEffect(() => {
-    if (open && form.level > 0) {
-      api('Task.List', { level: form.level - 1 }).then(setParents).catch(() => setParents([]));
-    }
-  }, [open, form.level]);
+    if (!open || form.level <= 0) return;
+    let stop = false;
+    const timer = setTimeout(() => {
+      api('Task.Page', { level: form.level - 1, q: parentQuery, page: parentPage, pageSize: 50 })
+        .then((r) => { if (!stop) { setParents(r.items); setParentTotal(r.total); setParentPage(r.page); } })
+        .catch((e) => { if (!stop) { setParents([]); setFormErr(e.message); } });
+    }, 300);
+    return () => { stop = true; clearTimeout(timer); };
+  }, [open, form.level, parentQuery, parentPage]);
 
   const openSubmit = () => {
     setForm({ name: '', bizCode: bizs.find((b) => b.enabled)?.code || '', level: 0, parentId: 0, params: '', batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 });
-    setFormErr('');
+    setFormErr(''); setParentQuery(''); setParentPage(0); setParents([]); setParentTotal(0);
     setOpen(true);
   };
 
@@ -376,24 +410,16 @@ export default function Tasks() {
   const online = devices.filter((d) => d.online);
   const enabledBizs = bizs.filter((b) => b.enabled);
 
-  // 搜索 + 子任务下钻过滤（纯数字按 ID 精确匹配，其余按名称/业务模糊匹配）
-  const qTrim = q.trim().toLowerCase();
-  const matchQ = (r) => {
-    if (!qTrim) return true;
-    if (/^\d+$/.test(qTrim)) return String(r.id) === qTrim;
-    return (r.name || '').toLowerCase().includes(qTrim) || (r.bizCode || '').toLowerCase().includes(qTrim);
-  };
-  const visible = (rows || []).filter((r) => (!childOf || r.parentId === childOf.id) && matchQ(r));
-  const filtering = !!qTrim || !!childOf;
+  const filtering = !!search || !!childOf;
 
   const drillChildren = (row) => {
-    setBizFilter(''); setPageCursors([0]);
+    setBizFilter(''); resetPage();
     setTab(row.level + 1);
     setChildOf({ id: row.id, name: row.name });
     setQ('');
   };
   const locateParent = (row) => {
-    setBizFilter(''); setPageCursors([0]);
+    setBizFilter(''); resetPage();
     setTab(-1);
     setChildOf(null);
     setQ(String(row.parentId));
@@ -490,11 +516,11 @@ export default function Tasks() {
       </Stack>
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
       <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <Tabs value={tab} onChange={(_, v) => { setTab(v); setRows(null); setChildOf(null); setPageCursors([0]); }}>
+        <Tabs value={tab} onChange={(_, v) => { setTab(v); setRows(null); setChildOf(null); resetPage(); }}>
           {LEVELS.map((l) => <Tab key={l.value} label={l.label} value={l.value} />)}
           <Tab label="全部" value={-1} />
         </Tabs>
-        <TextField select label="按业务查询" value={bizFilter} sx={{ minWidth: 180 }} onChange={(e) => { setBizFilter(e.target.value); setRows(null); setPageCursors([0]); setChildOf(null); }}>
+        <TextField select label="按业务查询" value={bizFilter} sx={{ minWidth: 180 }} onChange={(e) => { setBizFilter(e.target.value); setRows(null); resetPage(); setChildOf(null); }}>
           <MenuItem value="">全部业务</MenuItem>
           {bizs.map((b) => <MenuItem key={b.code} value={b.code}>{b.name} · {b.code}</MenuItem>)}
         </TextField>
@@ -528,7 +554,14 @@ export default function Tasks() {
             </Box>
           ) : (
             <DataGrid
-              rows={visible.map((t) => ({ ...t, interval: t.intervalSeconds, op: '' }))}
+              rows={rows.map((t) => ({ ...t, interval: t.intervalSeconds, op: '' }))}
+              loading={loading}
+              paginationMode="server" rowCount={total}
+              paginationModel={pagination} onPaginationModelChange={setPagination}
+              pageSizeOptions={[25, 50, 100]}
+              sortingMode="server" sortModel={sortModel}
+              onSortModelChange={(v) => { setSortModel(v); resetPage(); }}
+              disableColumnFilter
               columns={columns}
               slots={{ noRowsOverlay: filtering ? NoMatchOverlay : EmptyTasksOverlay }}
               sx={{ flex: 1, minWidth: 0 }}
@@ -536,12 +569,6 @@ export default function Tasks() {
           )}
         </CardContent>
       </Card>
-
-      {bizFilter && <Stack direction="row" spacing={1} alignItems="center" justifyContent="flex-end">
-        <Typography variant="caption" color="text.secondary">第 {pageCursors.length} 页 · 每页最多100条，含有权限的来源关联任务</Typography>
-        <Button disabled={pageCursors.length <= 1} onClick={() => { setRows(null); setPageCursors((v) => v.slice(0, -1)); }}>上一页</Button>
-        <Button disabled={!pageMore} onClick={() => { setRows(null); setPageCursors((v) => [...v, pageNext]); }}>下一页</Button>
-      </Stack>}
 
       <Dialog open={!!sourcesFor} onClose={() => { ++sourceGeneration.current; setSourcesFor(null); }} maxWidth="md" fullWidth>
         <DialogTitle>资源与来源关联 · #{sourcesFor?.id} {sourcesFor?.name}</DialogTitle>
@@ -602,7 +629,7 @@ export default function Tasks() {
             ))}
           </TextField>
           <RadioGroup row value={form.level}
-            onChange={(e) => setForm({ ...form, level: Number(e.target.value), parentId: 0 })}>
+            onChange={(e) => { setForm({ ...form, level: Number(e.target.value), parentId: 0 }); setParentPage(0); setParentQuery(''); setParents([]); }}>
             {LEVELS.map((l) => (
               <FormControlLabel key={l.value} value={l.value} control={<Radio size="small" />} label={l.label} />
             ))}
@@ -611,13 +638,22 @@ export default function Tasks() {
             {levelOf(form.level).hint}
           </Typography>
           {form.level > 0 && (
-            <TextField select label="上级任务（必选，级别须相邻）" value={form.parentId}
-              onChange={(e) => setForm({ ...form, parentId: Number(e.target.value) })}>
-              <MenuItem value={0} disabled>请选择{levelOf(form.level - 1).label}</MenuItem>
-              {parents.map((p) => (
-                <MenuItem key={p.id} value={p.id}>#{p.id} {p.name}（{statusText(p)}）</MenuItem>
-              ))}
-            </TextField>
+            <Stack spacing={1}>
+              <TextField label="搜索上级任务：名称 / 业务 / ID" value={parentQuery}
+                onChange={(e) => { setParentQuery(e.target.value); setParentPage(0); }} />
+              <TextField select label="上级任务（必选，级别须相邻）" value={form.parentId}
+                onChange={(e) => setForm({ ...form, parentId: Number(e.target.value) })}>
+                <MenuItem value={0} disabled>请选择{levelOf(form.level - 1).label}</MenuItem>
+                {form.parentId > 0 && !parents.some((p) => p.id === form.parentId)
+                  && <MenuItem value={form.parentId}>已选择 #{form.parentId}</MenuItem>}
+                {parents.map((p) => <MenuItem key={p.id} value={p.id}>#{p.id} {p.name}（{statusText(p)}）</MenuItem>)}
+              </TextField>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                <Typography variant="caption">共 {parentTotal} 条 · 第 {parentPage + 1} 页</Typography>
+                <Button disabled={parentPage === 0} onClick={() => setParentPage((v) => v - 1)}>上一页</Button>
+                <Button disabled={(parentPage + 1) * 50 >= parentTotal} onClick={() => setParentPage((v) => v + 1)}>下一页</Button>
+              </Stack>
+            </Stack>
           )}
           <TextField label="参数（留空用业务默认参数）" multiline minRows={2}
             value={form.params} placeholder={'url=https://example.com/\npages=3'}

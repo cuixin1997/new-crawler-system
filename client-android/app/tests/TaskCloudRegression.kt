@@ -64,6 +64,18 @@ object TaskCloudRegression {
             val client = CloudClient("http://127.0.0.1:${server.address.port}")
             handlers["Auth.Login"] = { exchange, _ -> reply(exchange, """{"ret":200,"data":{"token":"fixture-session"},"msg":""}""") }
             client.login("fixture", "not-a-live-password")
+            handlers["Task.ChildrenPage"] = { exchange, input ->
+                verify(input["parentTaskId"] == "9" && input["includeAncestors"] == "1", "child parent/traversal missing")
+                verify(input["limit"] == "100", "children page size missing")
+                val cursor = input.getValue("afterId").toLong()
+                reply(exchange, if (cursor == 0L)
+                    """{"ret":200,"data":{"items":[],"nextCursor":100,"hasMore":true}}"""
+                else """{"ret":200,"data":{"items":[{"taskId":101}],"nextCursor":101,"hasMore":false}}""")
+            }
+            val emptyChildren = client.childrenPage(9)
+            verify(emptyChildren.getJSONArray("items").length() == 0 && emptyChildren.getBoolean("hasMore"), "empty child page lost continuation")
+            val childTail = client.childrenPage(9, emptyChildren.getLong("nextCursor"))
+            verify(childTail.getJSONArray("items").getJSONObject(0).getLong("taskId") == 101L && !childTail.getBoolean("hasMore"), "child cursor continuation failed")
             for (service in listOf("Task.Report", "Task.AddLog", "Task.Spawn")) {
                 handlers[service] = { exchange, input ->
                     verify(exchange.requestMethod == "POST" && input["runCount"] == "7", "execution identity missing from $service")

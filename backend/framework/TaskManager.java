@@ -102,15 +102,20 @@ public final class TaskManager {
         Db.execute("UPDATE crawler_device SET online = 0"); // 重启后连接不复存在，等执行器重连
         // 上一进程派出的执行中任务已无处回报：统一判失败（间隔任务按间隔重排），不能等超时清扫报"执行超时"误导排查
         long now = now();
-        List<Map<String, Object>> stale = Db.query("SELECT id, interval_seconds FROM crawler_task WHERE status = 'running'");
-        for (Map<String, Object> row : stale) {
-            long id = asLong(row.get("id"));
-            long interval = asLong(row.get("interval_seconds"));
-            Db.execute("UPDATE crawler_task SET status = 'fail', last_status = 'fail', last_message = '服务重启，执行中断',"
-                    + " next_run_at = ? WHERE id = ?", interval > 0 ? now + interval : 0, id);
-            addLog(id, "服务重启，执行中断");
+        int interrupted = 0;
+        while (true) {
+            List<Map<String, Object>> stale = Db.query("SELECT id, interval_seconds FROM crawler_task WHERE status = 'running' ORDER BY id LIMIT 100");
+            if (stale.isEmpty()) break;
+            for (Map<String, Object> row : stale) {
+                long id = asLong(row.get("id"));
+                long interval = asLong(row.get("interval_seconds"));
+                Db.execute("UPDATE crawler_task SET status = 'fail', last_status = 'fail', last_message = '服务重启，执行中断',"
+                        + " next_run_at = ? WHERE id = ?", interval > 0 ? now + interval : 0, id);
+                addLog(id, "服务重启，执行中断");
+                interrupted++;
+            }
         }
-        if (!stale.isEmpty()) System.out.println("[任务] 服务重启：" + stale.size() + " 个执行中任务已判定中断");
+        if (interrupted > 0) System.out.println("[任务] 服务重启：" + interrupted + " 个执行中任务已判定中断");
         ws = new WsServer();
         try {
             ws.start(wsPort, new WsServer.Handler() {
@@ -182,8 +187,14 @@ public final class TaskManager {
                 + " last_message VARCHAR(1000) NOT NULL DEFAULT '', run_count INT NOT NULL DEFAULT 0,"
                 + " created_at BIGINT NOT NULL DEFAULT 0, next_run_at BIGINT NOT NULL DEFAULT 0,"
                 + " last_run_at BIGINT NOT NULL DEFAULT 0, last_finish_at BIGINT NOT NULL DEFAULT 0,"
-                + " KEY idx_sched (enabled, status, next_run_at), KEY idx_parent (parent_id))"
+                + " KEY idx_sched (enabled, status, next_run_at), KEY idx_parent (parent_id),"
+                + " KEY idx_status_id (status, id), KEY idx_submitter_id (submitter, id))"
                 + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='爬虫任务（0跟任务/1一级/2二级）'");
+        // CREATE TABLE IF NOT EXISTS does not upgrade older installations.
+        if (Db.query("SHOW INDEX FROM crawler_task WHERE Key_name = 'idx_status_id'").isEmpty())
+            Db.execute("ALTER TABLE crawler_task ADD INDEX idx_status_id (status, id)");
+        if (Db.query("SHOW INDEX FROM crawler_task WHERE Key_name = 'idx_submitter_id'").isEmpty())
+            Db.execute("ALTER TABLE crawler_task ADD INDEX idx_submitter_id (submitter, id)");
         Db.execute("CREATE TABLE IF NOT EXISTS crawler_task_log (id BIGINT PRIMARY KEY AUTO_INCREMENT,"
                 + " task_id BIGINT NOT NULL, line VARCHAR(2000) NOT NULL, created_at BIGINT NOT NULL,"
                 + " KEY idx_task (task_id, id))"
@@ -671,13 +682,24 @@ public final class TaskManager {
 
     /** 执行超时清扫：running 且超过 timeout_seconds 无回应的判失败（间隔任务自动重排） */
     private static void sweepTimeout() {
-        List<Map<String, Object>> stuck = Db.query(
-                "SELECT id,run_count,device_name,last_run_at,timeout_seconds FROM crawler_task WHERE status = 'running' AND last_run_at > 0");
-        for (Map<String, Object> row : stuck) {
-            synchronized (AuthManager.class) { synchronized (Db.class) {
-                String reason = TaskProgressMonitor.failureReason(row);
-                if (reason != null) finishTask(str(row.get("device_name")), asLong(row.get("id")), asInt(row.get("run_count")), "fail", reason);
-            } }
+        long ceiling = asLong(Db.cell("SELECT MAX(id) FROM crawler_task WHERE status = 'running'"));
+        long cursor = 0;
+        while (cursor < ceiling) {
+            List<Map<String, Object>> batch = Db.query(
+                    "SELECT id,run_count,device_name,last_run_at,timeout_seconds FROM crawler_task"
+                            + " WHERE status = 'running' AND last_run_at > 0 AND id > ? AND id <= ? ORDER BY id LIMIT 100", cursor, ceiling);
+            if (batch.isEmpty()) break;
+            for (Map<String, Object> row : batch) {
+                cursor = asLong(row.get("id"));
+                synchronized (AuthManager.class) { synchronized (Db.class) {
+                    // Re-read under the settlement lock: a batch row can finish/restart while being scanned.
+                    List<Map<String, Object>> current = Db.query("SELECT id,run_count,device_name,last_run_at,timeout_seconds"
+                            + " FROM crawler_task WHERE id=? AND status='running' AND run_count=?", cursor, asInt(row.get("run_count")));
+                    if (current.isEmpty()) continue;
+                    String reason = TaskProgressMonitor.failureReason(current.get(0));
+                    if (reason != null) finishTask(str(row.get("device_name")), cursor, asInt(row.get("run_count")), "fail", reason);
+                } }
+            }
         }
     }
 
@@ -973,45 +995,57 @@ public final class TaskManager {
 
     public static List<Map<String, Object>> childTasks(String username, long parentTaskId,
                                                        boolean includeAncestors) {
-        List<Map<String, Object>> parents = Db.query("SELECT * FROM crawler_task WHERE id = ?", parentTaskId);
-        if (parents.isEmpty()) throw new ApiException("任务不存在：" + parentTaskId);
-        requireExecutor(parents.get(0), username);
-        String eligible = "(t.enabled = 1 AND t.status <> 'running'"
-                + " AND (t.interval_seconds > 0 OR t.status = 'pending'))";
-        String descendants = includeAncestors
-                ? " OR (t.level = 1 AND t.enabled = 1 AND EXISTS (SELECT 1 FROM crawler_task c"
-                    + " WHERE c.parent_id = t.id AND c.enabled = 1 AND c.status <> 'running'"
-                    + " AND (c.interval_seconds > 0 OR c.status = 'pending')))"
-                : "";
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Map<String, Object> r : Db.query(
-                "SELECT t.id, t.name, t.biz_code, t.level, t.parent_id, t.params, t.submitter, t.status,"
-                        + " t.next_run_at, t.timeout_seconds, t.interval_seconds"
-                        + " FROM crawler_task t WHERE t.parent_id = ? AND (" + eligible + descendants
-                        + ") ORDER BY t.id", parentTaskId)) {
-            if (!canExecute(r, username)) continue;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("taskId", asLong(r.get("id")));
-            m.put("name", str(r.get("name")));
-            m.put("bizCode", str(r.get("biz_code")));
-            m.put("level", asInt(r.get("level")));
-            m.put("status", str(r.get("status")));
-            m.put("nextRunAt", asLong(r.get("next_run_at")));
-            m.put("timeoutSeconds", asInt(r.get("timeout_seconds")));
-            m.put("intervalSeconds", asLong(r.get("interval_seconds")));
-            Map<String, Object> params = new LinkedHashMap<>();
-            String raw = str(r.get("params"));
-            if (!raw.isEmpty()) {
-                try {
-                    Object v = Json.read(raw);
-                    if (v instanceof Map<?, ?> mm) params = (Map<String, Object>) mm;
-                } catch (Exception ignored) {
+        return (List<Map<String, Object>>) childTaskPage(username, parentTaskId, includeAncestors, 0, 100).get("items");
+    }
+
+    public static Map<String, Object> childTaskPage(String username, long parentTaskId,
+                                                   boolean includeAncestors, long afterId, int limit) {
+        if (afterId < 0 || limit < 1 || limit > 100) throw new ApiException("分页参数超出范围");
+        synchronized (AuthManager.class) { synchronized (Db.class) {
+            List<Map<String, Object>> parents = Db.query("SELECT * FROM crawler_task WHERE id = ?", parentTaskId);
+            if (parents.isEmpty()) throw new ApiException("任务不存在：" + parentTaskId);
+            requireExecutor(parents.get(0), username);
+            String eligible = "(t.enabled = 1 AND t.status <> 'running'"
+                    + " AND (t.interval_seconds > 0 OR t.status = 'pending'))";
+            String descendants = includeAncestors
+                    ? " OR (t.level = 1 AND t.enabled = 1 AND EXISTS (SELECT 1 FROM crawler_task c"
+                        + " WHERE c.parent_id = t.id AND c.enabled = 1 AND c.status <> 'running'"
+                        + " AND (c.interval_seconds > 0 OR c.status = 'pending')))"
+                    : "";
+            List<Map<String, Object>> out = new ArrayList<>();
+            List<Map<String, Object>> rows = Db.query(
+                    "SELECT t.id, t.name, t.biz_code, t.level, t.parent_id, t.params, t.submitter, t.status,"
+                            + " t.next_run_at, t.timeout_seconds, t.interval_seconds"
+                            + " FROM crawler_task t WHERE t.parent_id = ? AND (" + eligible + descendants
+                            + ") AND t.id > ? ORDER BY t.id LIMIT ?", parentTaskId, afterId, limit + 1);
+            boolean more = rows.size() > limit;
+            long cursor = afterId;
+            for (Map<String, Object> r : rows.subList(0, Math.min(rows.size(), limit))) {
+                cursor = asLong(r.get("id"));
+                if (!canExecute(r, username)) continue;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("taskId", asLong(r.get("id")));
+                m.put("name", str(r.get("name")));
+                m.put("bizCode", str(r.get("biz_code")));
+                m.put("level", asInt(r.get("level")));
+                m.put("status", str(r.get("status")));
+                m.put("nextRunAt", asLong(r.get("next_run_at")));
+                m.put("timeoutSeconds", asInt(r.get("timeout_seconds")));
+                m.put("intervalSeconds", asLong(r.get("interval_seconds")));
+                Map<String, Object> params = new LinkedHashMap<>();
+                String raw = str(r.get("params"));
+                if (!raw.isEmpty()) {
+                    try {
+                        Object v = Json.read(raw);
+                        if (v instanceof Map<?, ?> mm) params = (Map<String, Object>) mm;
+                    } catch (Exception ignored) {
+                    }
                 }
+                m.put("params", params);
+                out.add(m);
             }
-            m.put("params", params);
-            out.add(m);
-        }
-        return out;
+            return Map.of("items", out, "nextCursor", cursor, "hasMore", more);
+        } }
     }
 
     /** HTTP 回报结算（与 WS status 同规则：校验设备名防串报、条件更新、间隔任务重排、迟到回报忽略） */
@@ -1204,11 +1238,17 @@ public final class TaskManager {
     }
 
     /**
-     * 任务列表（id 倒序，最多 500 条）。admin 默认全部（mine=1 只看自己），普通用户恒只看自己；
+     * 兼容数组任务列表（id 倒序，每次最多100条）。管理界面使用 Task.Page。
      * level=-1 不过滤，parentId=0 不过滤，status 空不过滤。
      */
     public static List<Map<String, Object>> taskList(String username, boolean isAdmin, int level, String status,
                                                      long parentId, boolean mine) {
+        return taskList(username, isAdmin, level, status, parentId, mine, 0, 100);
+    }
+
+    public static List<Map<String, Object>> taskList(String username, boolean isAdmin, int level, String status,
+                                                     long parentId, boolean mine, long beforeId, int limit) {
+        if (beforeId < 0 || limit < 1 || limit > 100) throw new ApiException("分页参数超出范围");
         StringBuilder sql = new StringBuilder(
                 "SELECT t.*, (SELECT COUNT(*) FROM crawler_task c WHERE c.parent_id = t.id) AS child_count"
                         + " FROM crawler_task t WHERE 1=1");
@@ -1230,7 +1270,8 @@ public final class TaskManager {
             sql.append(" AND t.parent_id = ?");
             ps.add(parentId);
         }
-        sql.append(" ORDER BY t.id DESC LIMIT 500");
+        if (beforeId > 0) { sql.append(" AND t.id < ?"); ps.add(beforeId); }
+        sql.append(" ORDER BY t.id DESC LIMIT ?"); ps.add(limit);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : Db.query(sql.toString(), ps.toArray())) {
             Map<String, Object> m = new LinkedHashMap<>();

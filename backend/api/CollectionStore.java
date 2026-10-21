@@ -155,6 +155,66 @@ public final class CollectionStore {
         });
     }
 
+    /** Management grid: SQL pagination, with identical predicates for rows and count. */
+    static Map<String, Object> taskPage(String username, String token, String bizCode, int level, String status,
+                                      long parentId, boolean mine, String query, int page, int pageSize,
+                                      String sort, String direction) {
+        String biz = optional(bizCode, 64, "bizCode");
+        String state = optional(status, 16, "status");
+        String search = optional(query, 128, "q");
+        Map<String, String> sorts = Map.ofEntries(
+                Map.entry("id", "t.id"), Map.entry("name", "t.name"), Map.entry("bizCode", "t.biz_code"),
+                Map.entry("level", "t.level"), Map.entry("parentId", "t.parent_id"), Map.entry("status", "t.status"),
+                Map.entry("submitter", "t.submitter"), Map.entry("interval", "t.interval_seconds"),
+                Map.entry("deviceName", "t.device_name"), Map.entry("lastMessage", "t.last_message"),
+                Map.entry("createdAt", "t.created_at"), Map.entry("nextRunAt", "t.next_run_at"),
+                Map.entry("lastRunAt", "t.last_run_at"), Map.entry("runCount", "t.run_count"), Map.entry("childCount", "child_count"));
+        if (page < 0 || page > 1_000_000 || pageSize < 1 || pageSize > 100 || parentId < 0
+                || level < -1 || level > 2 || (!state.isEmpty() && !STATES.contains(state))
+                || !sorts.containsKey(sort) || !("asc".equals(direction) || "desc".equals(direction)))
+            throw new ApiException("分页、筛选或排序参数无效");
+        return locked(username, token, false, () -> {
+            List<Object> ps = new ArrayList<>();
+            StringBuilder where = new StringBuilder(" FROM crawler_task t WHERE ");
+            if (biz.isEmpty()) {
+                where.append(admin(username) && !mine ? "1=1" : "t.submitter=?");
+                if (!admin(username) || mine) ps.add(username);
+            } else {
+                where.append(accessSql("t", username, ps));
+                where.append(" AND (t.biz_code=? OR EXISTS (SELECT 1 FROM crawler_collection_source s"
+                        + " JOIN crawler_task st ON st.id=s.source_task_id WHERE s.detail_task_id=t.id AND s.source_biz_code=? AND ");
+                ps.add(biz); ps.add(biz);
+                where.append(accessSql("st", username, ps)).append("))");
+                if (mine) { where.append(" AND t.submitter=?"); ps.add(username); }
+            }
+            if (level >= 0) { where.append(" AND t.level=?"); ps.add(level); }
+            if (parentId > 0) { where.append(" AND t.parent_id=?"); ps.add(parentId); }
+            if (!state.isEmpty()) { where.append(" AND t.status=?"); ps.add(state); }
+            if (!search.isEmpty()) {
+                if (search.matches("[0-9]+")) {
+                    long id;
+                    try { id = Long.parseLong(search); } catch (NumberFormatException e) { id = -1; }
+                    where.append(" AND t.id=?"); ps.add(id);
+                } else {
+                    String pattern = "%" + search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+                    where.append(" AND (LOWER(t.name) LIKE LOWER(?) ESCAPE '!' OR LOWER(t.biz_code) LIKE LOWER(?) ESCAPE '!')");
+                    ps.add(pattern); ps.add(pattern);
+                }
+            }
+            long total = number(Db.cell("SELECT COUNT(*)" + where, ps.toArray()));
+            int actualPage = (int) Math.min(page, Math.max(0, (total - 1) / pageSize));
+            List<Object> rowParams = new ArrayList<>();
+            String childAuth = biz.isEmpty() ? "1=1" : accessSql("c", username, rowParams);
+            rowParams.addAll(ps); rowParams.add(pageSize); rowParams.add((long) actualPage * pageSize);
+            List<Map<String, Object>> items = new ArrayList<>();
+            for (Map<String, Object> row : Db.query("SELECT t.*, (SELECT COUNT(*) FROM crawler_task c"
+                    + " WHERE c.parent_id=t.id AND " + childAuth + ") AS child_count" + where
+                    + " ORDER BY " + sorts.get(sort) + " " + direction + ", t.id " + direction + " LIMIT ? OFFSET ?", rowParams.toArray()))
+                items.add(taskView(row, username));
+            return map("items", items, "total", total, "page", actualPage, "pageSize", pageSize);
+        });
+    }
+
     static Map<String, Object> queryByBiz(String username, String token, String bizCode, int level, String status,
                                          long afterId, int limit) {
         String biz = required(bizCode, 64, "bizCode");
@@ -594,7 +654,8 @@ public final class CollectionStore {
     private static Map<String, Object> taskView(Map<String, Object> row, String username) {
         List<Object> childParams = new ArrayList<>(); childParams.add(number(row.get("id")));
         String childAccess = accessSql("c", username, childParams);
-        long children = number(Db.cell("SELECT COUNT(*) FROM crawler_task c WHERE c.parent_id=? AND " + childAccess, childParams.toArray()));
+        long children = row.containsKey("child_count") ? number(row.get("child_count"))
+                : number(Db.cell("SELECT COUNT(*) FROM crawler_task c WHERE c.parent_id=? AND " + childAccess, childParams.toArray()));
         return map("id", number(row.get("id")), "taskId", number(row.get("id")), "name", text(row.get("name")),
                 "bizCode", text(row.get("biz_code")), "level", number(row.get("level")), "parentTaskId", number(row.get("parent_id")),
                 "parentId", number(row.get("parent_id")), "childCount", children, "submitter", text(row.get("submitter")),

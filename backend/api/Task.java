@@ -38,6 +38,8 @@ public class Task extends Api {
                 new ApiParam("timeoutSeconds").type("int").def("600").min(10).max(86400).desc("单次执行超时秒数，默认 600")
         ));
         rules.put("list", List.of(
+                new ApiParam("beforeId").type("long").def("0").min(0).desc("兼容数组接口的倒序游标；新界面使用Task.Page"),
+                new ApiParam("limit").type("int").def("100").min(1).max(100),
                 new ApiParam("level").type("int").def("-1").min(-1).max(2).desc("按级别过滤：-1=全部"),
                 new ApiParam("status").max(16).desc("按状态过滤：pending/running/success/fail，空=全部"),
                 new ApiParam("parentId").type("int").def("0").desc("按上级任务过滤：0=全部"),
@@ -48,6 +50,18 @@ public class Task extends Api {
                 new ApiParam("limit").type("int").def("500").min(1).max(TaskManager.LOG_KEEP).desc("每次读取行数，最多5000行（时间正序）"),
                 new ApiParam("afterId").type("long").def("0").min(0).desc("仅取此日志行号后的新增记录，与beforeId二选一"),
                 new ApiParam("beforeId").type("long").def("0").min(0).desc("仅取此日志行号前的历史记录，与afterId二选一")
+        ));
+        rules.put("page", List.of(
+                new ApiParam("bizCode").max(64),
+                new ApiParam("level").type("int").def("-1").min(-1).max(2),
+                new ApiParam("status").max(16),
+                new ApiParam("parentId").type("long").def("0").min(0),
+                new ApiParam("mine").type("int").def("0").min(0).max(1),
+                new ApiParam("q").max(128).desc("数字精确匹配ID，其余按名称/业务搜索"),
+                new ApiParam("page").type("int").def("0").min(0).max(1000000),
+                new ApiParam("pageSize").type("int").def("50").min(1).max(100),
+                new ApiParam("sort").def("id").max(32),
+                new ApiParam("direction").def("desc").max(4)
         ));
         rules.put("run", List.of(new ApiParam("id").type("int").require(true).desc("任务 id")));
         rules.put("pause", List.of(new ApiParam("id").type("int").require(true).desc("任务 id")));
@@ -72,9 +86,12 @@ public class Task extends Api {
         ));
         rules.put("children", List.of(
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id"),
+                new ApiParam("afterId").type("long").def("0").min(0),
+                new ApiParam("limit").type("int").def("100").min(1).max(100),
                 new ApiParam("includeAncestors").type("int").def("0").min(0).max(1)
                         .desc("1=同时返回有待执行后代的已完成一级任务，供执行器遍历二级任务；默认 0 保持旧行为")
         ));
+        rules.put("childrenpage", rules.get("children"));
         rules.put("bootstrap", List.of(
                 new ApiParam("taskIds").require(true).min(1).max(2000)
                         .desc("关注的任务编号，逗号分隔，最多 100 个正整数；只读初始化，不认领任务或注册设备")
@@ -173,7 +190,16 @@ public class Task extends Api {
     @ReturnNote("数组：id/name/bizCode/level/parentId/params/submitter/intervalSeconds/timeoutSeconds/enabled/status/deviceName/lastStatus/lastMessage/lastFinishAt/runCount/createdAt/nextRunAt/lastRunAt/childCount")
     public Object list() {
         return TaskManager.taskList(getUsername(), isAdmin(), getInt("level"), getString("status"),
-                getLong("parentId"), getInt("mine") == 1);
+                getLong("parentId"), getInt("mine") == 1, getLong("beforeId"), getInt("limit"));
+    }
+
+    @Title("分页查询任务")
+    @Desc("数据库分页/搜索/排序。普通列表保持属主权限；按业务查询包含获授权的来源关联任务。每页最多100条")
+    @ReturnNote("items/total/page/pageSize；page从0开始，删除导致越界时返回最后有效页")
+    public Object page() {
+        return CollectionStore.taskPage(getUsername(), getToken(), getString("bizCode"), getInt("level"), getString("status"),
+                getLong("parentId"), getInt("mine") == 1, getString("q"), getInt("page"), getInt("pageSize"),
+                getString("sort"), getString("direction"));
     }
 
     @Title("任务日志")
@@ -318,9 +344,18 @@ public class Task extends Api {
 
     @Title("子任务列表")
     @Desc("拉模式：列出父任务下可执行的子任务；includeAncestors=1 时也返回有待执行后代的一级任务供递归遍历")
-    @ReturnNote("数组：taskId/name/bizCode/level/status/nextRunAt/timeoutSeconds/intervalSeconds/params")
+    @ReturnNote("兼容数组，每次最多100条；完整遍历请使用Task.ChildrenPage的nextCursor/hasMore")
     public Object children() {
-        return TaskManager.childTasks(getUsername(), getLong("parentTaskId"), getInt("includeAncestors") == 1);
+        return TaskManager.childTaskPage(getUsername(), getLong("parentTaskId"), getInt("includeAncestors") == 1,
+                getLong("afterId"), getInt("limit")).get("items");
+    }
+
+    @Title("分页读取子任务")
+    @Desc("按ID游标每页最多100条；hasMore为true时，即使items为空也须沿nextCursor继续。不认领任务")
+    @ReturnNote("items/nextCursor/hasMore；权限过滤不会阻塞游标前进")
+    public Object childrenPage() {
+        return TaskManager.childTaskPage(getUsername(), getLong("parentTaskId"), getInt("includeAncestors") == 1,
+                getLong("afterId"), getInt("limit"));
     }
 
     @Title("初始化业务列表")
