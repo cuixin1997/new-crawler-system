@@ -475,7 +475,7 @@ public final class CollectionStore {
         }
         if (!"running".equals(text(task.get("status")))
                 || runCount <= 0 || number(task.get("run_count")) != runCount) throw new ApiException(409, "任务已停止或执行轮次已变化");
-        if (number(task.get("last_run_at")) <= 0 || number(task.get("last_run_at")) + number(task.get("timeout_seconds")) <= now()) {
+        if (!framework.TaskProgressMonitor.deadlineValid(task)) {
             throw new ApiException(409, "当前任务轮次已超时");
         }
         return new LinkedHashMap<>(task);

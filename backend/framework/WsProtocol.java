@@ -82,6 +82,7 @@ public final class WsProtocol {
                 + " 字；间隔 ≥" + e.get("minIntervalSec") + " 秒；超时继承父任务（下限 " + e.get("minTimeoutSec") + " 秒）"));
         out.add(row("任务层级", "0跟 → 1一级 → " + e.get("maxLevel") + "级（到此为止）"));
         out.add(row("spawn 数量", "不设单父任务子任务数或全库任务总数的创建上限"));
+        out.add(row("安卓任务状态", "独立task_progress通道：每5秒询问；有效计数推进才续期；60秒未回复判失联；HTTP领取和回报不变"));
         return out;
     }
 

@@ -132,6 +132,7 @@ public final class TaskManager {
 
                 @Override
                 public void onClose(long connId) {
+                    TaskProgressMonitor.closed(connId);
                     helloDeadline.remove(connId);
                     connIp.remove(connId);
                     DeviceConn d = devices.remove(connId);
@@ -148,9 +149,11 @@ public final class TaskManager {
             return t;
         });
         ticker.scheduleWithFixedDelay(TaskManager::tick, TICK_SECONDS, TICK_SECONDS, TimeUnit.SECONDS);
+        TaskProgressMonitor.start(ws);
     }
 
     public static synchronized void shutdown() {
+        TaskProgressMonitor.stop();
         if (ticker != null) ticker.shutdownNow();
         if (ws != null) ws.stop();
     }
@@ -207,6 +210,10 @@ public final class TaskManager {
             return;
         }
         String action = str(m.get("action"));
+        if (TaskProgressMonitor.handle(connId, m)) {
+            if (TaskProgressMonitor.authenticated(connId)) { helloDeadline.remove(connId); connIp.remove(connId); }
+            return;
+        }
         DeviceConn sender = devices.get(connId);
         if ("hello".equals(action)) {
             if (sender != null) ws.close(connId, "重复发送 hello");
@@ -356,6 +363,7 @@ public final class TaskManager {
         addLog(taskId, "执行结束：" + ("success".equals(status) ? "成功" : "失败") + (message.isEmpty() ? "" : " — " + cut(message, MSG_MAX_LEN)));
         pruneLogs(taskId);
         Db.txCommit();
+        TaskProgressMonitor.completed(taskId, runCount);
         DeviceConn owner = findDeviceByName(deviceName);
         if (owner != null) owner.running.updateAndGet(v -> Math.max(0, v - 1));
         } catch (RuntimeException | Error failure) {
@@ -664,10 +672,12 @@ public final class TaskManager {
     /** 执行超时清扫：running 且超过 timeout_seconds 无回应的判失败（间隔任务自动重排） */
     private static void sweepTimeout() {
         List<Map<String, Object>> stuck = Db.query(
-                "SELECT id,run_count,device_name FROM crawler_task WHERE status = 'running' AND last_run_at > 0"
-                        + " AND last_run_at + timeout_seconds < ?", now());
+                "SELECT id,run_count,device_name,last_run_at,timeout_seconds FROM crawler_task WHERE status = 'running' AND last_run_at > 0");
         for (Map<String, Object> row : stuck) {
-            finishTask(str(row.get("device_name")), asLong(row.get("id")), asInt(row.get("run_count")), "fail", "执行超时（超时未回报，设备可能卡死）");
+            synchronized (AuthManager.class) { synchronized (Db.class) {
+                String reason = TaskProgressMonitor.failureReason(row);
+                if (reason != null) finishTask(str(row.get("device_name")), asLong(row.get("id")), asInt(row.get("run_count")), "fail", reason);
+            } }
         }
     }
 
@@ -949,6 +959,7 @@ public final class TaskManager {
         task.put("level", asInt(row.get("level")));
         task.put("parentTaskId", asLong(row.get("parent_id")));
         task.put("timeoutSeconds", asInt(row.get("timeout_seconds")));
+        task.put("progressWsPort", activeWsPort);
         task.put("params", params);
         out.put("claimed", true);
         out.put("task", task);
@@ -1007,7 +1018,10 @@ public final class TaskManager {
     public static void reportTask(String deviceParam, String username, long taskId, String status, String message, int runCount) {
         synchronized (AuthManager.class) { synchronized (Db.class) {
         String device = pullDevice(deviceParam, username);
-        requireAssignedTask(username, device, taskId, runCount);
+        Map<String,Object> assigned = requireAssignedTask(username, device, taskId, runCount);
+        if ("success".equals(status) && "running".equals(assigned.get("status"))
+                && TaskProgressMonitor.managed(assigned) && !TaskProgressMonitor.deadlineValid(assigned))
+            throw new ApiException(409, "任务进度租期已失效，不能回报成功");
         settleTask(device, taskId, status, message, runCount);
         } }
     }
@@ -1432,7 +1446,7 @@ public final class TaskManager {
         if (!canExecute(task, username)) throw new ApiException(403, "未获授权执行此任务");
     }
 
-    private static Map<String, Object> requireAssignedTask(String username, String deviceName, long taskId, int runCount) {
+    static Map<String, Object> requireAssignedTask(String username, String deviceName, long taskId, int runCount) {
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", taskId);
         if (rows.isEmpty()) throw new ApiException("任务不存在：" + taskId);
         Map<String, Object> task = rows.get(0);
@@ -1464,6 +1478,8 @@ public final class TaskManager {
                 taskId, cut(line, 2000), now());
         pruneLogs(taskId);
     }
+
+    static void progressLog(long taskId, String line) { addLog(taskId, line); }
 
     /** 每任务只保留最近 LOG_KEEP 行 */
     private static void pruneLogs(long taskId) {

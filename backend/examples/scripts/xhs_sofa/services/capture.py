@@ -124,6 +124,9 @@ class CaptureSession:
             self._errors[endpoint] = "响应体为空"
             return
         try:
+            progress = getattr(self.task, "progress", None)
+            if callable(progress):
+                progress("parsing", records=len(self._records))
             payload = json.loads(body.lstrip("\ufeff"))
         except (TypeError, ValueError):
             self._errors[endpoint] = "响应体不是 JSON（可能压缩、加密或格式变化）"
@@ -167,6 +170,9 @@ class CaptureSession:
             # 空列表、其它关键词、正文缺失或结构无法解析均不能重置静默计数。
             if note_count:
                 self._list_data[endpoint] += 1
+            progress = getattr(self.task, "progress", None)
+            if callable(progress):
+                progress("parsing", records=len(self._records))
             self.task.log("列表响应：解析笔记 %d 条；新增 %d；重复 %d；累计 %d" % (
                 note_count, new_notes, note_count - new_notes, len(self.notes(endpoint))))
         if self.on_response is not None:

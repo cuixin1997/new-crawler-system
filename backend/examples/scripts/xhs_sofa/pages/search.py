@@ -197,6 +197,7 @@ class SearchPage:
             else:
                 slides += 1
                 gesture_failures = 0
+                self.task.progress("search", scrolls=slides, records=len(session.notes()))
             session.collect_for(2)
             read_ui_nodes(self.task)
             latest = session.list_data_count(SEARCH)

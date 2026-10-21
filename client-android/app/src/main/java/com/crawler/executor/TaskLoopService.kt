@@ -420,11 +420,20 @@ class TaskLoopService : Service() {
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
         val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device, runCount) }
         fun taskLog(line: String) { ExecutorState.log(line); buffer.add(line) }
-        val progress = TaskRunProgress(timeout, ::taskLog)
+        val lease = if (task.optInt("progressWsPort") in 1..65535) TaskLeaseState(timeout) else null
+        val progress = TaskRunProgress(timeout, ::taskLog, leaseRemaining = lease?.let { { it.remainingMillis() } })
         taskLog("[INFO] 执行开始：第 $runCount 次，级别 $taskLevel，超时 ${timeout}s")
         var status = "fail"
         var message = ""
+        var statusChannel: TaskStatusChannel? = null
         try {
+            if (lease != null) {
+                val config = connectionConfig ?: error("执行器配置不可用")
+                statusChannel = TaskStatusChannel(config.serverUrl, task.getInt("progressWsPort"), client, device, taskId, runCount, lease, { loopFlag.get() })
+                statusChannel.start()
+                check(statusChannel.awaitReady()) { "任务WS状态通道未就绪，未启动脚本" }
+                taskLog("[INFO] 任务状态通道已就绪：每5秒回复执行阶段；按有效进展续期")
+            }
             val meta = ensureScript(client, bizCode)
                 ?: error("业务 $bizCode 没有可用的脚本包（云端 Script.Pull 失败）")
             ScriptBootstrap.prepare(store, bizCode)
@@ -452,7 +461,7 @@ class TaskLoopService : Service() {
                 },
                 onSpawn = { childName, childBiz, childParams, interval ->
                     client.spawn(taskId, device, childName, childBiz, childParams, interval, runCount)
-                        .also { progress.detail(true) }
+                        .also { progress.detail(true); lease?.detail() }
                 },
                 runCount = runCount,
                 level = taskLevel,
@@ -461,12 +470,14 @@ class TaskLoopService : Service() {
                     client.queryTasks(business, level, state, cursor, limit, guard).toString()
                 },
                 onDetailCreate = { detailId, parent, business, childName, params, sourceWord, guard ->
+                    lease?.progress("details",0,0)
                     client.createDetail(taskId, runCount, device, detailId, parent, business,
                         childName, params, sourceWord, guard).also { receipt ->
-                            if (receipt.optLong("taskId") > 0) progress.detail(receipt.optBoolean("created"))
+                            if (receipt.optLong("taskId") > 0) { progress.detail(receipt.optBoolean("created")); lease?.detail() }
                         }.toString()
                 },
                 onDataUpload = { data, resourceId, recordKey, sourceWord, sourceUrl, guard ->
+                    lease?.progress("uploading",0,0)
                     val uploadStart = System.nanoTime()
                     taskLog("[INFO] 正在上传采集结果：本批 ${data.length} 字符")
                     try {
@@ -474,6 +485,7 @@ class TaskLoopService : Service() {
                             val confirmed = receipt.optBoolean("confirmed")
                             val skipped = receipt.optBoolean("skipped") && receipt.optString("reason") == "already_collected"
                             progress.upload(confirmed, skipped, recordKey)
+                            if (confirmed || skipped) lease?.uploaded(recordKey)
                             val elapsed = (System.nanoTime() - uploadStart) / 1_000_000
                             taskLog(if (confirmed) "[SUCCESS] 上传确认：消息队列已确认，用时 ${elapsed}ms"
                                 else if (skipped) "[INFO] 上传复用：资源已采集，用时 ${elapsed}ms"
@@ -507,11 +519,13 @@ class TaskLoopService : Service() {
                     }
                 },
                 beforeIdentityWrite = { checkTaskIdentity() },
+                lease = lease,
             )
             taskLog("[INFO] 运行环境就绪，开始执行 Python 脚本")
             val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout,
                 onProgress = { progress.pulse() })
             checkTaskIdentity()
+            check(lease == null || !lease.expired()) { "任务WS确认或进展租期已失效" }
             if (r.optBoolean("ok")) {
                 status = "success"
                 message = r.optString("result").take(900)
@@ -524,6 +538,7 @@ class TaskLoopService : Service() {
             message = (e.message ?: e.toString()).take(900)
             taskLog("[ERROR] 执行异常：$message")
         }
+        lease?.finish()
         val limited = limitFailure.get()
         if (limited != null) {
             // A script may catch a bridge exception; that cannot turn a quota-stopped run into success.
@@ -539,6 +554,7 @@ class TaskLoopService : Service() {
         taskLog(progress.summary())
         buffer.flush()
         val report = runCatching { client.report(taskId, status, message, device, runCount) }
+        statusChannel?.close()
         report.onFailure {
             ExecutorState.log("任务 #$taskId 结果上报失败：${it.message}（云端可能按超时处理）")
         }

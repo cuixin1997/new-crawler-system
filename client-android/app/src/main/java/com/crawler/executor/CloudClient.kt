@@ -12,14 +12,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** A task-bound transport guard; never contains session credentials or caller-controlled identity. */
-class TaskCallGuard(private val active: () -> Boolean, private val deadlineNanos: Long) {
-    fun isActive(): Boolean = active() && !Thread.currentThread().isInterrupted && System.nanoTime() - deadlineNanos < 0
+class TaskCallGuard(private val active: () -> Boolean, private val deadlineNanos: Long,
+                    private val deadlineProvider: () -> Long = { deadlineNanos }) {
+    fun isActive(): Boolean = active() && !Thread.currentThread().isInterrupted && System.nanoTime() - deadlineProvider() < 0
     fun check() {
         if (!isActive()) throw CancellationException("任务已取消或超时，停止云端调用")
     }
     fun remainingMillis(): Int {
         check()
-        return ((deadlineNanos - System.nanoTime()) / 1_000_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        return ((deadlineProvider() - System.nanoTime()) / 1_000_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
     }
 }
 

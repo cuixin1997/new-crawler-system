@@ -68,6 +68,7 @@ class UserPage:
                 read_ui_nodes(self.task)
                 raise RuntimeError("作者笔记列表无法继续滚动")
             slides += 1
+            self.task.progress("user", scrolls=slides, records=len(session.records()) if session is not None else 0)
             if session is not None:
                 session.collect_for(2)
             else:

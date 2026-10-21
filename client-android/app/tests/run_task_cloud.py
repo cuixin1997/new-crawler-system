@@ -56,12 +56,16 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
 """, encoding="utf-8")
         classpath = os.pathsep.join([stdlib, annotations, json_jar])
         output = str(work / "classes")
+        subprocess.run(["javac", "-encoding", "UTF-8", "-d", output,
+                        str(source / "TaskWebSocket.java"), str(client.parent / "backend/framework/WsServer.java")], check=True)
+        classpath = os.pathsep.join([output, classpath])
         subprocess.run(["java", "-cp", os.pathsep.join(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                         "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
                         "-d", output, str(source / "CloudClient.kt"), str(source / "DevicePresence.kt"), str(source / "InstalledAppCatalog.kt"),
                         str(tests / "TaskCloudRegression.kt"), str(tests / "DevicePresenceRegression.kt"),
                         str(tests / "InstalledAppsRegression.kt"), str(source / "LogBuffer.kt"), str(tests / "LogBufferRegression.kt"),
-                        str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(tests / "TaskLoggingRegression.kt"),
+                        str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(source / "TaskLeaseState.kt"), str(tests / "TaskLoggingRegression.kt"), str(tests / "TaskLeaseRegression.kt"),
+                        str(source / "TaskStatusChannel.kt"), str(tests / "TaskStatusChannelRegression.kt"),
                         *map(str, sorted((tests / "catalog_stubs").glob("*.kt"))),
                         *map(str, work.glob("*.kt"))], check=True, timeout=60)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp",
@@ -77,6 +81,10 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                         "com.crawler.executor.LogBufferRegression"], check=True, timeout=15)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([output, classpath]),
                         "com.crawler.executor.TaskLoggingRegression"], check=True, timeout=15)
+        subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([output, classpath]),
+                        "com.crawler.executor.TaskLeaseRegression"], check=True, timeout=15)
+        subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([output, classpath]),
+                        "com.crawler.executor.TaskStatusChannelRegression"], check=True, timeout=15)
 
 
 if __name__ == "__main__":

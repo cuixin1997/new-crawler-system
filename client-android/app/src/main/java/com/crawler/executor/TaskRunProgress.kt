@@ -4,6 +4,7 @@ package com.crawler.executor
 internal class TaskRunProgress(
     private val timeoutSeconds: Int,
     private val emit: (String) -> Unit,
+    private val leaseRemaining: (() -> Long)? = null,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val started = clock()
@@ -32,7 +33,8 @@ internal class TaskRunProgress(
         val line = synchronized(this) {
             val now = clock()
             val elapsed = ((now - started) / 1000).coerceAtLeast(0)
-            "[PROGRESS] 任务进度：已运行 ${elapsed}s，剩余 ${(timeoutSeconds - elapsed).coerceAtLeast(0)}s；" +
+            val remaining = leaseRemaining?.let { "WS状态确认剩余 ${it()/1000}s" } ?: "剩余 ${(timeoutSeconds - elapsed).coerceAtLeast(0)}s"
+            "[PROGRESS] 任务进度：已运行 ${elapsed}s，${remaining}；" +
                 "已确认上传 $confirmed 批，复用已采 $skipped 批；新增详情 $created 个，复用 $reused 个；" +
                 "最近业务日志 ${((now - lastBusiness) / 1000).coerceAtLeast(0)}s 前"
         }

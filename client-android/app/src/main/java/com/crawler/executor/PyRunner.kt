@@ -38,6 +38,7 @@ class RunContext(
     },
     private val beforeAction: () -> Unit = {},
     private val beforeIdentityWrite: () -> Unit = {},
+    private val lease: TaskLeaseState? = null,
 ) {
     private val active = AtomicBoolean(true)
     @Volatile private var scriptDirectory: File? = null
@@ -52,9 +53,14 @@ class RunContext(
     fun getParamsJson(): String = paramsJson
     fun getTimeoutSeconds(): Int = timeoutSeconds
     fun hasCapability(cap: String): Boolean = capabilities.contains(cap)
-    fun timeoutReached(): Boolean = !active.get() || System.nanoTime() - deadlineNanos >= 0
+    private fun currentDeadlineNanos(): Long = lease?.deadlineNanos() ?: deadlineNanos
+    fun timeoutReached(): Boolean = !active.get() || lease?.expired() == true || System.nanoTime() - currentDeadlineNanos() >= 0
     fun remainingSeconds(): Int =
-        if (timeoutReached()) 0 else ((deadlineNanos - System.nanoTime()) / 1_000_000_000L).toInt()
+        if (timeoutReached()) 0 else ((currentDeadlineNanos() - System.nanoTime()) / 1_000_000_000L).toInt()
+
+    fun remainingMillis(): Long = if (timeoutReached()) 0 else ((currentDeadlineNanos()-System.nanoTime())/1_000_000L).coerceAtLeast(0)
+    fun reportProgress(stage: String, scrolls: Long, records: Long) { requireActive(); lease?.progress(stage,scrolls,records) }
+    fun timeoutDescription(): String = if (lease == null) "执行超时（${timeoutSeconds}s）" else "任务WS确认或有效进展租期已失效"
 
     fun expire() {
         active.set(false)
@@ -88,7 +94,7 @@ class RunContext(
         }
     }
 
-    private fun cloudGuard(): TaskCallGuard = TaskCallGuard({ !timeoutReached() }, deadlineNanos)
+    private fun cloudGuard(): TaskCallGuard = TaskCallGuard({ !timeoutReached() }, currentDeadlineNanos(), { currentDeadlineNanos() })
 
     fun listTasks(bizCode: String, level: Int, status: String, cursor: Long, limit: Int): String {
         requireActive()
@@ -360,12 +366,12 @@ object PyRunner {
             throw e
         }
         return try {
-            JSONObject(TaskAwait.await(future, timeoutSeconds.toLong() * 1000, onProgress))
+            JSONObject(TaskAwait.await(future, timeoutSeconds.toLong() * 1000, onProgress, remainingMillis = { ctx.remainingMillis() }))
         } catch (e: TimeoutException) {
             ctx.expire()
             JSONObject()
                 .put("ok", false)
-                .put("error", "执行超时（${timeoutSeconds}s）：等待脚本自行结束后才会领取下一任务")
+                .put("error", "${ctx.timeoutDescription()}：等待脚本自行结束后才会领取下一任务")
         } catch (e: InterruptedException) {
             ctx.expire()
             JSONObject().put("ok", false).put("error", "执行器已停止，任务中断")

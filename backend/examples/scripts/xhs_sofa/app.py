@@ -122,6 +122,7 @@ class XhsSofaTask(BaseTask):
         failure = None
         path = ""
         try:
+            self.progress(action)
             if action == "search":
                 if mode == "manual":
                     self.ui.launch_app("com.xingin.xhs")

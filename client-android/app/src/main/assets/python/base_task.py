@@ -57,6 +57,11 @@ class BaseTask:
     def remaining_seconds(self):
         return self.ctx.remainingSeconds()
 
+    def progress(self, stage, scrolls=0, records=0):
+        """上报真实业务进度；相同计数、日志或心跳不会延长租期。"""
+        if hasattr(self.ctx, "reportProgress"):
+            self.ctx.reportProgress(str(stage), int(scrolls), int(records))
+
     def sleep(self, seconds):
         """原生分段等待；任务取消/超时即抛错，不继续后面的操作。"""
         self.ctx.sleepSeconds(float(seconds))
