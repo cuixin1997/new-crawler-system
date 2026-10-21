@@ -7,6 +7,7 @@ import {
 import AddTaskIcon from '@mui/icons-material/AddTask';
 import EditIcon from '@mui/icons-material/Edit';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import PauseIcon from '@mui/icons-material/Pause';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import DeleteIcon from '@mui/icons-material/Delete';
@@ -325,6 +326,25 @@ export default function Tasks() {
     }
   };
 
+  const resettingRef = useRef(false);
+  const [resettingId, setResettingId] = useState(null);
+  const resetTask = async (row) => {
+    if (resettingRef.current || !canManage(row) || row.status === 'running') return;
+    resettingRef.current = true;
+    setResettingId(row.id);
+    try {
+      if (!(await confirm({
+        title: '重置任务',
+        content: `将任务 #${row.id}「${row.name}」重新启用并立即入队，成功或失败都可重开。\n保留参数、执行次数、日志和子任务；本次只重置当前任务。`,
+        confirmText: '重置任务',
+      }))) return;
+      await api('Task.Run', { id: row.id }, { post: true });
+      toast('任务已重置，等待设备领取');
+      setTick((t) => t + 1);
+    } catch (e) { setErr(e.message); }
+    finally { resettingRef.current = false; setResettingId(null); }
+  };
+
   const openGrant = async (row) => {
     setGrantFor(row);
     setGrantUsers('');
@@ -456,13 +476,14 @@ export default function Tasks() {
     ) },
     { field: 'runCount', headerName: '次数', width: 70 },
     { field: 'nextRunAt', headerName: '下次执行', width: 160, renderCell: (p) => <Typography variant="body2" component="span">{p.row.enabled && p.row.status !== 'running' ? fmtTime(p.value) : '-'}</Typography> },
-    { field: 'op', headerName: '操作', width: isAdmin ? 270 : 230, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: isAdmin ? 340 : 300, sortable: false, renderCell: (p) => (
       <Stack direction="row">
-        <Tooltip title="立即执行一次"><span>
-          <IconButton size="small" disabled={p.row.status === 'running' || !canManage(p.row)}
-            onClick={act('Task.Run', p.row.id, { success: '已加入执行队列' })}>
-            <PlayArrowIcon fontSize="small" />
-          </IconButton>
+        <Tooltip title={p.row.status === 'running' ? '任务正在运行，请等待本轮结束' : '成功/失败均可重开；只重置当前任务，保留历史记录'}><span>
+          <Button size="small" startIcon={<RestartAltIcon />} sx={{ whiteSpace: 'nowrap', minWidth: 108 }}
+            disabled={p.row.status === 'running' || !canManage(p.row) || resettingId !== null}
+            onClick={() => resetTask(p.row)}>
+            {resettingId === p.row.id ? '处理中…' : '重置任务'}
+          </Button>
         </span></Tooltip>
         {p.row.enabled ? (
           <Tooltip title="暂停调度"><span><IconButton size="small" disabled={!canManage(p.row)} onClick={act('Task.Pause', p.row.id, { success: '已暂停调度' })}><PauseIcon fontSize="small" /></IconButton></span></Tooltip>

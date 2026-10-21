@@ -46,6 +46,10 @@ public class Biz extends Api {
                 new ApiParam("id").type("int").require(true).min(1).desc("业务 id"),
                 new ApiParam("deviceIds").require(true).max(12000).desc("设备编号 JSON 数组；[] 解除全部绑定，最多500台")
         ));
+        rules.put("resettasks", List.of(
+                new ApiParam("id").type("int").require(true).min(1).desc("业务 id；只重置此业务的跟任务"),
+                new ApiParam("preview").type("int").def("1").min(0).max(1).desc("1=预览数量；0=重置，跳过运行中的任务")
+        ));
         return rules;
     }
 
@@ -85,6 +89,13 @@ public class Biz extends Api {
             TaskManager.setBizDevices(getLong("id"), new ArrayList<>(ids));
             return ok();
         }
+    }
+
+    @Title("重置业务跟任务")
+    @Desc("仅管理员：成功/失败/暂停的跟任务都可重新入队，运行中的任务跳过；保留参数、执行次数、日志及子任务")
+    @ReturnNote("total 跟任务总数; resettable 可重置数; running 跳过的运行中任务数; resetCount 已重置数; preview 是否预览")
+    public Object resetTasks() {
+        return CollectionStore.resetBusinessTasks(getUsername(), getToken(), getLong("id"), getInt("preview") == 1);
     }
 
     @Title("保存业务")

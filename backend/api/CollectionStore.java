@@ -409,6 +409,36 @@ public final class CollectionStore {
     }
 
     /** Under AuthManager -> Db locks, after a successful user-requested Task.Run. */
+    static Map<String, Object> resetBusinessTasks(String username, String token, long bizId, boolean preview) {
+        return locked(username, token, !preview, () -> {
+            if (!AuthManager.ADMIN_GROUP.equals(AuthManager.findUser(username).group))
+                throw new ApiException(403, "重置业务任务仅 admin 组可用");
+            List<Map<String, Object>> businesses = Db.query("SELECT id,code,name,enabled FROM crawler_business WHERE id = ?", bizId);
+            if (businesses.isEmpty()) throw new ApiException("业务不存在：" + bizId);
+            Map<String, Object> business = businesses.get(0);
+            List<Map<String, Object>> tasks = Db.query("SELECT id,status,enabled FROM crawler_task WHERE biz_code = ? AND level = 0 ORDER BY id"
+                    + (preview ? "" : " FOR UPDATE"), text(business.get("code")));
+            int running = 0, success = 0, failed = 0, paused = 0, reset = 0;
+            for (Map<String, Object> task : tasks) {
+                String status = text(task.get("status"));
+                if ("running".equals(status)) { running++; continue; }
+                if ("success".equals(status)) success++;
+                if ("fail".equals(status)) failed++;
+                if (number(task.get("enabled")) != 1) paused++;
+                if (!preview) {
+                    long taskId = number(task.get("id"));
+                    TaskManager.taskRun(taskId, username, true);
+                    allowReplay(taskId);
+                    reset++;
+                }
+            }
+            return map("bizId", bizId, "bizCode", business.get("code"), "bizName", business.get("name"),
+                    "businessEnabled", number(business.get("enabled")) == 1, "preview", preview,
+                    "total", tasks.size(), "resettable", tasks.size() - running, "running", running,
+                    "success", success, "failed", failed, "paused", paused, "resetCount", reset);
+        });
+    }
+
     static void allowReplay(long taskId) {
         Map<String, Object> task = requireTask(taskId);
         Db.execute("INSERT INTO crawler_collection_replay (task_id,next_run_count,created_at) VALUES (?,?,?)"

@@ -8,6 +8,7 @@ import AddBusinessIcon from '@mui/icons-material/AddBusiness';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
 import DevicesIcon from '@mui/icons-material/Devices';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
@@ -32,6 +33,8 @@ export default function Bizs() {
   const [deviceSearch, setDeviceSearch] = useState('');
   const [bindingErr, setBindingErr] = useState('');
   const [bindingSaving, setBindingSaving] = useState(false);
+  const [resettingId, setResettingId] = useState(null);
+  const resettingRef = useRef(false);
   const bindingRequest = useRef(0);
   const closeBinding = () => { bindingRequest.current++; setBinding(null); };
 
@@ -123,6 +126,29 @@ export default function Bizs() {
 
   const canSave = form.code.trim().length >= 2 && form.name.trim().length >= 1;
 
+  const resetTasks = async (row) => {
+    if (resettingRef.current) return;
+    resettingRef.current = true;
+    setResettingId(row.id);
+    setErr('');
+    try {
+      const scope = await api('Biz.ResetTasks', { id: row.id, preview: 1 }, { post: true });
+      if (!scope.resettable) {
+        toast(scope.running ? `该业务的 ${scope.running} 个跟任务正在运行，请等待本轮结束` : '该业务没有跟任务', 'info');
+        return;
+      }
+      if (!(await confirm({
+        title: `重置跟任务 · ${row.name}`,
+        content: `将该业务下 ${scope.resettable} 个跟任务重新启用并立即入队，原状态为成功 ${scope.success} 个、失败 ${scope.failed} 个；其中 ${scope.paused} 个已暂停任务将恢复调度。\n运行中的 ${scope.running} 个任务会跳过。保留参数、执行次数、日志与全部子任务。${scope.businessEnabled ? '' : '\n当前业务已停用，重置后仍需启用业务才能执行。'}`,
+        confirmText: '重置任务',
+      }))) return;
+      const result = await api('Biz.ResetTasks', { id: row.id, preview: 0 }, { post: true });
+      toast(`已重置 ${result.resetCount} 个跟任务，跳过 ${result.running} 个运行中的任务`);
+      reload();
+    } catch (e) { setErr(e.message); }
+    finally { resettingRef.current = false; setResettingId(null); }
+  };
+
   const columns = [
     { field: 'id', headerName: 'ID', width: 70 },
     { field: 'code', headerName: '编码', width: 160 },
@@ -142,8 +168,14 @@ export default function Bizs() {
       <Chip label={p.value ? '启用' : '停用'} color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },
     { field: 'createdAt', headerName: '创建时间', width: 160, valueFormatter: (v) => (v ? new Date(v * 1000).toLocaleString() : '-') },
-    { field: 'op', headerName: '操作', width: 140, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: 260, sortable: false, renderCell: (p) => (
       <Stack direction="row" spacing={0.5}>
+        <Tooltip title="重置此业务的跟任务：成功/失败均可重开，跳过运行中任务">
+          <span><Button size="small" startIcon={<RestartAltIcon />} disabled={resettingId !== null}
+            sx={{ whiteSpace: 'nowrap' }} onClick={() => resetTasks(p.row)}>
+            {resettingId === p.row.id ? '处理中…' : '重置任务'}
+          </Button></span>
+        </Tooltip>
         <Tooltip title="绑定设备"><IconButton size="small" onClick={() => openBinding(p.row)}><DevicesIcon fontSize="small" /></IconButton></Tooltip>
         <Tooltip title="编辑业务">
           <IconButton size="small" onClick={() => openEdit(p.row)}>
