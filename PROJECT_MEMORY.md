@@ -505,3 +505,14 @@ Python门面40项、真实回环HTTP与RunContext38项、限流持久存储seam�
 本轮验证结果：新增安全负面/并发41项、HTTP/MCP11项（含实际20MiB业务字符串穿过MCP传输）、前端参数/口令/迟到401三例通过；原采集135项、业务绑定60项、Bootstrap27项、应用目录29项、上传预算20项、小红书69例通过；安卓真实本机回环HTTP/RunContext88项、心跳17项、应用目录12项及日志拆批/失败重试回归、启动16场景通过。前端既有27例通过。前端生产构建、安卓app/xposed离线APK构建通过。正式暂存源码单独导出后编译并通过41+60+27项及前端构建，不依赖未提交的TaskChildren；导出首轮缺少index.html导致的构建夹具错误已补齐后通过。编译后的DocsPage内嵌JavaScript语法检查通过。
 
 截至提交前，8080/8081仍为旧后端进程1780，手机仍使用旧APK；为避免中断正在采集的任务，本轮尚未切换运行服务或安装APK，已询问用户选择空闲更新/立即中断更新/只提交。不能把构建和隔离回归当作已上线或真实业务验收。最终主APK与验证输出保存在忽略目录backend/out/bug-fixes-20261020/，历史事故恢复状态不变。
+
+
+## 2026-10-21 安全修复三端上线
+
+用户明确选择“允许立即中断并更新”，授权立即结束当前轮次后同步切换新版。重新核对唯一ADB设备46bd3f89/fuxi/2211133C/Android16及后端1780身份，先通过执行器正常STOP意图停止任务循环并撤销守护，再重新编译当前工作区后端、正式构建frontend/dist，保留原未提交清空子任务内容。没有运行任何真实MySQL测试、清空任务/采集数据或新建验收任务。
+
+旧前端dist与旧后端class已可恢复复制到忽略目录backend/out/deploy-security-20261021/。停止核对后的旧Java1780，以隐藏窗口启动新版Java69720；HTTP8080/WS8081均由该进程监听，/docs及/ui/返回200，stderr为空。运行/apis确认Report/AddLog/Spawn强制runCount、Admin.SessionKick目标参数为sessionToken；真实OPTIONS响应允许token/Authorization；URL口令请求使用无凭据合成值验证返回400且不进入登录。线上/ui/assets/index-Cf_GrppM.js与本次磁盘产物逐字节相同，SHA256为ded708b60cca2c709710221ed5b30b16cbe767c72f6aa8fd7e116cec60b928c8。
+
+主APP使用adb install -r覆盖安装并正常打开，未卸载/清除数据。手机已安装base.apk与最终APK SHA256相同：07b9b2bf450c4a70ee019511140b4fd048bc4df7b6b17c6e2bc0c5ad97bb0799；安装更新时间为手机本地2026-10-21 09:29:38。安装前后config.xml摘要相同，手机显示目标账号及当日请求桶仍在；新进程5422的TaskLoopService为前台服务，无障碍在Bound services中，真机界面确认“设备已在线/已登录，设备在线/已连接，等待绑定业务的到期任务”。本轮没有伴生模块源码变化，不重复安装伴生模块。
+
+上述为本次上线快照，尚未新增真实业务任务验证本轮新轮次回报或MQ消费；不能用在线等待代替采集完成。手机截图、安装指纹与HTTP验收仅留忽略目录backend/out/deploy-security-20261021/。原清空子任务事故/未提交实现、wrapper和用户PNG继续保留，不混入本次上线记录提交；此前历史数据恢复仍未完成。
