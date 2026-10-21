@@ -273,6 +273,9 @@ class CloudClient(private val baseUrl: String) {
             else callGuarded("Task.DeviceSync", params, guard)
     }
 
+    fun deviceHeartbeat(device: String, guard: TaskCallGuard): JSONObject =
+        callGuarded("Task.DeviceHeartbeat", mapOf("device" to device), guard)
+
     fun reportApps(device: String, apps: String, guard: TaskCallGuard): JSONObject =
         callGuarded("Device.ReportApps", mapOf("device" to device, "apps" to apps), guard, post = true)
 

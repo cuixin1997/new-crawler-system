@@ -45,7 +45,7 @@ internal class DevicePresence(
                         client.login(username, password, guard)
                     }
                     guard.check()
-                    client.deviceSync(device, guard = guard)
+                    client.deviceHeartbeat(device, guard)
                     guard.check()
                     rejected = false
                     publish(true, "已登录，设备在线")

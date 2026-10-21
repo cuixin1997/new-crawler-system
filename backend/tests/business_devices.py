@@ -166,6 +166,52 @@ public final class BusinessDevicesTest {
         check("success".equals(Db.cell("SELECT status FROM crawler_task WHERE id=400")),"unbound in-flight report failed");
         denied(403,()->CollectionStore.runtimeConfig("bob","bob-token",400));
         check("login".equals(AuthManager.effective("Task.DeviceSync").get("access")),"sync is public");
+
+        // The actual production batch callbacks must not grow SQL count with page size.
+        Db.execute("INSERT INTO crawler_business(id,code,name) VALUES(50,'budget','Budget')");
+        long batchPhone=device("batch-phone","worker");
+        new Business("admin",50,"["+batchPhone+"]").setDevices();
+        task(9999,0,"budget","alice","fail","{}");
+        for(long id=10000;id<10100;id++)task(id,9999,"budget","alice","pending","{\"_wait_task_id\":9999,\"_wait_run_count\":1}");
+        int statementBefore=Db.statements;
+        var blockedPage=sync("worker","batch-phone",0,0);
+        check(Db.statements-statementBefore<=8,"Sync regressed to per-row SQL");
+        check(ids(blockedPage).isEmpty()&&Boolean.TRUE.equals(blockedPage.get("hasMore")),"Blocked page or cursor semantics changed");
+        Db.execute("INSERT INTO crawler_collection_source(source_key,resource_key,detail_task_id,source_task_id,source_run_count,source_level,source_biz_code,source_submitter,root_task_id,parent_task_id,created_at) VALUES('batch-fixture','batch-fixture',10000,9999,1,0,'budget','alice',9999,0,0)");
+        Db.execute("INSERT INTO crawler_collection_producer_success(task_id,run_count) VALUES(9999,1)");
+        check(numbers(ids(sync("worker","batch-phone",0,0))).equals(Set.of(10000L)),"Successful-source fallback lost");
+        Db.execute("UPDATE crawler_task SET enabled=0 WHERE id=9999");
+        check(ids(sync("worker","batch-phone",0,0)).isEmpty(),"Disabled producer history bypassed dependency");
+        Db.execute("UPDATE crawler_task SET enabled=1,status='success',run_count=1 WHERE id=9999");
+        check(ids(sync("worker","batch-phone",0,0)).size()==100,"Successful common parent did not release page");
+        Db.execute("UPDATE crawler_task SET params='{}' WHERE id=10001");
+        Db.execute("UPDATE crawler_task SET params='[]' WHERE id=10002");
+        Db.execute("UPDATE crawler_task SET params='{\"_wait_task_id\":10003,\"_wait_run_count\":1}' WHERE id=10003");
+        Db.execute("UPDATE crawler_task SET params='{\"_wait_task_id\":\"9999\",\"_wait_run_count\":1}' WHERE id=10004");
+        check(ids(sync("worker","batch-phone",0,0)).size()==97,"Malformed/self/string dependency accepted");
+        statementBefore=Db.statements;String beforeBeat=tasks();int snapshotReads=Db.statements-statementBefore;
+        var beat=(Map<?,?>)new Request("worker","device","batch-phone").deviceHeartbeat();
+        check(Db.statements-statementBefore-snapshotReads==3,"Heartbeat scanned task candidates");
+        check(Boolean.TRUE.equals(beat.get("online"))&&beforeBeat.equals(tasks()),"Heartbeat mutated tasks");
+        denied(403,()->new Request("bob","device","batch-phone").deviceHeartbeat());
+        Db.execute("UPDATE crawler_device SET enabled=0 WHERE id=?",batchPhone);
+        denied(400,()->new Request("worker","device","batch-phone").deviceHeartbeat());
+        Db.execute("UPDATE crawler_device SET enabled=1 WHERE id=?",batchPhone);
+        // Hold the actual dependency SELECT in a shadow fixture: authentication must remain available.
+        CountDownLatch scanEntered=new CountDownLatch(1),scanRelease=new CountDownLatch(1);
+        Db.scanHook=()->{check(!Thread.holdsLock(AuthManager.class),"Discovery holds global auth lock");scanEntered.countDown();try{if(!scanRelease.await(3,TimeUnit.SECONDS))throw new AssertionError("scan release timeout");}catch(InterruptedException e){throw new RuntimeException(e);}};
+        ExecutorService lockPool=Executors.newFixedThreadPool(2);
+        Future<?> slowScan=lockPool.submit(()->sync("worker","batch-phone",0,0));
+        try{
+            check(scanEntered.await(2,TimeUnit.SECONDS),"No dependency batch SELECT");
+            check(lockPool.submit(()->AuthManager.check("Task.Page","").ret).get(500,TimeUnit.MILLISECONDS)==401,"Login check blocked by discovery");
+        }finally{scanRelease.countDown();Db.scanHook=null;lockPool.shutdown();}
+        slowScan.get(5,TimeUnit.SECONDS);
+        // The API must reject data after a session is revoked during its read-only discovery phase.
+        AuthManager.Session saved=AuthManager.session("worker-token");
+        Db.scanHook=()->{sessions.remove("worker-token");};
+        try{denied(401,()->sync("worker","batch-phone",0,0));}finally{Db.scanHook=null;sessions.put("worker-token",saved);}
+        check("login".equals(AuthManager.effective("Task.DeviceHeartbeat").get("access")),"Heartbeat is public");
         System.out.println("PASS: "+checks+" business/device checks; isolated in-memory SQLite, no MySQL/device/network");
     }
 }
@@ -180,7 +226,7 @@ def main():
         production.mkdir()
         (fixture / "framework").mkdir(parents=True)
         (fixture / "api").mkdir()
-        for relative, source in {"framework/Db.java": fixtures.DB_FIXTURE,
+        for relative, source in {"framework/Db.java": fixtures.DB_FIXTURE.replace("public static int statements;", "public static int statements; public static volatile Runnable scanHook;").replace("statements++;", 'statements++; if(sql.startsWith("SELECT id,enabled,status,run_count FROM crawler_task WHERE id IN") && scanHook!=null)scanHook.run();' ),
                                  "api/CollectorDelivery.java": fixtures.DELIVERY_FIXTURE,
                                  "api/CollectorSettings.java": fixtures.SETTINGS_FIXTURE,
                                  "api/BusinessDevicesTest.java": TEST}.items():

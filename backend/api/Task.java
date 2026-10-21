@@ -84,6 +84,7 @@ public class Task extends Api {
                 new ApiParam("afterAt").type("long").def("0").min(0).desc("上次返回的任务时间游标"),
                 new ApiParam("afterId").type("long").def("0").min(0).desc("上次返回的任务编号游标")
         ));
+        rules.put("deviceheartbeat", List.of(new ApiParam("device").max(64).desc("设备名，缺省使用登录账号名；仅注册/保活，不扫描任务")));
         rules.put("children", List.of(
                 new ApiParam("parentTaskId").type("int").require(true).desc("父任务 id"),
                 new ApiParam("afterId").type("long").def("0").min(0),
@@ -299,7 +300,19 @@ public class Task extends Api {
     public Object deviceSync() {
         synchronized (AuthManager.class) {
             CollectionStore.requireSession(getUsername(), getToken());
-            return TaskManager.deviceSync(getUsername(), getString("device"), getLong("afterAt"), getLong("afterId"));
+        }
+        Object result = TaskManager.deviceSync(getUsername(), getString("device"), getLong("afterAt"), getLong("afterId"));
+        synchronized (AuthManager.class) { CollectionStore.requireSession(getUsername(), getToken()); }
+        return result;
+    }
+
+    @Title("设备保活")
+    @Desc("仅注册并保活已授权设备，不扫描任务或变更业务绑定；执行器独立心跳使用此接口")
+    @ReturnNote("device/online；不返回任务列表")
+    public Object deviceHeartbeat() {
+        synchronized (AuthManager.class) {
+            CollectionStore.requireSession(getUsername(), getToken());
+            return TaskManager.deviceHeartbeat(getUsername(), getString("device"));
         }
     }
 

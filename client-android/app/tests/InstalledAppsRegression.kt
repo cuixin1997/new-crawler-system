@@ -35,7 +35,7 @@ object InstalledAppsRegression {
                 val service = exchange.requestURI.rawQuery.substringAfter("s=").substringBefore('&')
                 val body = when (service) {
                     "Auth.Login" -> """{"ret":200,"data":{"token":"fixture-session"}}"""
-                    "Task.DeviceSync" -> { beats.incrementAndGet(); """{"ret":200,"data":{"bizCodes":[],"taskIds":[]}}""" }
+                    "Task.DeviceHeartbeat" -> { beats.incrementAndGet(); """{"ret":200,"data":{"device":"phone","online":true}}""" }
                     "Device.ReportApps" -> {
                         check(exchange.requestMethod == "POST" && exchange.requestHeaders.getFirst("token") == "fixture-session")
                         val form = exchange.requestBody.readBytes().toString(Charsets.UTF_8).split('&').associate {

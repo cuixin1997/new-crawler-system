@@ -40,6 +40,7 @@ object DevicePresenceRegression {
                     if (mode.get() == "bad-password") """{"ret":400,"msg":"invalid login"}"""
                     else """{"ret":200,"data":{"token":"session-$number"}}"""
                 } else {
+                    check(exchange.requestURI.rawQuery.contains("Task.DeviceHeartbeat")) { "Heartbeat scanned tasks" }
                     beats.incrementAndGet()
                     check(!exchange.requestHeaders.getFirst("token").isNullOrEmpty())
                     when (mode.get()) {
@@ -50,7 +51,7 @@ object DevicePresenceRegression {
                         "offline" -> """{"ret":500,"msg":"temporary"}"""
                         "disabled" -> """{"ret":403,"msg":"device disabled"}"""
                         "expired" -> { mode.set("ready"); """{"ret":401,"msg":"expired"}""" }
-                        else -> """{"ret":200,"data":{"bizCodes":[],"taskIds":[],"afterAt":0,"afterId":0,"hasMore":false}}"""
+                        else -> """{"ret":200,"data":{"device":"phone","online":true}}"""
                     }
                 }
                 val body = reply.toByteArray(Charsets.UTF_8)

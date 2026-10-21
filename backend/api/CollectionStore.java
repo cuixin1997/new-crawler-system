@@ -62,7 +62,8 @@ public final class CollectionStore {
             TaskManager.collectionPolicy((user, id) -> reuseCollected(user, id) == null,
                     CollectionStore::hasSuccessfulSource, (id, run) -> Db.execute(
                             "INSERT INTO crawler_collection_producer_success(task_id,run_count) VALUES(?,?)"
-                                    + " ON DUPLICATE KEY UPDATE run_count=GREATEST(run_count,VALUES(run_count))", id, run));
+                                    + " ON DUPLICATE KEY UPDATE run_count=GREATEST(run_count,VALUES(run_count))", id, run),
+                    CollectionStore::successfulSources);
             ready = true;
             schemaIdentity = identity;
         }
@@ -549,6 +550,23 @@ public final class CollectionStore {
                 + " WHERE s.detail_task_id=? AND s.source_task_id<>? AND (p.id IS NULL OR p.enabled=1)"
                 + " AND ((p.status='success' AND p.run_count>=s.source_run_count) OR ok.run_count>=s.source_run_count) LIMIT 1",
                 taskId, taskId) != null;
+    }
+
+    /** Read-only, bounded to the current discovery page. No task parameters or payloads are returned. */
+    static Set<Long> successfulSources(List<Map<String, Object>> tasks) {
+        if (tasks.isEmpty()) return Set.of();
+        if (tasks.size() > 100) throw new ApiException("依赖查询超过单页上限");
+        String placeholders = String.join(",", java.util.Collections.nCopies(tasks.size(), "?"));
+        Object[] ids = tasks.stream().map(t -> t.get("id")).toArray();
+        Set<Long> ready = new java.util.HashSet<>();
+        for (Map<String, Object> row : Db.query("SELECT DISTINCT s.detail_task_id FROM crawler_collection_source s"
+                + " LEFT JOIN crawler_task p ON p.id=s.source_task_id"
+                + " LEFT JOIN crawler_collection_producer_success ok ON ok.task_id=s.source_task_id"
+                + " WHERE s.detail_task_id IN (" + placeholders + ") AND s.source_task_id<>s.detail_task_id"
+                + " AND (p.id IS NULL OR p.enabled=1)"
+                + " AND ((p.status='success' AND p.run_count>=s.source_run_count) OR ok.run_count>=s.source_run_count)", ids))
+            ready.add(number(row.get("detail_task_id")));
+        return ready;
     }
 
     private static List<Map<String, Object>> visibleSources(String username, long taskId, long after, int limit) {
