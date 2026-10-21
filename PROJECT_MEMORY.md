@@ -659,3 +659,14 @@ TaskManager.deviceSync保留短Auth→Db注册/保活原子区，之后候选与
 独立只读真实MySQL探针对同样100候选，结果仍0可执行，优化后3条SQL、104ms，包含客户端处理耗时；分页50条约64ms，非大数据压测。探针只允许SELECT/SHOW/EXPLAIN，拒绝任何DML/DDL，未修改生产配置、任务或会话。上线后的真实APP在线并发接口延迟尚待核对；本轮不重跑采集。
 
 原清空子任务实现/事故记录、wrapper和PNG保留且排除提交，历史恢复状态不变。后端及APK需同步部署，脚本v16和伴生HOOK无需改动。
+
+
+## 2026-10-21 同步与心跳优化上线结果
+
+代码4a81e6e已提交推送。重新核对running=0后，按PID和启动时间停止70364，旧class与手机APK备份到忽略目录backend/out/mysql-optimize-20261021/。覆盖安装新版主APK，复制最终编译class并逐文件核对SHA，通过start-background.ps1独立后台启动最终后端584；8080/8081、HTTP/docs就绪，结束部署命令后独立检查仍存活。
+
+手机主APK SHA256=8f1da3fb3e051144a823bf292db1cef86f2dff7653640c61bc3118b7c5ad8732，配置SHA仍为2dc2d213029c60905cc659a5c3080e2bc278b38d195114b01f6477255b14eaf8，desiredRunning=true、前台TaskLoopService运行，实际新鲜在线设备1台。v16包meta、12个业务文件、BaseTask运行库保持匹配，8081TCP连通，不发布脚本、不重装伴生模块。
+
+APP在线后，三轮并发抽测/ui、未登录Task.Page/Device.List和/apis约1.2~21.9ms；额外六次未登录Task.Page为5.18/13.62/1.53/2.20/1.94/18.47ms，返回401，/apis包含Task.deviceHeartbeat。对比此前1.5~5.1秒的未登录权限锁等待，当前抽测不再出现秒级排队。这是实际在线服务的鉴权/公开接口延迟，不能冒充真实已登录分页接口或整条采集链路的耗时；分页SQL与100候选依赖批查耗时另见前段只读对比。
+
+最终running=0、在线心跳1台、stderr=0字节，没有新建/重置/重跑任务或变更账号/绑定配置。性能/安装报告及回滚备份只留忽略目录；网页会话因后端重启需重新登录。原清空子任务实现/事故记录、wrapper与PNG继续排除提交，历史数据恢复状态不变。
