@@ -38,6 +38,12 @@ public class PaginationRegression {
   check(Db.statements-before==2,"Page performs N+1 row queries");
   check(n(first.get("total"))==1106&&items(first).size()==100,"Owner total/page cap wrong");
   check(n(items(first).get(0).get("id"))==1106,"Descending order wrong");
+  for(int size:List.of(25,50,100)){
+   var sized=page("alice","","",0,size,"id","desc");
+   var next=page("alice","","",1,size,"id","desc");
+   check(items(sized).size()==size&&n(sized.get("pageSize"))==size,"Selected page size ignored");
+   check(items(next).size()==size&&n(items(next).get(0).get("id"))==1106-size,"Page offset ignored selected size");
+  }
   Set<Long> seen=new HashSet<>();for(int p=0;p<12;p++)for(var row:items(page("alice","","",p,100,"id","desc")))if(p<=11)seen.add(n(row.get("id")));
   check(seen.size()==1106&&seen.contains(1L),"Rows beyond 500 lost");
   check(n(items(page("alice","","1",0,50,"id","desc")).get(0).get("id"))==1,"Exact old ID search failed");

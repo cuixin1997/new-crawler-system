@@ -12,6 +12,10 @@
 
 - JDK 17 或更高（本机已安装 Temurin 17 即可，无需 Maven）
 
+后台独立启动已编译的后端：在 `backend/` 执行 `powershell -NoProfile -File .\start-background.ps1`。
+启动器通过桌面 Shell 隐藏启动，避免依赖当前工具终端的进程生命周期；检查8080/8081和HTTP就绪，已运行时复用，不结束占用端口的其他进程。
+日志在 `out/background-service/`。源码有改动时仍须先编译，前台启动继续使用 `run.bat`。
+
 ## 启动
 
 双击 `run.bat`（或在本目录命令行执行它），看到下面的输出即成功：
