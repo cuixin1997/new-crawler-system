@@ -466,6 +466,19 @@ public final class CollectionTest {
         running(2000,2);task(2010,2000,1,"detailbiz","alice","phone",1,"success");
         Map<String,Object> legacyNew=detail(2000,2,"OLD-ROUTE","detailbiz",2010,"word");
         check(n(legacyNew.get("level"))==2&&n(legacyNew.get("parentTaskId"))==2010,"Explicit legacy parent no longer creates level2");
+        // Actual creation above both former caps, in the independent SQLite fixture.
+        Db.execute("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<10001) INSERT INTO crawler_task(id,name,biz_code,level,parent_id,params,submitter) SELECT 20000+x,'bulk','detailbiz',1,CASE WHEN x<=501 THEN 2000 ELSE 0 END,'{}','alice' FROM seq");
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_task"))>10000,"Total-count fixture below former cap");
+        check(TaskManager.engineFacts().containsKey("spawnMaxPerParent")&&TaskManager.engineFacts().get("spawnMaxPerParent")==null&&TaskManager.engineFacts().get("taskMaxTotal")==null,"Protocol facts still advertise task caps");
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id=2000"))>500,"Child-count fixture below former cap");
+        Map<String,Object> unlimited=detail(2000,2,"OVER-OLD-CAPS","detailbiz",0,"word");
+        check(Boolean.TRUE.equals(unlimited.get("created")),"CreateDetail retained quantity cap");
+        long afterDetail=n(Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id=2000"));
+        Map<String,Object> unlimitedSpawn=TaskManager.spawnChild("worker","phone",2000,"more","detailbiz",Map.of(),0,2);
+        check(n(unlimitedSpawn.get("taskId"))>0,"HTTP/WS spawn retained quantity cap");
+        check(n(Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id=2000"))==afterDetail+1,"Spawn did not persist child above caps");
+        denied(409,()->TaskManager.spawnChild("worker","phone",2000,"old-round","detailbiz",Map.of(),0,1));
+        denied(403,()->TaskManager.spawnChild("bob","phone",2000,"unauthorized","detailbiz",Map.of(),0,2));
         System.out.println("Collection builtins checks passed: "+checks+"; production APIs/TaskManager/AuthManager + real bound SQLite SQL + fake MQ; no live DB/network");
     }
 }

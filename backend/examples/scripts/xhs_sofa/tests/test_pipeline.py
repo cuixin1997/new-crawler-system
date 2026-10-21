@@ -74,6 +74,8 @@ class PipelineTests(unittest.TestCase):
         task = app.TaskClass(ctx)
         task._native_tasks = tasks or Tasks()
         task._native_hook = mock.Mock()
+        task._native_app = mock.Mock()
+        task._native_app.stop.return_value = {"stoppedConfirmed": True}
         healthy = {"started": True, "dropped": 0, "buffered": 0, "targetReady": True,
                    "targets": [{"app": "com.xingin.xhs", "dropped": 0}]}
         task._native_hook.stats.side_effect = stats or [healthy, healthy]

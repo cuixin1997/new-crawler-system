@@ -101,6 +101,11 @@ class RunnableContext(FakeContext):
         super().__init__(params)
         self.ui = mock.Mock()
         self.hook = mock.Mock()
+        self.app = mock.Mock()
+        self.app.stopApp.return_value = json.dumps({"ok": True, "stoppedConfirmed": True})
+
+    def getApp(self):
+        return self.app
 
     def getUi(self):
         return self.ui
@@ -184,6 +189,7 @@ class ActionDispatchTests(unittest.TestCase):
                 self.assertTrue(result["bottom_reached"])
                 self.assertLess(len(json.dumps(result, ensure_ascii=False)), 900)
                 ctx.hook.clear.assert_called_once()
+                ctx.app.stopApp.assert_called_once_with("com.xingin.xhs", 10)
                 if method == "scroll_to_bottom":
                     search.return_value.search.assert_called_once_with(target)
                     search.return_value.scroll_to_bottom.assert_called_once()
@@ -206,9 +212,34 @@ class ActionDispatchTests(unittest.TestCase):
               mock.patch.object(app, "save_records", return_value="/capture/task.jsonl") as save,
               mock.patch.object(app, "SearchPage") as search):
             search.return_value.scroll_to_bottom.return_value = (False, 3)
-            with self.assertRaisesRegex(RuntimeError, "未确认到底"):
+            with self.assertRaisesRegex(RuntimeError, "连续8次"):
                 app.TaskClass(ctx).run()
         save.assert_called_once()
+
+    def test_stop_failure_prevents_clearing_hook_or_operating_pages(self):
+        for result in ({"ok": False, "message": "ROOT unavailable"},
+                       {"ok": True, "stoppedConfirmed": False}):
+            ctx = RunnableContext({"keyword": "沙发"})
+            ctx.app.stopApp.return_value = json.dumps(result)
+            with mock.patch.object(app, "SearchPage") as page, self.assertRaises(RuntimeError):
+                app.TaskClass(ctx).run()
+            page.assert_not_called()
+            ctx.hook.clear.assert_not_called()
+
+    def test_stop_precedes_hook_baseline_and_page_navigation(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        order = []
+        ctx.app.stopApp.side_effect = lambda *args: order.append("stop") or json.dumps({"ok": True, "stoppedConfirmed": True})
+        ctx.hook.clear.side_effect = lambda: order.append("clear")
+        class Session(StubCaptureSession):
+            def begin_window(self): order.append("baseline")
+        with (mock.patch.object(app, "CaptureSession", Session),
+              mock.patch.object(app, "save_records", return_value="/capture.jsonl"),
+              mock.patch.object(app, "SearchPage") as page):
+            page.return_value.search.side_effect = lambda *args: order.append("navigate")
+            page.return_value.scroll_to_bottom.return_value = (True, 8)
+            app.TaskClass(ctx).run()
+        self.assertEqual(order[:4], ["stop", "clear", "baseline", "navigate"])
 
     def test_detail_response_for_another_note_cannot_complete_target_task(self):
         class WrongNoteSession(StubCaptureSession):
@@ -226,34 +257,72 @@ class ActionDispatchTests(unittest.TestCase):
 
 
 class PageStopTests(unittest.TestCase):
+    @staticmethod
+    def session():
+        session = mock.Mock(keyword="")
+        session.list_data_count.return_value = 0
+        session.notes.return_value = []
+        return session
+
     def test_cancelled_gesture_is_retried_and_eventual_end_is_required(self):
         ctx = RunnableContext({"keyword": "沙发"})
-        ctx.ui.dump.side_effect = [json.dumps([{"text": "搜索结果"}])] * 5 + [
-            json.dumps([{"text": "没有更多了"}], ensure_ascii=False)]
-        ctx.ui.scroll_down.side_effect = [False, True]
+        ctx.ui.dump.return_value = json.dumps([{"text": "搜索结果"}])
+        ctx.ui.scroll_down.side_effect = [False] + [True] * 8
         with mock.patch("pages.search.time.sleep"):
-            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(max_scrolls=3)
-        self.assertEqual((reached, scrolls), (True, 1))
-        self.assertEqual(ctx.ui.scroll_down.call_count, 2)
+            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(self.session())
+        self.assertEqual((reached, scrolls), (True, 8))
+        self.assertEqual(ctx.ui.scroll_down.call_count, 9)
 
     def test_repeated_cancelled_gestures_do_not_look_like_bottom(self):
         ctx = RunnableContext({"keyword": "沙发"})
         ctx.ui.dump.return_value = json.dumps([{"text": "搜索结果"}])
         ctx.ui.scroll_down.return_value = False
         with mock.patch("pages.search.time.sleep"), self.assertRaisesRegex(RuntimeError, "连续3次"):
-            SearchPage(app.TaskClass(ctx)).scroll_to_bottom(max_scrolls=3)
+            SearchPage(app.TaskClass(ctx)).scroll_to_bottom(self.session(), max_scrolls=3)
         self.assertEqual(ctx.ui.scroll_down.call_count, 3)
 
-    def test_final_response_after_uncertain_gesture_can_confirm_end(self):
+    def test_page_end_flag_does_not_replace_eight_successful_slides(self):
         ctx = RunnableContext({"keyword": "沙发"})
         ctx.ui.dump.return_value = json.dumps([{"text": "搜索结果"}])
-        ctx.ui.scroll_down.return_value = False
-        session = mock.Mock(keyword="")
-        session.reached_end.side_effect = [False, True]
+        ctx.ui.scroll_down.return_value = True
+        session = self.session()
+        session.reached_end.return_value = True
         with mock.patch("pages.search.time.sleep"):
-            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(session, max_scrolls=3)
-        self.assertEqual((reached, scrolls), (True, 0))
-        self.assertEqual(ctx.ui.scroll_down.call_count, 1)
+            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(session)
+        self.assertEqual((reached, scrolls), (True, 8))
+        session.reached_end.assert_not_called()
+
+    def test_new_list_response_resets_consecutive_idle_slides(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        ctx.ui.dump.return_value = "[]"
+        ctx.ui.scroll_down.return_value = True
+        session = self.session()
+        def collect(seconds):
+            if ctx.ui.scroll_down.call_count == 7:
+                session.list_data_count.return_value = 1
+        session.collect_for.side_effect = collect
+        reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(session)
+        self.assertEqual((reached, scrolls), (True, 15))
+
+    def test_delayed_response_during_final_drain_resets_idle_slides(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        ctx.ui.dump.return_value = "[]"
+        ctx.ui.scroll_down.return_value = True
+        session = self.session()
+        def collect(seconds):
+            if seconds == 4 and ctx.ui.scroll_down.call_count == 8:
+                session.list_data_count.return_value = 1
+        session.collect_for.side_effect = collect
+        reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(session)
+        self.assertEqual((reached, scrolls), (True, 16))
+
+    def test_timeout_before_idle_confirmation_cannot_succeed(self):
+        ctx = RunnableContext({"keyword": "沙发"})
+        ctx.ui.dump.return_value = "[]"
+        ctx.ui.scroll_down.return_value = True
+        ctx.timeoutReached = lambda: ctx.ui.scroll_down.call_count >= 8
+        reached, slides = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(self.session())
+        self.assertEqual((reached, slides), (False, 8))
 
     def test_high_density_header_can_delegate_click_to_parent(self):
         ctx = RunnableContext({"keyword": "沙发"})
@@ -291,19 +360,19 @@ class PageStopTests(unittest.TestCase):
                 with self.assertRaises(error_type):
                     read_ui_nodes(app.TaskClass(ctx))
 
-    def test_search_stops_on_bottom_marker_without_scrolling(self):
+    def test_search_ignores_bottom_marker_and_waits_for_eight_idle_slides(self):
         ctx = RunnableContext({"action": "search", "keyword": "沙发"})
         ctx.ui.dump.return_value = json.dumps([{"text": "无更多内容"}], ensure_ascii=False)
-        reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(max_scrolls=3)
-        self.assertEqual((reached, scrolls), (True, 0))
-        ctx.ui.scroll_down.assert_not_called()
+        ctx.ui.scroll_down.return_value = True
+        reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(self.session())
+        self.assertEqual((reached, scrolls), (True, 8))
 
     def test_search_limit_does_not_count_as_bottom(self):
         ctx = RunnableContext({"action": "search", "keyword": "沙发"})
         ctx.ui.dump.return_value = json.dumps([{"text": "仍有更多笔记"}], ensure_ascii=False)
         ctx.ui.scroll_down.return_value = True
         with mock.patch("pages.search.time.sleep"):
-            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(max_scrolls=2)
+            reached, scrolls = SearchPage(app.TaskClass(ctx)).scroll_to_bottom(self.session(), max_scrolls=2)
         self.assertEqual((reached, scrolls), (False, 2))
         self.assertEqual(ctx.ui.scroll_down.call_count, 2)
 
@@ -316,7 +385,7 @@ class PageStopTests(unittest.TestCase):
         ctx.ui.scroll_down.return_value = False
         with mock.patch("pages.search.time.sleep"):
             with self.assertRaises(SecurityChallengeError):
-                SearchPage(app.TaskClass(ctx)).scroll_to_bottom(max_scrolls=2)
+                SearchPage(app.TaskClass(ctx)).scroll_to_bottom(self.session(), max_scrolls=2)
         ctx.ui.scroll_down.assert_called_once()
 
     def test_note_with_zero_comments_and_user_with_no_posts_finish_immediately(self):
@@ -352,7 +421,8 @@ class PageStopTests(unittest.TestCase):
 class CapturedRecordsTests(unittest.TestCase):
     def test_other_users_final_page_cannot_end_target_users_task(self):
         class Task:
-            pass
+            def log(self, line):
+                pass
 
         session = CaptureSession(Task(), "", target_action="user", target_id="target-user")
 
@@ -420,6 +490,21 @@ class CapturedRecordsTests(unittest.TestCase):
         self.assertTrue(session.reached_end(SEARCH))
         self.assertFalse(session.reached_end("api/sns/v4/note/user/posted"))
 
+    def test_list_data_counter_measures_valid_nonempty_responses_not_unique_ids(self):
+        session = CaptureSession(mock.Mock(), "沙发", target_action="search", target_id="沙发")
+        valid = self._search_mirror({"items": [{"note_id": "one"}]})
+        session._accept(valid)
+        session._accept(valid)
+        self.assertEqual(session.list_data_count(SEARCH), 2)
+        self.assertEqual(len(session.notes()), 1)
+        for event in (self._search_mirror({"items": []}),
+                      self._search_mirror({"items": [{"note_id": "two"}]}, keyword="餐桌"),
+                      self._search_mirror({"items": [{"note_id": "two"}]}, omitted=True),
+                      self._search_mirror({"unknown": []}),
+                      self._search_mirror({"items": [{"note_id": "two"}]}, status=500)):
+            session._accept(event)
+        self.assertEqual(session.list_data_count(SEARCH), 2)
+
     def test_camel_case_numeric_zero_marks_end_but_missing_or_string_does_not(self):
         for data, expected in (
             ({"items": []}, False),
@@ -478,6 +563,9 @@ class CapturedRecordsTests(unittest.TestCase):
 
         class Task:
             hook = Hook()
+
+            def log(self, line):
+                pass
 
             def timeout_reached(self):
                 return False

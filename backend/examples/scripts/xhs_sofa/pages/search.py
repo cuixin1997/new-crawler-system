@@ -9,7 +9,7 @@ from services.parser import SEARCH
 
 XHS_PACKAGE = "com.xingin.xhs"
 MAX_SEARCH_SLIDES = 2000
-SEARCH_BOTTOM_TEXTS = ("无更多内容", "没有更多内容", "没有更多了")
+SEARCH_IDLE_SLIDES = 8
 
 
 class AccountLoggedOutError(RuntimeError):
@@ -150,25 +150,43 @@ class SearchPage:
             raise RuntimeError("找不到搜索提交按钮；请查看无障碍节点并适配控件")
 
     def scroll_to_bottom(self, session=None, max_scrolls=MAX_SEARCH_SLIDES):
-        """逐屏触发搜索分页；只有明确的页面终点才能返回成功。"""
+        """连续8次成功滑动未拦截到当前关键词的新列表数据即结束。"""
+        if session is None:
+            raise RuntimeError("搜索列表结束判断需要 HOOK 采集会话")
         limit = max(0, min(int(max_scrolls), MAX_SEARCH_SLIDES))
-        keyword = session.keyword if session is not None else getattr(self, "keyword", "")
+        keyword = session.keyword
         if keyword:
             deadline = time.monotonic() + 8
             while not self._has_result_header(keyword):
                 if time.monotonic() >= deadline or self.task.timeout_reached():
-                    raise RuntimeError("搜索结果页未就绪，无法判断列表底部")
+                    raise RuntimeError("搜索结果页未就绪，无法开始列表采集")
                 time.sleep(0.3)
 
         slides = 0
+        idle_slides = 0
+        data_count = session.list_data_count(SEARCH)
         gesture_failures = 0
         while True:
-            nodes = read_ui_nodes(self.task)
-            if self._is_at_bottom(nodes) or (session is not None and session.reached_end(SEARCH)):
-                self.task.log("搜索结果已确认到底，共滚动 %d 次" % slides)
-                return True, slides
-            if slides >= limit or self.task.timeout_reached() or self.task.remaining_seconds() <= 5:
-                self.task.log("搜索结果未确认到底，已滚动 %d 次" % slides)
+            read_ui_nodes(self.task)
+            if self.task.timeout_reached() or self.task.remaining_seconds() <= 5:
+                self.task.log("搜索列表超时或剩余时间不足；滚动 %d 次；连续无新数据 %d/8" % (slides, idle_slides))
+                return False, slides
+            if idle_slides >= SEARCH_IDLE_SLIDES:
+                # 再收取延迟响应；安全验证、丢包、上传失败仍不能当作成功。
+                session.collect_for(4)
+                read_ui_nodes(self.task)
+                latest = session.list_data_count(SEARCH)
+                if latest > data_count:
+                    idle_slides = 0
+                    data_count = latest
+                elif not self.task.timeout_reached() and self.task.remaining_seconds() > 5:
+                    self.task.log("搜索列表连续8次滑动无新数据，采集结束；共滚动 %d 次，解析笔记 %d 条" % (
+                        slides, len(session.notes())))
+                    return True, slides
+                else:
+                    return False, slides
+            if slides >= limit:
+                self.task.log("搜索列表达到滚动保护次数，未满足连续8次无新数据条件")
                 return False, slides
             moved = self.task.ui.scroll_down()
             if not moved:
@@ -179,27 +197,21 @@ class SearchPage:
             else:
                 slides += 1
                 gesture_failures = 0
-            if session is not None:
-                session.collect_for(2)
-            else:
-                time.sleep(0.4)
-            nodes = read_ui_nodes(self.task)
-            if self._is_at_bottom(nodes) or (session is not None and session.reached_end(SEARCH)):
-                self.task.log("搜索结果已确认到底，共滚动 %d 次" % slides)
-                return True, slides
+            session.collect_for(2)
+            read_ui_nodes(self.task)
+            latest = session.list_data_count(SEARCH)
+            if latest > data_count:
+                idle_slides = 0
+                data_count = latest
+            elif moved:
+                idle_slides += 1
+            self.task.log("搜索列表滚动 %d 次；解析笔记 %d 条；连续无新数据 %d/8" % (
+                slides, len(session.notes()), idle_slides))
             if not moved:
                 if gesture_failures >= 3:
-                    raise RuntimeError("搜索结果页连续3次触屏滑动未完成，未确认到底；请检查当前窗口和无障碍状态")
+                    raise RuntimeError("搜索结果页连续3次触屏滑动未完成，未满足列表结束条件；请检查当前窗口和无障碍状态")
                 self.task.log("触屏滑动未完成，正在重试（%d/3），继续检查分页响应" % gesture_failures)
                 continue
-            if slides % 20 == 0:
-                self.task.log("搜索结果已滚动 %d 次，已解析笔记 %d 条，继续采集分页" %
-                              (slides, len(session.notes()) if session is not None else 0))
-
-    @staticmethod
-    def _is_at_bottom(nodes):
-        return any(str(node.get("text") or "").strip() in SEARCH_BOTTOM_TEXTS
-                   for node in nodes if isinstance(node, dict))
 
     def retry_sort_bounded(self, session):
         """首轮未解析时最多切换两个排序标签，以正文解析成功为停止条件。"""

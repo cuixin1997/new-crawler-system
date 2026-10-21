@@ -109,6 +109,10 @@ class XhsSofaTask(BaseTask):
 
         session = CaptureSession(self, target if action == "search" else "",
                                  target_action=action, target_id=target, on_response=on_response)
+        self.log("本轮任务先强停小红书，清除上轮页面状态")
+        stopped = self.app.stop("com.xingin.xhs")
+        if stopped.get("stoppedConfirmed") is not True:
+            raise RuntimeError("未确认小红书已强停，停止本轮任务")
         self.hook.clear()  # 隔离上一个任务的镜像，不读取请求头或凭据。
         session.begin_window()
         self.log("开始 %s 任务；目标=%s；监测接口=%d 条" %
@@ -180,6 +184,8 @@ class XhsSofaTask(BaseTask):
             raise RuntimeError("响应体省略、截断或解析失败，未确认本轮采集完成")
 
         if bottom_reached is False:
+            if action == "search":
+                raise RuntimeError("列表未满足连续8次滑动无新数据的结束条件，已保留已解析记录")
             raise RuntimeError("页面未确认到底：已停止滚动并保留已解析记录，请检查风控、页面结构或任务超时")
         required = REQUIRED_ENDPOINTS[action]
         if not any(session.has_parsed(endpoint) for endpoint in required):

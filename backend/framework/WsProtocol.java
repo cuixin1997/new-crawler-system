@@ -81,7 +81,7 @@ public final class WsProtocol {
         out.add(row("spawn", "name ≤" + e.get("spawnNameMaxLen") + " 字；params ≤" + e.get("spawnParamsMaxLen")
                 + " 字；间隔 ≥" + e.get("minIntervalSec") + " 秒；超时继承父任务（下限 " + e.get("minTimeoutSec") + " 秒）"));
         out.add(row("任务层级", "0跟 → 1一级 → " + e.get("maxLevel") + "级（到此为止）"));
-        out.add(row("spawn 上限", "单父任务 " + e.get("spawnMaxPerParent") + " 个子任务 / 全库 " + e.get("taskMaxTotal") + " 个任务"));
+        out.add(row("spawn 数量", "不设单父任务子任务数或全库任务总数的创建上限"));
         return out;
     }
 
@@ -139,7 +139,7 @@ public final class WsProtocol {
                 List.of(
                         "级别 = 父 + 1，最多到 " + e.get("maxLevel") + " 级；超时继承父任务",
                         "params 超长截断、intervalSeconds 低于下限强制抬升",
-                        "保护上限：单父 " + e.get("spawnMaxPerParent") + " 个子任务 / 全库 " + e.get("taskMaxTotal") + " 个任务，超限回执被拒")));
+                        "不设单父任务子任务数或全库任务总数的创建上限；仍校验授权、执行轮次与层级")));
         out.add(msg("welcome", "down", "注册成功", "hello 校验通过的回执",
                 """
                         {"action":"welcome","deviceId":1,"name":"crawl-sh-01"}""",

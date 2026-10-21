@@ -243,7 +243,7 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 | 设备→服务端 | `{"action":"hello","token":"...","name":"设备名","types":["业务编码",...]}` | 注册；types 为支持的业务编码，空 = 接受任意业务 |
 | 设备→服务端 | `{"action":"log","taskId":1,"runCount":1,"lines":["行1","行2"]}` | 追加运行日志（单条上限 2000 字） |
 | 设备→服务端 | `{"action":"status","taskId":1,"runCount":1,"status":"success","message":"..."}` | 结束回报，status 为 success/fail |
-| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"runCount":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 仅认证设备可对当前分配给自己的执行中父任务申报下级任务（level=父+1，最多到 2级）；保护上限：单父任务 500 个子任务、全库 10000 个任务 |
+| 设备→服务端 | `{"action":"spawn","parentTaskId":1,"runCount":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 仅认证设备可对当前分配给自己的执行中父任务申报下级任务（level=父+1，最多到 2级）；不设单父任务子任务数或全库任务总数的创建上限 |
 | 服务端→设备 | `{"action":"welcome","deviceId":1,"name":"..."}` | 注册成功 |
 | 服务端→设备 | `{"action":"run","taskId":1,"runCount":1,"name":"...","bizCode":"...","level":0,"parentTaskId":0,"timeoutSeconds":600,"params":{...}}` | 派单（超时不回报会被判失败） |
 | 服务端→设备 | `{"action":"spawned","parentTaskId":1,"taskId":9,"message":""}` | spawn 回执（taskId=0 表示被拒，看 message） |

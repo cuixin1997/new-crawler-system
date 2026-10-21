@@ -43,9 +43,6 @@ public final class TaskManager {
     /** 每任务保留的日志行数上限 */
     public static final int LOG_KEEP = 5000;
     private static final int DEFAULT_TIMEOUT = 600;
-    /** spawn 保护上限：单个父任务的子任务数 / 全库任务总数（防失控执行器无限灌库） */
-    private static final int SPAWN_MAX_PER_PARENT = 500;
-    private static final int TASK_MAX_TOTAL = 10_000;
     /** WS 协议字段上限（实现与 /wsproto 文档共用同一常量，改一处两边同步） */
     private static final int NAME_MAX_LEN = 64;
     private static final int TYPE_MAX_LEN = 64;
@@ -471,19 +468,6 @@ public final class TaskManager {
         }
         long interval = Math.max(0, intervalSeconds);
         if (interval > 0 && interval < MIN_INTERVAL_SEC) interval = MIN_INTERVAL_SEC;
-        // 灌库保护：单父任务子任务数与全库任务总数上限（失控执行器会被拒绝，回执 message 说明）
-        Object childCnt = Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id = ?", parentId);
-        if (asLong(childCnt) >= SPAWN_MAX_PER_PARENT) {
-            reply.put("taskId", 0L);
-            reply.put("message", "该父任务下的子任务数已达上限 " + SPAWN_MAX_PER_PARENT);
-            return reply;
-        }
-        Object totalCnt = Db.cell("SELECT COUNT(*) FROM crawler_task");
-        if (asLong(totalCnt) >= TASK_MAX_TOTAL) {
-            reply.put("taskId", 0L);
-            reply.put("message", "系统任务总数已达上限 " + TASK_MAX_TOTAL + "，请清理历史任务");
-            return reply;
-        }
         long now = now();
         Map<String, Object> r = Db.execute(
                 "INSERT INTO crawler_task (name, biz_code, level, parent_id, params, submitter,"
@@ -774,8 +758,9 @@ public final class TaskManager {
         m.put("statusMsgMaxLen", MSG_MAX_LEN);
         m.put("spawnNameMaxLen", SPAWN_NAME_MAX);
         m.put("spawnParamsMaxLen", SPAWN_PARAMS_MAX);
-        m.put("spawnMaxPerParent", SPAWN_MAX_PER_PARENT);
-        m.put("taskMaxTotal", TASK_MAX_TOTAL);
+        // null 表示不设数量上限；保留字段名兼容既有协议事实消费者。
+        m.put("spawnMaxPerParent", null);
+        m.put("taskMaxTotal", null);
         m.put("minIntervalSec", MIN_INTERVAL_SEC);
         m.put("minTimeoutSec", MIN_TIMEOUT_SEC);
         return m;

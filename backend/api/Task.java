@@ -400,7 +400,7 @@ public class Task extends Api {
     }
 
     @Title("派生子任务")
-    @Desc("拉模式：执行器跑完上级任务后申报下级任务（与 WS spawn 同规则：级别=父+1 封顶 2 级、继承父超时与提交人、单父 500 / 全库 10000 上限）")
+    @Desc("拉模式：执行器跑完上级任务后申报下级任务（与 WS spawn 同规则：级别=父+1 封顶 2 级、继承父超时与提交人、不设子任务数或全库任务总数的创建上限）")
     @ReturnNote("action=spawned; parentTaskId; taskId 新任务 id（0=被拒）; message 被拒原因（成功为空串）")
     public Object spawn() {
         return TaskManager.spawnChild(getUsername(), getString("device") == null ? getUsername() : getString("device"),

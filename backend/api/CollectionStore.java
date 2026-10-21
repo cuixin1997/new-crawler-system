@@ -240,10 +240,6 @@ public final class CollectionStore {
             }
             boolean created = false;
             if (!collected && !exists) {
-                if (number(Db.cell("SELECT COUNT(*) FROM crawler_task WHERE parent_id = ?", parentId)) >= 500
-                        || number(Db.cell("SELECT COUNT(*) FROM crawler_task")) >= 10000) {
-                    throw new ApiException(409, "任务数量已达派生上限");
-                }
                 String finalName = taskName.isEmpty() ? text(parent.get("name")) + "-L" + detailLevel : taskName;
                 if (finalName.length() > 128) finalName = finalName.substring(0, 128);
                 taskId = number(Db.execute("INSERT INTO crawler_task (name,biz_code,level,parent_id,params,submitter,"

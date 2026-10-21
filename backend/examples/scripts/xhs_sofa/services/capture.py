@@ -28,6 +28,7 @@ class CaptureSession:
         self._errors = {}
         self._records = {}
         self._hits = {endpoint: 0 for endpoint in ENDPOINTS}
+        self._list_data = {endpoint: 0 for endpoint in (SEARCH, POSTED)}
         self._keyword_unverified = False
         self._loss_baseline = None
 
@@ -140,10 +141,13 @@ class CaptureSession:
         if self._explicit_page_end(payload) and self._end_belongs_to_target(
                 endpoint, request, url, records):
             self._ended.add(endpoint)
+        new_notes = 0
         for record in records:
             key = (record["kind"], record.get("id"))
             previous = self._records.get(key)
             if previous is None:
+                if record["kind"] == "note":
+                    new_notes += 1
                 record["sources"] = [endpoint]
                 self._records[key] = record
             else:
@@ -157,6 +161,14 @@ class CaptureSession:
                         })
                     elif field not in ("kind", "id", "sources") and value and not previous.get(field):
                         previous[field] = value
+        if endpoint in self._list_data:
+            note_count = sum(row.get("kind") == "note" for row in records)
+            # 统计本轮新拦截到的有效非空列表响应，不以笔记ID去重结果代替流量。
+            # 空列表、其它关键词、正文缺失或结构无法解析均不能重置静默计数。
+            if note_count:
+                self._list_data[endpoint] += 1
+            self.task.log("列表响应：解析笔记 %d 条；新增 %d；重复 %d；累计 %d" % (
+                note_count, new_notes, note_count - new_notes, len(self.notes(endpoint))))
         if self.on_response is not None:
             self.on_response(mirror, endpoint, records)
 
@@ -287,6 +299,9 @@ class CaptureSession:
 
     def hit_count(self, endpoint):
         return self._hits.get(endpoint, 0)
+
+    def list_data_count(self, endpoint):
+        return self._list_data.get(endpoint, 0)
 
     def summary(self):
         names = lambda paths: sorted(ALIASES[path] for path in paths)
