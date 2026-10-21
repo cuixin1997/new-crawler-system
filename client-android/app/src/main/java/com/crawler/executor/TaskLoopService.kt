@@ -419,6 +419,9 @@ class TaskLoopService : Service() {
         ExecutorState.update { it.copy(currentTask = "#$taskId $name", status = "执行中") }
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
         val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device, runCount) }
+        fun taskLog(line: String) { ExecutorState.log(line); buffer.add(line) }
+        val progress = TaskRunProgress(timeout, ::taskLog)
+        taskLog("[INFO] 执行开始：第 $runCount 次，级别 $taskLevel，超时 ${timeout}s")
         var status = "fail"
         var message = ""
         try {
@@ -444,11 +447,12 @@ class TaskLoopService : Service() {
             val ctx = RunContext(
                 taskId, bizCode, paramsJson, timeout, caps,
                 onLog = { line ->
-                    ExecutorState.log(line)
-                    buffer.add(line)
+                    progress.activity()
+                    taskLog(line)
                 },
                 onSpawn = { childName, childBiz, childParams, interval ->
                     client.spawn(taskId, device, childName, childBiz, childParams, interval, runCount)
+                        .also { progress.detail(true) }
                 },
                 runCount = runCount,
                 level = taskLevel,
@@ -458,12 +462,25 @@ class TaskLoopService : Service() {
                 },
                 onDetailCreate = { detailId, parent, business, childName, params, sourceWord, guard ->
                     client.createDetail(taskId, runCount, device, detailId, parent, business,
-                        childName, params, sourceWord, guard).toString()
+                        childName, params, sourceWord, guard).also { receipt ->
+                            if (receipt.optLong("taskId") > 0) progress.detail(receipt.optBoolean("created"))
+                        }.toString()
                 },
                 onDataUpload = { data, resourceId, recordKey, sourceWord, sourceUrl, guard ->
+                    val uploadStart = System.nanoTime()
+                    taskLog("[INFO] 正在上传采集结果：本批 ${data.length} 字符")
                     try {
-                        client.uploadData(taskId, runCount, device, resourceId, recordKey, data, sourceWord, guard, sourceUrl).toString()
+                        client.uploadData(taskId, runCount, device, resourceId, recordKey, data, sourceWord, guard, sourceUrl).also { receipt ->
+                            val confirmed = receipt.optBoolean("confirmed")
+                            val skipped = receipt.optBoolean("skipped") && receipt.optString("reason") == "already_collected"
+                            progress.upload(confirmed, skipped, recordKey)
+                            val elapsed = (System.nanoTime() - uploadStart) / 1_000_000
+                            taskLog(if (confirmed) "[SUCCESS] 上传确认：消息队列已确认，用时 ${elapsed}ms"
+                                else if (skipped) "[INFO] 上传复用：资源已采集，用时 ${elapsed}ms"
+                                else "[WARN] 上传返回未确认，请等待业务脚本重试")
+                        }.toString()
                     } catch (failure: Exception) {
+                        taskLog("[ERROR] 采集结果上传失败：${failure.javaClass.simpleName}")
                         if (guard.isActive()) notifyFailure(client, taskId, runCount, device, "upload_failure", targetApp, "")
                         throw failure
                     }
@@ -491,18 +508,21 @@ class TaskLoopService : Service() {
                 },
                 beforeIdentityWrite = { checkTaskIdentity() },
             )
-            val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout)
+            taskLog("[INFO] 运行环境就绪，开始执行 Python 脚本")
+            val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout,
+                onProgress = { progress.pulse() })
             checkTaskIdentity()
             if (r.optBoolean("ok")) {
                 status = "success"
                 message = r.optString("result").take(900)
             } else {
-                message = r.optString("error").take(900)
+                val detail = r.optString("error")
+                detail.lineSequence().filter { it.isNotBlank() }.forEach { taskLog("[ERROR] $it") }
+                message = detail.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty().take(900)
             }
         } catch (e: Exception) {
             message = (e.message ?: e.toString()).take(900)
-        } finally {
-            buffer.flush()
+            taskLog("[ERROR] 执行异常：$message")
         }
         val limited = limitFailure.get()
         if (limited != null) {
@@ -516,6 +536,8 @@ class TaskLoopService : Service() {
         } else if (status == "fail") {
             notifyFailure(client, taskId, runCount, device, "task_failure", targetApp, "")
         }
+        taskLog(progress.summary())
+        buffer.flush()
         val report = runCatching { client.report(taskId, status, message, device, runCount) }
         report.onFailure {
             ExecutorState.log("任务 #$taskId 结果上报失败：${it.message}（云端可能按超时处理）")

@@ -8,9 +8,10 @@ class LogBuffer(private val flusher: (List<String>) -> Unit) {
     private var lastFlush = System.currentTimeMillis()
 
     @Synchronized fun add(line: String) {
-        var remaining = line.take(2000)
+        var remaining = if (line.length <= 32_000) line
+            else line.take(1000) + "\n[WARN] 日志过长，保留开头和末尾\n" + line.takeLast(30_000)
         while (remaining.isNotEmpty()) {
-            var end = remaining.length
+            var end = minOf(remaining.length, 2000)
             while (JSONArray().put(remaining.substring(0, end)).toString().length > 8000) end /= 2
             if (end < remaining.length && Character.isHighSurrogate(remaining[end - 1]) && Character.isLowSurrogate(remaining[end])) end--
             buf.add(remaining.substring(0, end))

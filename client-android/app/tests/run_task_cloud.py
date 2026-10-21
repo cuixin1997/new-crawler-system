@@ -60,7 +60,9 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                         "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
                         "-d", output, str(source / "CloudClient.kt"), str(source / "DevicePresence.kt"), str(source / "InstalledAppCatalog.kt"),
                         str(tests / "TaskCloudRegression.kt"), str(tests / "DevicePresenceRegression.kt"),
-                        str(tests / "InstalledAppsRegression.kt"), str(source / "LogBuffer.kt"), str(tests / "LogBufferRegression.kt"), *map(str, sorted((tests / "catalog_stubs").glob("*.kt"))),
+                        str(tests / "InstalledAppsRegression.kt"), str(source / "LogBuffer.kt"), str(tests / "LogBufferRegression.kt"),
+                        str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(tests / "TaskLoggingRegression.kt"),
+                        *map(str, sorted((tests / "catalog_stubs").glob("*.kt"))),
                         *map(str, work.glob("*.kt"))], check=True, timeout=60)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp",
                         os.pathsep.join([output, classpath]), "com.crawler.executor.TaskCloudRegression"],
@@ -73,6 +75,8 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                        check=True, timeout=25)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([output, classpath]),
                         "com.crawler.executor.LogBufferRegression"], check=True, timeout=15)
+        subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([output, classpath]),
+                        "com.crawler.executor.TaskLoggingRegression"], check=True, timeout=15)
 
 
 if __name__ == "__main__":

@@ -331,7 +331,8 @@ object PyRunner {
      * purgeRoot = 脚本落盘根目录（热更新换版本目录、跨业务同名模块的缓存清理靠它）。
      * 超时由本方法看护（脚本线程无法强杀，只能放弃等待——脚本内应自查 timeout_reached 主动让出）。
      */
-    fun runTask(scriptDir: File, purgeRoot: File, entry: String, ctx: RunContext, timeoutSeconds: Int): JSONObject {
+    fun runTask(scriptDir: File, purgeRoot: File, entry: String, ctx: RunContext, timeoutSeconds: Int,
+                onProgress: () -> Unit = {}): JSONObject {
         check(initialized) { "Python 运行时未初始化" }
         if (!busy.compareAndSet(false, true)) {
             return JSONObject().put("ok", false).put("error", "上一个 Python 脚本仍在运行")
@@ -359,7 +360,7 @@ object PyRunner {
             throw e
         }
         return try {
-            JSONObject(future.get(timeoutSeconds.toLong(), TimeUnit.SECONDS))
+            JSONObject(TaskAwait.await(future, timeoutSeconds.toLong() * 1000, onProgress))
         } catch (e: TimeoutException) {
             ctx.expire()
             JSONObject()

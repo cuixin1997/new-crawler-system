@@ -18,6 +18,11 @@ object LogBufferRegression {
         val escaped = LogBuffer { batch -> check(JSONArray(batch).toString().length <= 8000);controlLines.addAll(batch) }
         escaped.add(controls);escaped.flush()
         check(controlLines.joinToString("") == controls)
+        val longTrace = "[ERROR] Traceback\n" + "line 中文 😀\n".repeat(1000)
+        val traceLines = mutableListOf<String>()
+        val trace = LogBuffer { batch -> check(batch.all { it.length <= 2000 }); traceLines.addAll(batch) }
+        trace.add(longTrace); trace.flush()
+        check(traceLines.joinToString("") == longTrace)
         var fail = true
         val retried = mutableListOf<String>()
         val retry = LogBuffer { batch -> if (fail) error("synthetic transport failure") else retried.addAll(batch) }

@@ -17,13 +17,13 @@ def run_task(script_dir, purge_root, entry, ctx):
 
     purge_root = 脚本落盘根目录（scripts/）：热更新换版本目录、以及跨业务的同名模块
     （如都叫 task.py）全靠它把 sys.modules 里的旧缓存清干净。
-    error 取堆栈尾部——回报字段有长度上限，尾部才含异常类型与消息。
+    error 最多保留堆栈尾部16000字符；执行器单独分批上报异常日志，结果字段仍用末行摘要。
     """
     try:
         result = _run(script_dir, purge_root, entry, ctx)
         return json.dumps({"ok": True, "result": result}, ensure_ascii=False, default=str)
     except Exception:
-        return json.dumps({"ok": False, "error": traceback.format_exc()[-800:]}, ensure_ascii=False)
+        return json.dumps({"ok": False, "error": traceback.format_exc()[-16000:]}, ensure_ascii=False)
 
 
 def _run(script_dir, purge_root, entry, ctx):

@@ -45,7 +45,9 @@ public class Task extends Api {
         ));
         rules.put("log", List.of(
                 new ApiParam("id").type("int").require(true).desc("任务 id"),
-                new ApiParam("limit").type("int").def("200").min(1).max(500).desc("返回最近多少行（时间正序）")
+                new ApiParam("limit").type("int").def("500").min(1).max(TaskManager.LOG_KEEP).desc("每次读取行数，最多5000行（时间正序）"),
+                new ApiParam("afterId").type("long").def("0").min(0).desc("仅取此日志行号后的新增记录，与beforeId二选一"),
+                new ApiParam("beforeId").type("long").def("0").min(0).desc("仅取此日志行号前的历史记录，与afterId二选一")
         ));
         rules.put("run", List.of(new ApiParam("id").type("int").require(true).desc("任务 id")));
         rules.put("pause", List.of(new ApiParam("id").type("int").require(true).desc("任务 id")));
@@ -178,7 +180,7 @@ public class Task extends Api {
     @Desc("查看任务运行日志（执行器回报 + 系统调度记录），时间正序")
     @ReturnNote("数组：id 行号; line 日志内容; createdAt 时间戳(秒)")
     public Object log() {
-        return TaskManager.taskLog(getUsername(), isAdmin(), getLong("id"), getInt("limit"));
+        return TaskManager.taskLog(getUsername(), isAdmin(), getLong("id"), getInt("limit"), getLong("afterId"), getLong("beforeId"));
     }
 
     @Title("立即执行")

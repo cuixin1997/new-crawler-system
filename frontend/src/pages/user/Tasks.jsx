@@ -21,6 +21,7 @@ import { DataGrid } from '@mui/x-data-grid';
 import { api, getLoginUser } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
 import { paramsToText, textToParams } from '../../taskParams.js';
+import TaskLogDialog from './TaskLogDialog.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
 /** 任务级别文案与配色 */
@@ -140,11 +141,6 @@ export default function Tasks() {
 
   // 日志弹窗
   const [logFor, setLogFor] = useState(null);
-  const [logLines, setLogLines] = useState(null);
-  const [logErr, setLogErr] = useState('');
-  const logBoxRef = useRef(null);
-  const logStick = useRef(true); // 用户没往上翻时新日志自动滚底
-
   // 列表 + 在线设备 5 秒轮询（任务状态由执行器带外变更）
   useEffect(() => {
     let stop = false;
@@ -375,50 +371,7 @@ export default function Tasks() {
     }
   };
 
-  const openLog = (row) => {
-    setLogFor(row);
-    setLogLines(null);
-    setLogErr('');
-    logStick.current = true;
-  };
-
-  // 日志弹窗打开期间 5 秒轮询（任务被删除时自动关闭弹窗）
-  useEffect(() => {
-    if (!logFor) return;
-    let stop = false;
-    const load = () => api('Task.Log', { id: logFor.id, limit: 200 })
-      .then((r) => !stop && setLogLines(r))
-      .catch((e) => {
-        if (stop) return;
-        if (e.ret === 400) {
-          setLogFor(null);
-          setErr('任务已被删除，日志已不可查看');
-        } else {
-          setLogErr(e.message);
-        }
-      });
-    load();
-    const timer = setInterval(load, 5000);
-    return () => { stop = true; clearInterval(timer); };
-  }, [logFor]);
-
-  // 新日志到达时自动滚底（用户主动上翻查看历史时不打扰）
-  useEffect(() => {
-    const el = logBoxRef.current;
-    if (el && logStick.current) el.scrollTop = el.scrollHeight;
-  }, [logLines]);
-
-  const copyLog = async () => {
-    const text = (logLines || [])
-      .map((l) => `[${new Date(l.createdAt * 1000).toLocaleTimeString()}] ${l.line}`)
-      .join('\n');
-    try {
-      await navigator.clipboard.writeText(text);
-      toast('日志已复制到剪贴板');
-    } catch {
-      toast('复制失败，请手动选择文本复制', 'error');
-    }
-  };
+  const openLog = (row) => setLogFor(row);
 
   const online = devices.filter((d) => d.online);
   const enabledBizs = bizs.filter((b) => b.enabled);
@@ -766,39 +719,8 @@ export default function Tasks() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={!!logFor} onClose={() => setLogFor(null)} maxWidth="md">
-        <DialogTitle>运行日志：#{logFor?.id} {logFor?.name}</DialogTitle>
-        <DialogContent>
-          {logErr && <Alert severity="error">{logErr}</Alert>}
-          {!logLines ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress /></Box>
-          ) : logLines.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>暂无日志（等待调度或执行器上报）</Typography>
-          ) : (
-            <Box ref={logBoxRef} onScroll={() => {
-              const el = logBoxRef.current;
-              logStick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-            }}
-              sx={{ maxHeight: 420, overflow: 'auto', bgcolor: 'grey.50', borderRadius: 1, p: 1.5, fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.7 }}>
-              {logLines.map((l) => (
-                <Box key={l.id}>
-                  <Typography component="span" variant="caption" color="text.secondary" sx={{ mr: 1, fontFamily: 'inherit' }}>
-                    {new Date(l.createdAt * 1000).toLocaleTimeString()}
-                  </Typography>
-                  <Typography component="span" variant="body2" sx={{ fontFamily: 'inherit' }}>{l.line}</Typography>
-                </Box>
-              ))}
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                共 {logLines.length} 行（最近 5 秒自动刷新）
-              </Typography>
-            </Box>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button startIcon={<ContentCopyIcon />} disabled={!logLines?.length} onClick={copyLog}>复制日志</Button>
-          <Button onClick={() => setLogFor(null)}>关闭</Button>
-        </DialogActions>
-      </Dialog>
+      <TaskLogDialog task={logFor ? (rows || []).find((row) => row.id === logFor.id) || logFor : null}
+        onClose={() => setLogFor(null)} />
     </Stack>
   );
 }

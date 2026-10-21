@@ -41,7 +41,7 @@ public final class TaskManager {
     /** 连接后允许的 hello 认证时限 */
     private static final long HELLO_TIMEOUT_MS = 10_000;
     /** 每任务保留的日志行数上限 */
-    private static final int LOG_KEEP = 500;
+    public static final int LOG_KEEP = 5000;
     private static final int DEFAULT_TIMEOUT = 600;
     /** spawn 保护上限：单个父任务的子任务数 / 全库任务总数（防失控执行器无限灌库） */
     private static final int SPAWN_MAX_PER_PARENT = 500;
@@ -187,7 +187,7 @@ public final class TaskManager {
         Db.execute("CREATE TABLE IF NOT EXISTS crawler_task_log (id BIGINT PRIMARY KEY AUTO_INCREMENT,"
                 + " task_id BIGINT NOT NULL, line VARCHAR(2000) NOT NULL, created_at BIGINT NOT NULL,"
                 + " KEY idx_task (task_id, id))"
-                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='爬虫任务运行日志（每任务保留最近500行）'");
+                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='爬虫任务运行日志（每任务保留最近5000行）'");
         Db.execute("CREATE TABLE IF NOT EXISTS crawler_task_executor (task_id BIGINT NOT NULL,"
                 + " username VARCHAR(32) NOT NULL, PRIMARY KEY (task_id, username),"
                 + " KEY idx_executor (username), FOREIGN KEY (task_id) REFERENCES crawler_task(id) ON DELETE CASCADE)"
@@ -356,7 +356,7 @@ public final class TaskManager {
             Db.execute("UPDATE crawler_device SET task_ok = task_ok + ?, task_fail = task_fail + ? WHERE name = ?",
                     "success".equals(status) ? 1 : 0, "fail".equals(status) ? 1 : 0, deviceName);
         }
-        addLog(taskId, "执行结束：" + ("success".equals(status) ? "成功" : "失败") + (message.isEmpty() ? "" : " — " + cut(message, 200)));
+        addLog(taskId, "执行结束：" + ("success".equals(status) ? "成功" : "失败") + (message.isEmpty() ? "" : " — " + cut(message, MSG_MAX_LEN)));
         pruneLogs(taskId);
         Db.txCommit();
         DeviceConn owner = findDeviceByName(deviceName);
@@ -1260,14 +1260,26 @@ public final class TaskManager {
         return out;
     }
 
-    /** 任务日志（时间正序，默认最近 200 行） */
+    /** 兼容内部旧调用；任务日志按行号正序返回。 */
     public static List<Map<String, Object>> taskLog(String username, boolean isAdmin, long taskId, int limit) {
+        return taskLog(username, isAdmin, taskId, limit, 0, 0);
+    }
+
+    public static List<Map<String, Object>> taskLog(String username, boolean isAdmin, long taskId, int limit,
+                                                      long afterId, long beforeId) {
         requireTask(taskId, username, isAdmin);
-        if (limit <= 0) limit = 200;
-        limit = Math.min(limit, 500);
+        if (afterId < 0 || beforeId < 0 || (afterId > 0 && beforeId > 0))
+            throw new ApiException("afterId 和 beforeId 只能传入一个非负行号");
+        if (limit <= 0) limit = 500;
+        limit = Math.min(limit, LOG_KEEP);
+        String range = afterId > 0 ? " AND id > ?" : beforeId > 0 ? " AND id < ?" : "";
+        List<Object> params = new ArrayList<>(); params.add(taskId);
+        if (afterId > 0 || beforeId > 0) params.add(afterId > 0 ? afterId : beforeId);
+        params.add(limit);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : Db.query("SELECT * FROM (SELECT id, line, created_at FROM crawler_task_log"
-                + " WHERE task_id = ? ORDER BY id DESC LIMIT ?) t ORDER BY id", taskId, limit)) {
+                + " WHERE task_id = ?" + range + " ORDER BY id " + (afterId > 0 ? "ASC" : "DESC")
+                + " LIMIT ?) t ORDER BY id", params.toArray())) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", asLong(r.get("id")));
             m.put("line", str(r.get("line")));

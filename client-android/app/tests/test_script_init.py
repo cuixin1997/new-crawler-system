@@ -92,6 +92,20 @@ class ScriptInitTests(unittest.TestCase):
             self.assertEqual("done", result["result"])
         self.assertEqual(["init", "setup", "run", "teardown", "setup", "run", "teardown"], self.ctx.logs)
 
+    def test_task_error_retains_traceback_beyond_old_800_character_limit(self):
+        directory = self.package("traceback", {
+            "app.py": "class TaskClass:\n    def __init__(self, ctx): pass\n"
+                      "    def setup(self): pass\n"
+                      "    def run(self): raise ValueError('diagnostic-' + 'x'*1500 + '-actual-error')\n"
+                      "    def teardown(self): pass\n",
+        })
+        result = json.loads(runner.run_task(str(directory), str(self.root), "app.py", self.ctx))
+        self.assertFalse(result["ok"])
+        self.assertGreater(len(result["error"]), 800)
+        self.assertIn('Traceback', result["error"])
+        self.assertIn('ValueError: diagnostic-', result["error"])
+        self.assertTrue(result["error"].endswith('-actual-error\n'))
+
 
 if __name__ == "__main__":
     unittest.main()

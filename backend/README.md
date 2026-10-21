@@ -223,7 +223,9 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 - 下级任务两个来源：①执行器跑完上级任务后通过 WS `spawn` 消息**自动申报**（主流程）；②用户在页面手动创建（必选上级任务，级别须相邻）
 - 一次性任务跑完即终态；间隔任务每次跑完自动排下一轮（`next_run_at = now + interval`），暂停/恢复/立即执行随时可控
 - 执行超时（默认 600 秒，可按任务配置）或设备断开连接的任务自动判失败，间隔任务照常排下一轮
-- 数据落在 MySQL 四张表（启动自动建表）：`crawler_device`（设备）、`crawler_business`（业务）、`crawler_task`（任务）、`crawler_task_log`（日志，每任务保留最近 500 行）
+- 数据落在 MySQL 四张表（启动自动建表）：`crawler_device`（设备）、`crawler_business`（业务）、`crawler_task`（任务）、`crawler_task_log`（日志，每任务保留最近 5000 行）
+
+任务日志支持按关键词、级别与执行轮次筛选、暂停刷新、跟随最新及复制/下载筛选结果。默认先读最近500条，`Task.Log(id,limit,afterId,beforeId)` 可按行号读取新增或更早记录；两个游标不可同时使用，返回仍为时间正序数组，limit最大5000。界面每3秒只读取新增记录，不反复下载整份历史。旧日志缺少执行起点时显示“未标记轮次”，不推断归属。
 
 ### 执行器（设备）接入协议
 
