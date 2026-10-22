@@ -1,0 +1,7 @@
+interface:
+  display_name: "爬虫平台脚本"
+  short_description: "为本爬虫平台编写采集脚本，查询内置命令并按 MCP 草稿流程交付"
+  default_prompt: "使用 $crawler-script 按业务需求查询平台内置命令，编写或修改采集脚本并保存为可审阅草稿。"
+
+policy:
+  allow_implicit_invocation: true

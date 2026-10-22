@@ -315,6 +315,10 @@ java -cp out SampleWorker worker1 worker123
 右侧代码编辑器提供 Python 高亮、项目文件与执行器 API 补全；`Ctrl+S` 保存草稿。
 工作区最右侧提供可折叠的「内置命令文档」，可按名称、用途或分类搜索，展开查看参数、默认值、
 返回值、能力要求和可复制示例；窄窗口通过顶部「内置命令」按钮打开抽屉。
+
+同一份内置命令目录现在也通过 MCP 的 `script_commands_list` / `script_command_get` 提供，
+供 AI 查询后编写脚本。可调用的 `crawler-script` 技能及安装、维护方式见
+[脚本技能与命令查询](docs/脚本技能与命令查询.md)。
 文档与补全、悬停说明、参数提示共用 `frontend/src/pages/admin/scriptCommands.js` 清单。
 输入 `self.`、`self.ui.`、`self.tasks.` 等触发联想，`Ctrl+Space` 手动补全，
 `Ctrl+Shift+Space` 查看函数参数；页面对象支持 `self.task` / `task`，初始化文件支持 `ctx`。

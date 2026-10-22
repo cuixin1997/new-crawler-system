@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:script-sdk": "node --test tests/scriptCommands.test.mjs",
+    "test:script-sdk": "python ../tools/generate_script_sdk.py --check && node --test tests/scriptCommands.test.mjs",
     "test:visual": "node --test tests/visualPython.test.mjs",
     "test:commands": "node --test tests/scriptCommandList.test.mjs",
     "test:task-safety": "node --test tests/taskSafety.test.mjs"

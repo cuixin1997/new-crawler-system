@@ -744,3 +744,16 @@ MCP支持2026-07-28逐请求协议及server/discover，同时明确适配2025-11
 浏览器使用独立模拟接口验收，覆盖固定设备及选择设备入口、355节点长树、竖屏360x800与横屏800x400、1920x855/1280x720/390x844。验证窗口无整体溢出、树和高级区局部滚动、高亮坐标、Tab/窄屏切换的输入保持、租约/释放、OCR结果、参数错误、离线/任务运行提示；最终新页面控制台无error/warn。前端既有60项通过，正式暂存源码独立导出构建成功，排除未提交的Task.java/Tasks.jsx/wrapper等原有修改。截图与构建证据仅留backend/out/device-debug-ux-20261022/，浏览器图是模拟设备，不是新增真机操作验收。
 
 仅替换frontend/dist静态产物，备份原dist，资源先复制、index最后原子替换；HTTP逐文件核对16个正式资源SHA256，docs正常。后端PID59876及8080/8081归属、启动时间不变；未重启Java、安装APK或操作真实手机/业务数据。原清空子任务源码、15行事故记录、wrapper与PNG保留不提交，历史恢复状态不变。
+
+
+## 2026-10-22 内置命令 MCP 查询与 crawler-script 技能
+
+用户批准补齐内置命令发现，并要求提供可调用技能。本轮把原前端命令清单迁移到 shared/script-sdk.json，仍为58个方法和14个属性、7组；编辑器联想/文档/图形编程直接读取同一JSON。tools/generate_script_sdk.py生成分块Base64内嵌的ScriptSdkData.java和技能离线参考，以内容SHA256标识目录版本；后端运行与原JDK17编译不新增依赖、资源路径或构建工具。修改共享目录或技能主文件后须重新生成，test:script-sdk包含生成物同步检查。
+
+MCP新增只读script_commands_list和script_command_get，普通有效账号按script:read读取，无业务API、手机或写收据调用；分页搜索支持中文/英文/完整调用名及组/方法属性筛选，详情含Python默认表达式、返回、能力与示例。管理员工具总数54；新增crawler://sdk/commands和crawler://skills/crawler-script资源、write_crawler_script(goal)提示词。现有草稿/发布协议、执行器上传与设备调试边界保持。文档目录版本不证明手机APK已更新；草稿静态校验仍不检查全部Python语法、方法存在性或真机行为。
+
+skills/crawler-script提供可显式调用及自动发现的Codex技能，含最小TaskClass入口、capabilities字符串、完整files草稿、init.py HOOK结构、草稿与授权发布流程、只读观察/租约调试及unknown不重放。完整72项SDK参考由同源生成。已仅安装到本机~/.agents/skills/crawler-script，3文件逐项SHA相同，未修改MCP账号Token或配置。技能格式/两段Python示例及引用检查通过，独立行为推演通过；官方本地发现方式见backend/docs/脚本技能与命令查询.md。
+
+工作区验证：MCP隔离协议448项及140组独立输出Schema通过；官方Python MCP SDK2.0.0在随机127.0.0.1回环的2026-07-28/2025-11-25两版均验证54工具、72目录、资源和提示词。前端SDK7/命令列表6/图形Python14/任务安全3项通过。未运行task_clear_children_mysql.py，未保存真实业务草稿、发布采集脚本、运行任务或操作手机。正式构建与部署验收另行记录。
+
+提交仅包含本轮MCP/共享目录/技能/文档与本节。原Task.java、Tasks.jsx、TaskChildren/事故测试、15行事故记录、Gradle wrapper和用户PNG均保留，不混入本次提交或正式构建。

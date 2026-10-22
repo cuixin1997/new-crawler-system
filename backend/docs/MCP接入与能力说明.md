@@ -114,6 +114,7 @@ curl.exe --noproxy "*" "http://127.0.0.1:8080/mcp" `
 - 查询：`task_list` → `task_get` → `task_logs` / `task_children` / `task_sources`。任务和子任务使用从 0 开始的 `page`、`pageSize`；子任务包含成功、失败和停用记录。来源按返回游标继续，日志 `afterId`/`beforeId` 互斥。截断信息必须保留，不能把一页当成全部结果。
 - 任务：`task_create` 的 `params` 直接传对象。每次写请求提供 `idempotencyKey`，同一键必须对应相同工具和参数。入队后查询状态，不能把入队当成采集完成。`task_pause` 只暂停后续调度，当前轮次继续；`task_run` 会恢复暂停并允许重跑。
 - 脚本：读取已发布版本 → `script_draft_save` → `script_draft_diff` / `script_draft_validate` → `script_draft_publish`。`files` 为 `[{"path":"app.py","content":"..."}]`，无需自行进行双层 JSON 编码。保存已有草稿必须携带上次读取的 `expectedSnapshot`；静态校验不执行 Python，不代替真机验证。
+- 编写脚本前，用 `script_commands_list` 搜索内置能力，再用 `script_command_get` 读取真实 Python 签名、参数和示例。可调用技能 `crawler-script`、完整 SDK 资源和工作流提示词见 [脚本技能与命令查询](脚本技能与命令查询.md)。这两个工具只查文档，不操作手机或执行业务。
 - 高影响操作：运行/删除任务、发布/回滚/删除脚本、业务或设备管理、执行授权变更默认 `preview:true`。预览返回影响摘要和 5 分钟有效的 `confirmationToken`；确认后提交相同业务参数、`preview:false`、该 token 和幂等键。身份、参数或对象快照变化会拒绝提交，需要重新预览。
 
 写请求收据持久化在独立 `auth_mcp_write_receipt` 表，已确认结果至少保留 24 小时，服务重启后仍可重放。未确认的 `pending` 收据继续保留，并拒绝自动重试，需先核对对象实际状态。收据绑定账号身份、工具和幂等键，正常重新生成 Token 后仍可重放；密码变化或同名账号重建会隔离旧收据。确认句柄绑定当前 Token 且仅在当前进程内有效，重启或换 Token 后重新预览。注解供客户端展示，服务端权限和前置条件负责执行约束。
@@ -128,8 +129,8 @@ curl.exe --noproxy "*" "http://127.0.0.1:8080/mcp" `
 
 | 已验证客户端 | 协议 | 实际检查 |
 |---|---|---|
-| 官方 Python MCP SDK 2.0.0 | `2026-07-28` | `server/discover`、16 个普通账号可见工具、只读 `task_get`、资源列表/读取/模板、提示词列表/获取 |
-| 官方 Python MCP SDK 2.0.0 | `2025-11-25` | `initialize`、16 个普通账号可见工具、只读 `task_get`、资源列表/读取/模板、提示词列表/获取 |
+| 官方 Python MCP SDK 2.0.0 | `2026-07-28` | `server/discover`、54 个管理员工具、只读 `task_get`、SDK 命令查询/详情、完整目录与技能资源、提示词（含脚本工作流） |
+| 官方 Python MCP SDK 2.0.0 | `2025-11-25` | `initialize`、54 个管理员工具、只读 `task_get`、SDK 命令查询/详情、完整目录与技能资源、提示词（含脚本工作流） |
 
 两条真实 HTTP 回环均通过，业务写入 **0**、意外 SQL **0**。该结果验证 SDK 与传输契约；未使用桌面 MCP 客户端，未连接线上生产服务或真实数据库，也不等同真实采集验收。`2025-06-18`、`2025-03-26` 的版本适配由协议夹具验证，未单独进行官方 SDK 回环。线上部署和真实业务验收另行记录。
 

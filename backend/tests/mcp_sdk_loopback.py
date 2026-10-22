@@ -85,12 +85,20 @@ async def exercise(url, secret):
                         if not cursor:
                             break
                     assert "task_get" in names and "task_list" in names
+                    assert len(names) == 54 and "script_commands_list" in names and "script_command_get" in names
                     assert "device_snapshot" in names and "device_ui_action" in names
                     assert "Database_query" not in names and "pi_login" not in names
                     task = await session.call_tool("task_get", {"id": 7})
                     assert not task.is_error
                     content = task.structured_content
                     assert content and content["data"]["id"] == 7
+                    commands = await session.call_tool("script_commands_list", {"q": "SELF.UI.TAP", "pageSize": 7})
+                    assert not commands.is_error
+                    assert any(item["id"] == "ui.tap" for item in commands.structured_content["data"]["items"])
+                    command = await session.call_tool("script_command_get", {"id": "self.ui.tap"})
+                    assert not command.is_error
+                    sdk_version = command.structured_content["data"]["catalogVersion"]
+                    assert len(sdk_version) == 64 and command.structured_content["data"]["command"]["parameters"]
                     snapshot = await session.call_tool("device_snapshot", {"deviceId": 1})
                     assert not snapshot.is_error
                     assert snapshot.structured_content["data"]["status"] == "succeeded"
@@ -99,13 +107,21 @@ async def exercise(url, secret):
                     assert resources.resources
                     resource = await session.read_resource(resources.resources[0].uri)
                     assert resource.contents
+                    assert {"crawler://sdk/commands", "crawler://skills/crawler-script"} <= {str(item.uri) for item in resources.resources}
+                    sdk_resource = await session.read_resource("crawler://sdk/commands")
+                    sdk_document = json.loads(sdk_resource.contents[0].text)
+                    assert sdk_document["catalogVersion"] == sdk_version and len(sdk_document["commands"]) == 72
+                    skill = await session.read_resource("crawler://skills/crawler-script")
+                    assert "script_commands_list" in skill.contents[0].text
                     templates = await session.list_resource_templates()
                     assert templates.resource_templates == []
                     prompts = await session.list_prompts()
                     assert any(prompt.name == "diagnose_task" for prompt in prompts.prompts)
                     workflow = await session.get_prompt("diagnose_task", {"taskId": "7"})
                     assert workflow.messages
-                    results.append({"era": era, "protocol": session.protocol_version, "tools": len(names), "calls": "task_get/resources/prompts"})
+                    script_workflow = await session.get_prompt("write_crawler_script", {"goal": "编写测试采集草稿"})
+                    assert "script_command_get" in script_workflow.messages[0].content.text
+                    results.append({"era": era, "protocol": session.protocol_version, "tools": len(names), "commands": len(sdk_document["commands"]), "calls": "task_get/SDK list/get/resources/prompts"})
     return results
 
 

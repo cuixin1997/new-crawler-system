@@ -104,7 +104,7 @@ public final class McpProtocolTest {
   Map<String,Object> json(){return result.size()==0?Map.of():Json.readMap(result.toString(StandardCharsets.UTF_8));}
  }
  static class FixtureServer extends ApiServer {
-  String lastService;Map<String,String> lastArgs=Map.of();int writes,deviceWrites,deviceQueries,artifactDenial=404;String deviceStatus="succeeded";boolean denyArtifact;String draftContent="class TaskClass:\n def run(self): pass\n";long draftRevision=1;
+  String lastService;Map<String,String> lastArgs=Map.of();int invokes,writes,deviceWrites,deviceQueries,artifactDenial=404;String deviceStatus="succeeded";boolean denyArtifact;String draftContent="class TaskClass:\n def run(self): pass\n";long draftRevision=1;
   boolean extraDraft;
   final Map<String,Object> device=new LinkedHashMap<>(Map.of("id",1,"name","fixture-phone","username","runner","online",0,"enabled",1,"lastOnlineAt",1,"taskOk",0,"taskFail",0,"runningNow",0));
   final Map<String,Object> unrelatedDevice=new LinkedHashMap<>(Map.of("id",2,"name","other-phone","username","other-runner","online",0,"enabled",1,"lastOnlineAt",1));
@@ -112,6 +112,7 @@ public final class McpProtocolTest {
   List<Map<String,Object>> logRows=List.of(Map.of("id",41,"line","line one","createdAt",100),Map.of("id",42,"line","error fixture","createdAt",101));
   FixtureServer(){super(0);}
   @Override ApiResult invoke(String service,Map<String,String> raw,String token){
+   invokes++;
    lastService=service.toLowerCase(Locale.ROOT);lastArgs=new LinkedHashMap<>(raw);
    AuthManager.Session session=AuthManager.session(token);
    if(session==null)return ApiResult.fail(401,"fixture login required");
@@ -229,6 +230,8 @@ public final class McpProtocolTest {
   var get=new Exchange(new byte[0]);get.verb="GET";send(get);check(get.status==405,"GET has no independent SSE endpoint");
   var delete=new Exchange(new byte[0]);delete.verb="DELETE";delete.request.set("MCP-Protocol-Version","2026-07-28");send(delete);check(delete.status==405,"modern DELETE cannot terminate identity");
   var noAuth=send(modern("tools/list",Map.of(),null));check(noAuth.status==401,"tool catalog requires dedicated credential");
+  var noSdkAuth=send(modern("tools/call",Map.of("name","script_commands_list","arguments",Map.of()),null));check(noSdkAuth.status==401,"SDK docs require dedicated credential");
+  var noSdkResourceAuth=send(modern("resources/read",Map.of("uri","crawler://sdk/commands"),null));check(noSdkResourceAuth.status==401,"SDK resource requires dedicated credential");
   check(noAuth.response.getFirst("WWW-Authenticate")!=null,"401 Bearer challenge");
   var interactiveToken=send(modern("tools/list",Map.of(),"mcp-admin-internal"));check(interactiveToken.status==401,"website token cannot authenticate MCP transport");
   var authorizedCatalog=send(modern("tools/list",Map.of(),secrets.get("mcp-reader")));check(authorizedCatalog.status==200&&!rows(map(authorizedCatalog.json().get("result")).get("tools")).isEmpty(),"real dedicated authentication reaches tool catalog");
@@ -262,11 +265,49 @@ public final class McpProtocolTest {
   var listed=registry.handle("tools/list",Map.of(),admin);var tools=new ArrayList<>(rows(listed.get("tools")));
   while(listed.get("nextCursor") instanceof String cursor){listed=registry.handle("tools/list",Map.of("cursor",cursor),admin);tools.addAll(rows(listed.get("tools")));}
   for(var definition:tools)contractSchemas.put(String.valueOf(definition.get("name")),definition.get("outputSchema"));
-  check(!tools.isEmpty()&&tools.size()<83,"explicit bounded tool catalog");
+  check(tools.size()==54,"explicit bounded tool catalog contains 52 existing tools and two SDK reads");
   for(var t:tools){String name=String.valueOf(t.get("name"));check(!name.startsWith("Auth_")&&!name.startsWith("Admin_")&&!name.startsWith("Database_")&&!name.equals("Task_uploadData")&&!name.equals("Task_pull"),"executor/SQL/credentials absent: "+name);check(t.containsKey("outputSchema")&&t.containsKey("annotations"),"typed output and annotations: "+name);}
   var listSchema=map(tool(tools,"task_list").get("inputSchema"));var pageSize=map(map(listSchema.get("properties")).get("pageSize"));
   check(pageSize.get("default") instanceof Number,"integer schema default has numeric type");check(n(pageSize.get("maximum"))==100,"page-size maximum preserved");
   check(Boolean.FALSE.equals(listSchema.get("additionalProperties")),"unknown arguments disallowed");
+  for(String name:List.of("script_commands_list","script_command_get")) {
+   var sdkDefinition=tool(tools,name);var annotations=map(sdkDefinition.get("annotations"));
+   check(Boolean.TRUE.equals(annotations.get("readOnlyHint"))&&Boolean.FALSE.equals(annotations.get("destructiveHint")),"SDK tools are read-only: "+name);
+  }
+  var readerCatalog=registry.handle("tools/list",Map.of(),authenticate(reader));var readerTools=rows(readerCatalog.get("tools"));
+  check(readerTools.stream().anyMatch(t->"script_commands_list".equals(t.get("name")))&&readerTools.stream().anyMatch(t->"script_command_get".equals(t.get("name"))),"ordinary account discovers SDK reference tools");
+  int beforeSdkInvokes=server.invokes,beforeSdkWrites=server.writes,beforeSdkReceipts=Db.receipts.size();
+  var sdkPage=data(call(registry,reader,"script_commands_list",Map.of()));
+  check(n(sdkPage.get("total"))==72&&n(sdkPage.get("page"))==0&&n(sdkPage.get("pageSize"))==20&&rows(sdkPage.get("items")).size()==20,"SDK default pagination reports all 72 directory entries");
+  check(rows(sdkPage.get("groups")).size()==7&&String.valueOf(sdkPage.get("catalogVersion")).matches("[0-9a-f]{64}"),"SDK groups and content fingerprint included");
+  var sdkIds=new LinkedHashSet<String>();
+  for(int page=0;page<11;page++) {
+   var result=data(call(registry,reader,"script_commands_list",Map.of("page",page,"pageSize",7)));
+   for(var command:rows(result.get("items")))check(sdkIds.add(String.valueOf(command.get("id"))),"SDK pagination never duplicates "+command.get("id"));
+  }
+  check(sdkIds.size()==72,"SDK pagination reaches every command once");
+  check(rows(data(call(registry,reader,"script_commands_list",Map.of("page",1_000_000,"pageSize",100))).get("items")).isEmpty(),"SDK out-of-range page is an empty page");
+  var chinese=data(call(registry,reader,"script_commands_list",Map.of("q","输入","group","ui","kind","method")));
+  check(n(chinese.get("total"))>0&&rows(chinese.get("items")).stream().allMatch(row->"ui".equals(row.get("group"))&&"method".equals(row.get("kind"))),"Chinese SDK search combines group and kind filters");
+  check(rows(data(call(registry,reader,"script_commands_list",Map.of("q","SELF.UI.TAP"))).get("items")).stream().anyMatch(row->"ui.tap".equals(row.get("id"))),"full Python name search is case insensitive");
+  check(rows(data(call(registry,reader,"script_commands_list",Map.of("q","ui tap"))).get("items")).stream().anyMatch(row->"ui.tap".equals(row.get("id"))),"SDK search ANDs whitespace-separated words");
+  check(n(data(call(registry,reader,"script_commands_list",Map.of("q","no-such-sdk-command-unique"))).get("total"))==0,"SDK no-match search is empty");
+  check(n(data(call(registry,reader,"script_commands_list",Map.of("kind","property"))).get("total"))==14,"SDK property filter");
+  var tap=map(data(call(registry,reader,"script_command_get",Map.of("id","ui.tap"))).get("command"));
+  var fullTap=map(data(call(registry,reader,"script_command_get",Map.of("id","self.ui.tap"))).get("command"));
+  check(Json.write(tap).equals(Json.write(fullTap))&&"self.ui.tap".equals(tap.get("fullName")),"SDK exact ID and full Python name resolve to same documentation");
+  check(rows(tap.get("parameters")).stream().anyMatch(parameter->"jitter_px".equals(parameter.get("name"))&&"3".equals(parameter.get("defaultExpression"))&&Boolean.FALSE.equals(parameter.get("required"))),"SDK parameters preserve Python default expression");
+  for(String id:sdkIds) {
+   var detail=map(data(call(registry,reader,"script_command_get",Map.of("id",id))).get("command"));
+   check(detail.keySet().containsAll(List.of("parameters","returns","notes","example","capability")),"SDK complete documentation for "+id);
+  }
+  for(Map<String,Object> invalid:List.<Map<String,Object>>of(Map.of("page",-1),Map.of("pageSize",0),Map.of("pageSize",101),Map.of("page","1"),Map.of("group","bogus"),Map.of("kind","function"),Map.of("q","x".repeat(201)),Map.of("unknown",true)))
+   expectToolFailure(()->call(registry,reader,"script_commands_list",invalid),"SDK rejects invalid list arguments "+invalid);
+  for(Map<String,Object> invalid:List.<Map<String,Object>>of(Map.of(),Map.of("id",1),Map.of("id",""),Map.of("id","tap"),Map.of("id","self.ui.tap()"),Map.of("id","ui.missing")))
+   expectToolFailure(()->call(registry,reader,"script_command_get",invalid),"SDK rejects missing/unknown command "+invalid);
+  check(server.invokes==beforeSdkInvokes&&server.writes==beforeSdkWrites&&Db.receipts.size()==beforeSdkReceipts,"SDK docs never invoke business API, phone or write receipts");
+  int sdkDirectAccesses=Db.accesses;ScriptSdkCatalog.list(Map.of());ScriptSdkCatalog.get("task.spawn_child");
+  check(Db.accesses==sdkDirectAccesses,"compiled SDK reference itself does not access DB");
   int receiptCount=Db.receipts.size();
   var shot=call(registry,admin,"device_snapshot",Map.of("deviceId",1));
   check(rows(shot.get("content")).stream().anyMatch(c->"image".equals(c.get("type"))&&"image/png".equals(c.get("mimeType"))),"device screenshot returned as native MCP image content");
@@ -341,7 +382,19 @@ public final class McpProtocolTest {
   check(Db.receipts.values().stream().anyMatch(row->row.get("state").equals("pending")),"uncertain receipt retained for reconciliation");
   var resources=registry.handle("resources/list",Map.of(),authenticate(reader));check(!rows(resources.get("resources")).isEmpty(),"resources discoverable");
   var firstResource=rows(resources.get("resources")).get(0);var resource=registry.handle("resources/read",Map.of("uri",firstResource.get("uri")),authenticate(reader));check(!rows(resource.get("contents")).isEmpty(),"resource content available");
+  check(rows(resources.get("resources")).size()==6,"existing four resources plus SDK and skill resources");
+  var sdkResource=registry.handle("resources/read",Map.of("uri","crawler://sdk/commands"),authenticate(reader));
+  var sdkResourceRow=rows(sdkResource.get("contents")).get(0);var sdkResourceJson=Json.readMap(String.valueOf(sdkResourceRow.get("text")));
+  check("application/json".equals(sdkResourceRow.get("mimeType"))&&sdkPage.get("catalogVersion").equals(sdkResourceJson.get("catalogVersion"))&&rows(sdkResourceJson.get("commands")).size()==72,"SDK resource exposes complete same-version catalog");
+  var skillResource=rows(registry.handle("resources/read",Map.of("uri","crawler://skills/crawler-script"),authenticate(reader)).get("contents")).get(0);
+  check("text/markdown".equals(skillResource.get("mimeType"))&&String.valueOf(skillResource.get("text")).contains("script_commands_list"),"skill resource provides compiled script workflow");
   var prompts=registry.handle("prompts/list",Map.of(),authenticate(reader));check(!rows(prompts.get("prompts")).isEmpty(),"workflows discoverable");
+  check(rows(prompts.get("prompts")).stream().anyMatch(row->"write_crawler_script".equals(row.get("name"))),"script-writing workflow discoverable");
+  var writePrompt=registry.handle("prompts/get",Map.of("name","write_crawler_script","arguments",Map.of("goal","读取测试页面并保存草稿")),authenticate(reader));
+  String promptText=String.valueOf(map(rows(writePrompt.get("messages")).get(0).get("content")).get("text"));
+  check(promptText.contains("script_commands_list")&&promptText.contains("script_command_get")&&promptText.contains("只有用户范围明确包含发布"),"writing prompt directs SDK lookup and honors release authorization");
+  for(Map<String,Object> invalid:List.<Map<String,Object>>of(Map.of(),Map.of("goal"," "),Map.of("goal",1),Map.of("goal","x".repeat(4001)),Map.of("goal","valid","extra","ignored")))
+   expectToolFailure(()->registry.handle("prompts/get",Map.of("name","write_crawler_script","arguments",invalid),authenticate(reader)),"writing prompt rejects invalid goal "+invalid.keySet());
   check(Db.unexpected==0&&Db.accesses>0,"all SQL confined to in-memory credential allowlist");
   java.nio.file.Files.writeString(java.nio.file.Path.of(arguments[0]),Json.write(contractResults),StandardCharsets.UTF_8);
   System.out.println("PASS: "+checks+" MCP protocol/tool checks; synthetic exchanges, fixture API, no service/database/network");
