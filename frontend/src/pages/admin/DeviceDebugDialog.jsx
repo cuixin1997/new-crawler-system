@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Box, Button, Chip, CircularProgress, Dialog, DialogContent, DialogTitle,
-  IconButton, MenuItem, Stack, TextField, Typography,
+  Alert, Box, Button, Chip, CircularProgress, Dialog, IconButton, MenuItem,
+  Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import { api, getToken } from '../../api.js';
@@ -35,6 +35,24 @@ export default function DeviceDebugDialog({ device: initialDevice = null, onClos
   const [templateId, setTemplateId] = useState('');
   const [queryWait, setQueryWait] = useState('0');
   const [regionText, setRegionText] = useState('');
+  const [toolTab, setToolTab] = useState('nodes');
+  const [mobilePane, setMobilePane] = useState('screen');
+  const pictureArea = useRef(null);
+  const pictureObserver = useRef(null);
+  const [pictureSize, setPictureSize] = useState({ width: 0, height: 0 });
+  const bindPictureArea = useCallback((area) => {
+    pictureObserver.current?.disconnect();
+    pictureObserver.current = null;
+    pictureArea.current = area;
+    if (!area) return;
+    const measure = () => {
+      if (pictureArea.current === area) setPictureSize({ width: area.clientWidth, height: area.clientHeight });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    pictureObserver.current = observer;
+  }, []);
   const controller = useRef(null);
   const running = useRef(false);
   const [now, setNow] = useState(Date.now());
@@ -85,6 +103,9 @@ export default function DeviceDebugDialog({ device: initialDevice = null, onClos
   const unavailable = !!busy || !connected;
   const controlled = unavailable || !leaseValid;
   const shownNodes = filter ? nodes.filter((node) => json(node).toLowerCase().includes(filter.toLowerCase())) : nodes;
+  const imageWidth = snapshot?.imageWidth || snapshot?.screenshot?.width || snapshot?.displayWidth || 1;
+  const imageHeight = snapshot?.imageHeight || snapshot?.screenshot?.height || snapshot?.displayHeight || 1;
+  const pictureScale = Math.max(0, Math.min((pictureSize.width - 24) / imageWidth, (pictureSize.height - 24) / imageHeight));
 
   const select = (node) => {
     setSelectedId(String(node.nodeId));
@@ -193,149 +214,325 @@ export default function DeviceDebugDialog({ device: initialDevice = null, onClos
   });
   const close = () => { void controller.current?.close(); onClose(); };
 
-  return <Dialog open fullScreen onClose={close} aria-labelledby="device-debug-title">
-    <DialogTitle id="device-debug-title" sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, py: 1 }}>
-      <Typography component="span" variant="h6" sx={{ flex: 1 }}>设备现场与调试{device ? ` · ${device.name}` : ''}</Typography>
-      {!initialDevice && <TextField select size="small" label="选择设备" value={device?.id || ''} sx={{ minWidth: 210 }}
-        onChange={(event) => setDevice(devices.find((row) => String(row.id) === String(event.target.value)) || null)}>
-        {devices.map((row) => <MenuItem key={row.id} value={row.id}>{row.name} · {row.online ? '在线' : '离线'}</MenuItem>)}
-      </TextField>}
-      <IconButton aria-label="关闭设备调试" onClick={close}><CloseIcon /></IconButton>
-    </DialogTitle>
-    <DialogContent sx={{ px: { xs: 1, sm: 2 }, py: 1, bgcolor: 'background.default' }}>
-      <Stack spacing={1.5} sx={{ maxWidth: 1800, mx: 'auto' }}>
-        {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
-        {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
-        {!device && <Alert severity="info">选择设备后获取页面、查看控件或进入调试；脚本内容不会被自动修改。</Alert>}
-        {device && <>
-          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
-            <Chip size="small" color={connected ? 'success' : 'default'} label={connected ? '控制通道已连接' : '控制通道未连接'} />
-            <Chip size="small" color={state.accessibilityReady ? 'success' : 'warning'} label={state.accessibilityReady ? '无障碍已就绪' : '无障碍未就绪'} />
-            <Chip size="small" color={taskRunning ? 'warning' : 'default'} label={taskRunning ? `任务执行中 ${state.taskId ? `#${state.taskId}` : ''}` : '设备空闲'} />
-            <Chip size="small" color={leaseValid ? 'primary' : 'default'} label={leaseValid ? `已接管 · 剩余 ${Math.max(0, Math.ceil((lease.expiresAt - now) / 1000))} 秒` : '观察模式'} />
-            <Button size="small" disabled={!device || !!busy} onClick={() => run('刷新能力状态', refreshCapability)}>刷新状态</Button>
-            {busy && <><CircularProgress size={18} /><Typography variant="body2">{busy}</Typography></>}
+  const panelScroll = { p: { xs: 1.25, sm: 1.5 }, minHeight: 0, overflowY: 'auto', flex: 1 };
+  const detailsStyle = { border: 1, borderColor: 'divider', borderRadius: 1, p: 1.25, minWidth: 0,
+    '& > summary': { cursor: 'pointer', fontSize: 13, fontWeight: 600 } };
+  const acquire = () => run('接管空闲设备', async (client) => {
+    const value = await client.acquire();
+    if (live(client)) { setLease(value); setNotice('已接管空闲设备，期间不领取新任务'); await refreshCapability(client); }
+  });
+  const release = () => run('释放调试设备', async (client) => {
+    await client.release();
+    if (live(client)) { setLease(null); setNotice('已释放调试占用'); await refreshCapability(client); }
+  });
+  const query = () => run('查找控件', async (client) => {
+    const timeoutMs = Number(queryWait);
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 10000) throw new Error('等待时间范围为 0–10000 毫秒');
+    const record = await client.command('ui_query', { selector: JSON.parse(selectorText), timeoutMs });
+    if (live(client)) setDiagnostic(record.result);
+  });
+  const diagnosticSummary = diagnostic?.text || diagnostic?.message
+    || (diagnostic?.status ? `命令状态：${diagnostic.status}`
+      : diagnostic?.found === false ? '未找到匹配图像'
+        : diagnostic?.found === true ? '已找到匹配图像，可展开查看位置'
+          : Array.isArray(diagnostic?.nodes) ? `返回 ${diagnostic.nodes.length} 个控件`
+            : diagnostic?.action ? `已完成页面操作：${diagnostic.action}`
+              : '结果已返回，可展开查看详情');
+  const resultPanel = diagnostic && <Box sx={{ px: 1.5, py: 1, borderTop: 1, borderColor: 'divider',
+    flexShrink: 0, maxHeight: '32%', overflowY: 'auto', bgcolor: 'background.paper' }}>
+    <Typography variant="caption" color="text.secondary">最近操作结果</Typography>
+    <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 72, overflow: 'auto' }}>
+      {diagnosticSummary}
+    </Typography>
+    <Box component="details" sx={{ mt: 0.5 }}>
+      <Typography component="summary" variant="caption" sx={{ cursor: 'pointer', color: 'primary.main' }}>原始结果</Typography>
+      <Box component="pre" aria-label="设备操作结果" sx={{ fontSize: 11, maxHeight: 180, overflow: 'auto',
+        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', mb: 0 }}>{json(diagnostic)}</Box>
+    </Box>
+  </Box>;
+
+  return <Dialog open fullScreen onClose={close} aria-labelledby="device-debug-title"
+    slotProps={{ paper: { sx: { height: '100dvh', maxHeight: '100dvh', m: 0, overflow: 'hidden', bgcolor: 'background.default' } } }}>
+    <Box component="header" sx={{ flexShrink: 0, position: 'sticky', top: 0, zIndex: 2, bgcolor: 'background.paper',
+      px: { xs: 1.25, sm: 2 }, py: 1, borderBottom: 1, borderColor: 'divider' }}>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+        <Box sx={{ flex: { xs: '1 1 calc(100% - 44px)', md: '1 1 180px' }, minWidth: 0,
+          maxWidth: { xs: 'calc(100% - 44px)', md: 340 } }}>
+          <Typography id="device-debug-title" variant="subtitle1" noWrap sx={{ fontWeight: 700 }}>
+            设备调试{device ? ` · ${device.name}` : ''}
+          </Typography>
+        </Box>
+        {!initialDevice && <TextField select size="small" label="选择设备" value={device?.id || ''}
+          sx={{ width: { xs: 170, sm: 190 }, minWidth: 0, order: { xs: 2, md: 0 } }}
+          onChange={(event) => setDevice(devices.find((row) => String(row.id) === String(event.target.value)) || null)}>
+          {devices.map((row) => <MenuItem key={row.id} value={row.id}>{row.name} · {row.online ? '在线' : '离线'}</MenuItem>)}
+        </TextField>}
+        <Stack direction="row" spacing={0.75} sx={{ flex: { xs: '1 1 auto', md: '0 0 auto' }, order: { xs: 3, md: 0 } }}>
+          <Button size="small" variant="contained" disabled={!device || unavailable}
+            onClick={() => run('获取截图与 UI 树', (client) => capture(client))} sx={{ whiteSpace: 'nowrap' }}>获取页面</Button>
+          {leaseValid
+            ? <Button size="small" variant="outlined" disabled={!!busy} onClick={release} sx={{ whiteSpace: 'nowrap' }}>释放设备</Button>
+            : <Button size="small" variant="outlined" disabled={!device || unavailable || taskRunning}
+              onClick={acquire} sx={{ whiteSpace: 'nowrap' }}>接管调试</Button>}
+        </Stack>
+        <Box sx={{ display: { xs: 'none', md: 'block' }, flex: 1, order: { xs: 1, md: 0 } }} />
+        <IconButton aria-label="关闭设备调试" onClick={close} size="small"
+          sx={{ ml: 'auto', order: { xs: 1, md: 0 } }}><CloseIcon /></IconButton>
+      </Stack>
+      {device && <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', mt: 0.75, minWidth: 0, overflowX: 'auto',
+        '& > *': { flexShrink: 0 }, '& .MuiChip-root': { height: 22, fontSize: 11 } }}>
+        <Chip size="small" color={connected ? 'success' : 'default'} label={connected ? '控制已连接' : '控制未连接'} />
+        <Chip size="small" color={state.accessibilityReady ? 'success' : 'warning'} label={state.accessibilityReady ? '无障碍就绪' : '无障碍未就绪'} />
+        <Chip size="small" color={taskRunning ? 'warning' : 'default'} label={taskRunning ? `任务执行中 ${state.taskId ? `#${state.taskId}` : ''}` : '设备空闲'} />
+        <Chip size="small" color={leaseValid ? 'primary' : 'default'}
+          label={leaseValid ? `已接管 · ${Math.max(0, Math.ceil((lease.expiresAt - now) / 1000))} 秒` : '观察模式'} />
+        <Button size="small" disabled={!!busy} onClick={() => run('刷新能力状态', refreshCapability)}
+          sx={{ py: 0, minHeight: 22, fontSize: 11 }}>刷新状态</Button>
+        {busy && <><CircularProgress size={14} /><Typography variant="caption">{busy}</Typography></>}
+      </Stack>}
+    </Box>
+
+    <Box sx={{ flexShrink: 0, maxHeight: { xs: 100, md: 86 }, overflowY: 'auto',
+      '& .MuiAlert-root': { py: 0, px: 1.5, borderRadius: 0 }, '& .MuiAlert-message': { py: 0.75, fontSize: 12 },
+      '& .MuiAlert-icon': { py: 0.5, fontSize: 20 }, '& .MuiAlert-action': { py: 0 } }}>
+      {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+      {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
+      {device && !connected && <Alert severity="info">控制通道未连接，请在新版执行器中开启远程调试。</Alert>}
+      {taskRunning && <Alert severity="info">当前可观察页面。请等待本轮任务结束后接管；暂停任务不会立即停止脚本。</Alert>}
+    </Box>
+
+    {!device ? <Box sx={{ flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', px: 3 }}>
+      <Stack spacing={1} sx={{ maxWidth: 400, textAlign: 'center' }}>
+        <Typography variant="h6">选择一台设备开始调试</Typography>
+        <Typography variant="body2" color="text.secondary">获取页面后，可在截图旁查看控件、验证操作和识别内容。</Typography>
+      </Stack>
+    </Box> : <>
+      <Tabs value={mobilePane} onChange={(_, value) => setMobilePane(value)} variant="fullWidth"
+        aria-label="调试工作区" sx={{ display: { xs: 'flex', md: 'none' }, flexShrink: 0, minHeight: 38,
+          bgcolor: 'background.paper', borderBottom: 1, borderColor: 'divider', '& .MuiTab-root': { minHeight: 38, py: 0.5 } }}>
+        <Tab value="screen" label="设备画面" />
+        <Tab value="tools" label={selected ? '工具 · 已选控件' : '调试工具'} />
+      </Tabs>
+      <Box component="main" sx={{ flex: 1, minHeight: 0, minWidth: 0, p: { xs: 1, sm: 1.5 }, display: 'grid', gap: 1.5,
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(240px, min(30%, 400px)) minmax(0, 1fr)' }, overflow: 'hidden' }}>
+        <Box sx={{ display: { xs: mobilePane === 'screen' ? 'flex' : 'none', md: 'flex' }, flexDirection: 'column',
+          minWidth: 0, minHeight: 0, overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.paper' }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', px: 1.5, py: 1, flexShrink: 0, minWidth: 0, borderBottom: 1, borderColor: 'divider' }}>
+            <Typography variant="subtitle2" sx={{ flexShrink: 0 }}>当前画面</Typography>
+            <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0, flex: 1 }}
+              title={snapshot?.foregroundPackage || ''}>{snapshot ? snapshot.foregroundPackage || '未知前台' : '等待获取页面'}</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+              {snapshot ? clock(snapshot.captureFinishedAt) : ''}
+            </Typography>
           </Stack>
-          {!connected && <Alert severity="info">心跳在线与控制通道分别判断。请在新版执行器中启用设备调试，并保持服务运行。</Alert>}
-          {taskRunning && <Alert severity="info">当前可观察页面。交互接管需等待当前任务结束；暂停任务不会立即停止当前脚本。</Alert>}
-          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
-            <Button variant="contained" disabled={unavailable} onClick={() => run('获取截图与 UI 树', (client) => capture(client))}>获取页面</Button>
-            <Button disabled={unavailable} onClick={() => run('获取截图', (client) => capture(client, 'screenshot'))}>只取截图</Button>
-            <Button disabled={unavailable} onClick={() => run('获取 UI 树', (client) => capture(client, 'ui_tree'))}>只取 UI 树</Button>
-            <TextField size="small" label="图片长边" value={maxEdge} onChange={(e) => setMaxEdge(e.target.value)} sx={{ width: 110 }} />
-            <TextField size="small" label="裁剪：左 上 右 下（仅截图）" value={cropText} onChange={(e) => setCropText(e.target.value)} sx={{ width: 235 }} />
-            <Box sx={{ flex: 1 }} />
-            <Button variant="outlined" disabled={unavailable || taskRunning || leaseValid} onClick={() => run('接管空闲设备', async (client) => {
-              const value = await client.acquire(); if (live(client)) { setLease(value); setNotice('已接管空闲设备，期间不领取新任务'); await refreshCapability(client); }
-            })}>接管调试 · 120 秒</Button>
-            <Button disabled={!!busy || !leaseValid} onClick={() => run('释放调试设备', async (client) => {
-              await client.release(); if (live(client)) { setLease(null); setNotice('已释放调试占用'); await refreshCapability(client); }
-            })}>释放设备</Button>
-          </Stack>
-          {snapshot && <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-            <Typography variant="caption">{snapshot.foregroundPackage || '未知前台'} · {snapshot.displayWidth} × {snapshot.displayHeight} · 旋转 {snapshot.rotation} · {clock(snapshot.captureFinishedAt)}</Typography>
-            {snapshot.stable === false && <Chip size="small" color="warning" label="采集期间页面变化，请刷新后操作" />}
-            {snapshot.tree?.truncated && <Chip size="small" color="warning" label={`UI 树已截断：${(snapshot.tree.reasons || []).join('、') || '达到导出上限'}`} />}
-            {snapshot.screenshot?.error && <Typography variant="caption" color="error">截图：{snapshot.screenshot.error}</Typography>}
-            {snapshot.tree?.error && <Typography variant="caption" color="error">UI 树：{snapshot.tree.error}</Typography>}
-          </Stack>}
-          <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'minmax(0,1fr)', md: 'minmax(280px,0.8fr) minmax(0,1.2fr)' } }}>
-            <Box sx={{ ...section, display: 'flex', alignItems: 'center', justifyContent: 'center', bgcolor: 'background.paper', minHeight: 250 }}>
-              {image ? <Box sx={{ position: 'relative', width: '100%', maxWidth: 440, lineHeight: 0 }}>
-                <Box component="img" src={image} alt={`${device.name}当前页面截图`} sx={{ display: 'block', width: '100%', height: 'auto' }} />
-                {overlay && <Box aria-label="选中控件范围" sx={{ ...overlay, position: 'absolute', border: '2px solid', borderColor: 'error.main', bgcolor: 'rgba(255,0,0,0.12)', pointerEvents: 'none', boxSizing: 'border-box' }} />}
-              </Box> : <Typography color="text.secondary">点击“获取页面”查看截图</Typography>}
+          {snapshot?.stable === false && <Alert severity="warning" sx={{ py: 0, flexShrink: 0, '& .MuiAlert-message': { py: 0.5, fontSize: 12 } }}>页面发生变化，请刷新后操作。</Alert>}
+          <Box ref={bindPictureArea} sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', alignItems: 'center',
+            justifyContent: 'center', overflow: 'hidden', bgcolor: '#edf1f6' }}>
+            {image ? <Box sx={{ position: 'relative', flexShrink: 0, width: imageWidth * pictureScale,
+              height: imageHeight * pictureScale, lineHeight: 0, boxShadow: '0 2px 16px rgba(18,38,63,0.15)', borderRadius: 0.5 }}>
+              <Box component="img" src={image} alt={`${device.name}当前页面截图`}
+                sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', borderRadius: 0.5 }} />
+              {overlay && <Box aria-label="选中控件范围" sx={{ ...overlay, position: 'absolute', border: '2px solid',
+                borderColor: 'error.main', bgcolor: 'rgba(255,0,0,0.12)', pointerEvents: 'none', boxSizing: 'border-box' }} />}
+            </Box> : <Stack spacing={1} sx={{ p: 3, maxWidth: 340, textAlign: 'center' }}>
+              <Typography variant="subtitle1">{snapshot?.screenshot?.error ? '截图暂不可用' : '查看设备当前页面'}</Typography>
+              <Typography variant="body2" color="text.secondary">
+                {snapshot?.screenshot?.error || '点击顶部“获取页面”，同时读取截图和 UI 树。'}
+              </Typography>
+            </Stack>}
+          </Box>
+          <Box sx={{ flexShrink: 0, borderTop: 1, borderColor: 'divider', px: 1, py: 0.75 }}>
+            <Typography variant="caption" color="text.secondary" noWrap component="div" sx={{ textAlign: 'center', fontSize: 10 }}>
+              {snapshot ? `${snapshot.displayWidth} × ${snapshot.displayHeight} · 旋转 ${snapshot.rotation}` : '尚无页面快照'}
+            </Typography>
+          </Box>
+        </Box>
+
+        <Box sx={{ display: { xs: mobilePane === 'tools' ? 'flex' : 'none', md: 'flex' }, flexDirection: 'column',
+          minWidth: 0, minHeight: 0, overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.paper' }}>
+          <Tabs value={toolTab} onChange={(_, value) => setToolTab(value)} variant="fullWidth" aria-label="设备调试工具"
+            sx={{ flexShrink: 0, minHeight: 44, borderBottom: 1, borderColor: 'divider',
+              '& .MuiTab-root': { minHeight: 44, minWidth: 0, px: { xs: 0.5, sm: 1 }, fontSize: 13 } }}>
+            {[['nodes', '控件'], ['actions', '页面操作'], ['app', 'App'], ['vision', '识别诊断']].map(([value, label]) =>
+              <Tab key={value} value={value} label={label} id={`debug-tab-${value}`} aria-controls={`debug-panel-${value}`} />)}
+          </Tabs>
+          {!leaseValid && <Typography variant="caption" color="text.secondary"
+            sx={{ px: 1.5, py: 0.5, flexShrink: 0, bgcolor: 'background.default' }}>
+            接管后可点击、输入和启动 App
+          </Typography>}
+
+          <Box role="tabpanel" id="debug-panel-nodes" aria-labelledby="debug-tab-nodes"
+            sx={{ display: toolTab === 'nodes' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', p: 1.25, flexShrink: 0 }}>
+              <Typography variant="subtitle2" sx={{ flexShrink: 0 }}>UI 树 · {nodes.length}</Typography>
+              <TextField size="small" label="搜索文字、ID 或类型" value={filter} onChange={(e) => setFilter(e.target.value)}
+                sx={{ flex: 1, minWidth: 0 }} />
+            </Stack>
+            {snapshot?.tree?.truncated && <Typography variant="caption" color="warning.main" sx={{ px: 1.5, pb: 0.5, flexShrink: 0 }}>
+              UI 树已截断：{(snapshot.tree.reasons || []).join('、') || '达到导出上限'}
+            </Typography>}
+            {snapshot?.tree?.error && <Typography variant="caption" color="error" sx={{ px: 1.5, pb: 0.5, flexShrink: 0 }}>UI 树：{snapshot.tree.error}</Typography>}
+            <Box role="tree" aria-label="页面控件树" sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', px: 0.75, pb: 1 }}>
+              {shownNodes.map((node) => <Button key={node.nodeId} role="treeitem" aria-selected={String(node.nodeId) === selectedId}
+                fullWidth size="small" variant={String(node.nodeId) === selectedId ? 'outlined' : 'text'} onClick={() => select(node)}
+                title={node.password ? '密码控件' : node.resourceId || node.text || node.description || node.className}
+                sx={{ justifyContent: 'flex-start', textAlign: 'left', minHeight: 30, pl: 1 + Math.min(node.displayDepth, 12) * 1.25,
+                  textTransform: 'none', overflow: 'hidden', color: String(node.nodeId) === selectedId ? 'primary.main' : 'text.primary' }}>
+                <Typography component="span" noWrap variant="caption">
+                  {node.password ? '🔒 密码控件' : node.text || node.description || node.resourceId || node.className || node.nodeId}
+                  {node.clickable ? ' · 可点击' : ''}
+                </Typography>
+              </Button>)}
+              {!shownNodes.length && <Stack spacing={0.5} sx={{ px: 1, py: 2 }}>
+                <Typography variant="body2" color="text.secondary">{snapshot ? '没有匹配的无障碍节点' : '先获取页面，再点选控件'}</Typography>
+                <Typography variant="caption" color="text.secondary">选择后可查看画面中的位置、复制定位或测试输入。</Typography>
+              </Stack>}
             </Box>
-            <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-              <Box sx={{ ...section, bgcolor: 'background.paper' }}>
-                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
-                  <Typography variant="subtitle2" sx={{ flex: 1 }}>UI 树 · {nodes.length} 个节点</Typography>
-                  <TextField size="small" label="筛选控件" value={filter} onChange={(e) => setFilter(e.target.value)} sx={{ width: 170 }} />
+            <Box sx={{ flexShrink: 0, maxHeight: '56%', overflowY: 'auto', borderTop: 1, borderColor: 'divider',
+              p: 1.25, bgcolor: 'background.default' }}>
+              <Stack spacing={1}>
+                <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+                  <Typography variant="caption" noWrap sx={{ flex: 1, minWidth: 0 }}
+                    title={selected?.resourceId || selected?.className || ''}>
+                    {selected ? `已选：${selected.password ? '密码控件' : selected.text || selected.description || selected.resourceId || selected.className}` : '点选上方控件，或展开高级定位'}
+                  </Typography>
+                  <Button size="small" sx={{ display: { xs: 'inline-flex', md: 'none' }, flexShrink: 0 }} disabled={!selected}
+                    onClick={() => setMobilePane('screen')}>查看位置</Button>
                 </Stack>
-                <Box role="tree" aria-label="页面控件树" sx={{ maxHeight: 330, overflow: 'auto' }}>
-                  {shownNodes.map((node) => <Button key={node.nodeId} role="treeitem" aria-selected={String(node.nodeId) === selectedId}
-                    fullWidth size="small" variant={String(node.nodeId) === selectedId ? 'outlined' : 'text'} onClick={() => select(node)}
-                    sx={{ justifyContent: 'flex-start', textAlign: 'left', pl: 1 + node.displayDepth * 1.5, textTransform: 'none', overflow: 'hidden' }}>
-                    <Typography component="span" noWrap variant="caption">{node.password ? '🔒 密码控件' : node.text || node.description || node.resourceId || node.className || node.nodeId}{node.clickable ? ' · 可点击' : ''}</Typography>
-                  </Button>)}
-                  {!shownNodes.length && <Typography variant="body2" color="text.secondary">{snapshot ? '没有匹配的无障碍节点' : '获取页面后显示控件层级'}</Typography>}
+                <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                  <Button size="small" onClick={copySelector}>复制定位条件</Button>
+                  <Button size="small" disabled={unavailable} onClick={query}>查找 / 等待</Button>
+                  <Button size="small" variant="contained" disabled={controlled}
+                    onClick={() => interact('ui_action', () => ({ action: 'click', ...target() }))}>点击控件</Button>
+                </Stack>
+                <Stack direction="row" spacing={0.75}>
+                  <TextField size="small" label="输入文字" value={input} onChange={(e) => setInput(e.target.value)}
+                    fullWidth sx={{ minWidth: 0 }} />
+                  <Button size="small" disabled={controlled} sx={{ flexShrink: 0 }}
+                    onClick={() => interact('ui_action', () => ({ action: 'set_text', text: input, ...target() }))}>写入控件</Button>
+                </Stack>
+                <Box component="details" sx={{ minWidth: 0 }}>
+                  <Typography component="summary" variant="caption" sx={{ cursor: 'pointer', color: 'primary.main' }}>高级定位与控件属性</Typography>
+                  <Stack spacing={1} sx={{ mt: 1 }}>
+                    <TextField size="small" multiline minRows={2} maxRows={4} label="定位条件 JSON" value={selectorText}
+                      onChange={(e) => { setSelectorText(e.target.value); setSelectedId(''); }} fullWidth />
+                    <TextField size="small" label="等待毫秒（0–10000）" value={queryWait}
+                      onChange={(e) => setQueryWait(e.target.value)} sx={{ width: 180 }} />
+                    {selected && <Box component="pre" sx={{ fontSize: 11, maxHeight: 150, overflow: 'auto',
+                      whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', m: 0 }}>{json(selected)}</Box>}
+                  </Stack>
                 </Box>
+              </Stack>
+            </Box>
+          </Box>
+
+          <Box role="tabpanel" id="debug-panel-actions" aria-labelledby="debug-tab-actions"
+            sx={{ ...panelScroll, display: toolTab === 'actions' ? 'block' : 'none' }}>
+            <Stack spacing={1.5}>
+              <Typography variant="subtitle2">页面导航</Typography>
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 1 }}>
+                {[['返回上一页', 'back'], ['回到主页', 'home'], ['向下滚动页面', 'scroll_down'], ['向上滚动页面', 'scroll_up']].map(([label, action]) =>
+                  <Button key={action} variant="outlined" disabled={controlled}
+                    onClick={() => interact('ui_action', { action, targetPackage: snapshot?.foregroundPackage || '' })}>{label}</Button>)}
               </Box>
-              <Box sx={{ ...section, bgcolor: 'background.paper' }}>
-                <Stack spacing={1}>
-                  <TextField size="small" multiline minRows={2} maxRows={5} label="定位条件 JSON" value={selectorText} onChange={(e) => { setSelectorText(e.target.value); setSelectedId(''); }} fullWidth />
-                  <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-                    <Button size="small" onClick={copySelector}>复制定位条件</Button>
-                    <TextField size="small" label="等待毫秒" value={queryWait} onChange={(e) => setQueryWait(e.target.value)} sx={{ width: 115 }} />
-                    <Button size="small" disabled={unavailable} onClick={() => run('查找控件', async (client) => {
-                      const timeoutMs = Number(queryWait); if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 10000) throw new Error('等待时间范围为 0–10000 毫秒');
-                      const record = await client.command('ui_query', { selector: JSON.parse(selectorText), timeoutMs });
-                      if (live(client)) setDiagnostic(record.result);
-                    })}>查找 / 等待</Button>
-                    <Button size="small" disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'click', ...target() }))}>点击控件</Button>
+              <Typography variant="caption" color="text.secondary">操作后自动刷新页面。当前仅观察时，请先点击顶部“接管调试”。</Typography>
+              <Box component="details" sx={detailsStyle}>
+                <Typography component="summary">坐标点击、长按与滑动</Typography>
+                <Stack spacing={1.25} sx={{ mt: 1.5 }}>
+                  <Typography variant="caption" color="text.secondary">使用原始屏幕坐标。坐标操作需要新鲜、稳定的页面快照。</Typography>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 1 }}>
+                    {Object.entries({ x: '起点 X', y: '起点 Y', x2: '终点 X', y2: '终点 Y', duration: '时长（毫秒）' }).map(([key, label]) =>
+                      <TextField key={key} size="small" label={label} value={coordinates[key]}
+                        onChange={(e) => setCoordinates({ ...coordinates, [key]: e.target.value })} sx={{ minWidth: 0 }} />)}
+                  </Box>
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                    <Button disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'tap', ...numericCoordinates(), targetPackage: snapshot?.foregroundPackage || '' }))}>坐标点击</Button>
+                    <Button disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'long_press', ...numericCoordinates(), duration: Number(coordinates.duration), targetPackage: snapshot?.foregroundPackage || '' }))}>长按</Button>
+                    <Button disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'swipe', ...numericCoordinates(true), targetPackage: snapshot?.foregroundPackage || '' }))}>滑动</Button>
                   </Stack>
-                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-                    <TextField size="small" label="输入文字" value={input} onChange={(e) => setInput(e.target.value)} fullWidth />
-                    <Button disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'set_text', text: input, ...target() }))} sx={{ flexShrink: 0 }}>写入控件</Button>
-                  </Stack>
-                  {selected && <Box component="details"><Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>所选控件属性</Typography><Box component="pre" sx={{ fontSize: 11, maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{json(selected)}</Box></Box>}
                 </Stack>
               </Box>
+              <Box component="details" sx={detailsStyle}>
+                <Typography component="summary">图像与获取参数</Typography>
+                <Stack spacing={1.25} sx={{ mt: 1.5 }}>
+                  <TextField size="small" label="图片长边（320–2000）" value={maxEdge} onChange={(e) => setMaxEdge(e.target.value)} />
+                  <TextField size="small" label="裁剪：左 上 右 下（仅截图）" value={cropText} onChange={(e) => setCropText(e.target.value)} />
+                  <Stack direction="row" spacing={1}>
+                    <Button disabled={unavailable} onClick={() => run('获取截图', (client) => capture(client, 'screenshot'))}>只取截图</Button>
+                    <Button disabled={unavailable} onClick={() => run('获取 UI 树', (client) => capture(client, 'ui_tree'))}>只取 UI 树</Button>
+                  </Stack>
+                </Stack>
+              </Box>
+              <Box component="details" sx={detailsStyle}>
+                <Typography component="summary">设备能力明细</Typography>
+                <Box component="pre" sx={{ fontSize: 11, maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap',
+                  overflowWrap: 'anywhere', mb: 0 }}>{json(capability)}</Box>
+              </Box>
             </Stack>
           </Box>
-          <Box sx={{ ...section, bgcolor: 'background.paper' }}>
-            <Typography variant="subtitle2" sx={{ mb: 1 }}>页面操作 · 需要调试占用</Typography>
-            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 1 }}>
-              {[['返回', 'back'], ['主页', 'home'], ['向下滚动', 'scroll_down'], ['向上滚动', 'scroll_up']].map(([label, action]) =>
-                <Button key={action} disabled={controlled} onClick={() => interact('ui_action', { action, targetPackage: snapshot?.foregroundPackage || '' })}>{label}</Button>)}
-            </Stack>
-            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
-              {Object.entries({ x: 'X', y: 'Y', x2: '终点 X', y2: '终点 Y', duration: '毫秒' }).map(([key, label]) =>
-                <TextField key={key} size="small" label={label} value={coordinates[key]} onChange={(e) => setCoordinates({ ...coordinates, [key]: e.target.value })} sx={{ width: 90 }} />)}
-              <Button disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'tap', ...numericCoordinates(), targetPackage: snapshot?.foregroundPackage || '' }))}>坐标点击</Button>
-              <Button disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'long_press', ...numericCoordinates(), duration: Number(coordinates.duration), targetPackage: snapshot?.foregroundPackage || '' }))}>长按</Button>
-              <Button disabled={controlled} onClick={() => interact('ui_action', () => ({ action: 'swipe', ...numericCoordinates(true), targetPackage: snapshot?.foregroundPackage || '' }))}>滑动</Button>
+
+          <Box role="tabpanel" id="debug-panel-app" aria-labelledby="debug-tab-app"
+            sx={{ ...panelScroll, display: toolTab === 'app' ? 'block' : 'none' }}>
+            <Stack spacing={1.5}>
+              <Typography variant="subtitle2">打开与管理 App</Typography>
+              <TextField size="small" label="App 包名" value={packageName} onChange={(e) => setPackageName(e.target.value)} fullWidth />
+              <TextField size="small" label="跳转链接（可选）" value={url} onChange={(e) => setUrl(e.target.value)} fullWidth />
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 1 }}>
+                <Button variant="contained" disabled={controlled || !packageName}
+                  onClick={() => interact('app_open', { packageName, ...(url ? { url } : {}) })}>打开 / 跳转</Button>
+                <Button variant="outlined" disabled={unavailable} onClick={() => run('查询 App 状态', async (client) => {
+                  const record = await client.command('app_state', packageName ? { packageName } : {});
+                  if (live(client)) setDiagnostic(record.result);
+                })}>查询状态</Button>
+                <Button variant="outlined" disabled={controlled || !packageName} onClick={() => interact('app_restart', { packageName })}>重启 App</Button>
+                <Button variant="outlined" color="warning" disabled={controlled || !packageName} onClick={() => interact('app_stop', { packageName })}>停止 App</Button>
+              </Box>
+              <Typography variant="caption" color="text.secondary">打开、停止和重启需要调试占用。执行结果显示在下方。</Typography>
             </Stack>
           </Box>
-          <Box sx={{ ...section, bgcolor: 'background.paper' }}>
-            <Typography variant="subtitle2" sx={{ mb: 1 }}>App 中转</Typography>
-            <Stack spacing={1}>
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-                <TextField size="small" label="App 包名" value={packageName} onChange={(e) => setPackageName(e.target.value)} fullWidth />
-                <TextField size="small" label="跳转链接（可选）" value={url} onChange={(e) => setUrl(e.target.value)} fullWidth />
+
+          <Box role="tabpanel" id="debug-panel-vision" aria-labelledby="debug-tab-vision"
+            sx={{ ...panelScroll, display: toolTab === 'vision' ? 'block' : 'none' }}>
+            <Stack spacing={1.5}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="subtitle2">文字与图片识别</Typography>
+                <Button variant="contained" size="small" disabled={unavailable} onClick={() => run('OCR 识别', async (client) => {
+                  const record = await client.command('ocr', visionArgs()); if (live(client)) setDiagnostic(record.result);
+                })}>OCR 识别</Button>
               </Stack>
-              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-                <Button disabled={unavailable} onClick={() => run('查询 App 状态', async (client) => { const record = await client.command('app_state', packageName ? { packageName } : {}); if (live(client)) setDiagnostic(record.result); })}>查询状态</Button>
-                <Button disabled={controlled || !packageName} onClick={() => interact('app_open', { packageName, ...(url ? { url } : {}) })}>打开 / 跳转</Button>
-                <Button disabled={controlled || !packageName} onClick={() => interact('app_restart', { packageName })}>重启 App</Button>
-                <Button color="warning" disabled={controlled || !packageName} onClick={() => interact('app_stop', { packageName })}>停止 App</Button>
-              </Stack>
-            </Stack>
-          </Box>
-          <Box sx={{ ...section, bgcolor: 'background.paper' }}>
-            <Typography variant="subtitle2" sx={{ mb: 1 }}>视觉与 HOOK 诊断</Typography>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 1 }}>
               <TextField size="small" label="识别范围：左 上 右 下（可选）" value={regionText} fullWidth
-                onChange={(e) => setRegionText(e.target.value)} helperText="OCR 与模板识图共用；留空识别整张快照，坐标使用原始屏幕像素" />
-              <Button size="small" disabled={!selected?.bounds_px} sx={{ flexShrink: 0, alignSelf: 'flex-start' }} onClick={() => {
+                onChange={(e) => setRegionText(e.target.value)} helperText="留空识别整张快照；使用原始屏幕像素。" />
+              <Button size="small" variant="outlined" disabled={!selected?.bounds_px} sx={{ alignSelf: 'flex-start' }} onClick={() => {
                 const bounds = selected.bounds_px;
                 setRegionText((Array.isArray(bounds) ? bounds : [bounds.left, bounds.top, bounds.right, bounds.bottom]).join(' '));
               }}>使用所选控件范围</Button>
+              <Box sx={section}>
+                <Typography variant="subtitle2" sx={{ mb: 1 }}>模板识图</Typography>
+                <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                  <Button component="label" size="small" variant="outlined" disabled={controlled}>注册图片模板
+                    <input hidden type="file" accept="image/png,image/jpeg" onChange={(e) => { uploadTemplate(e.target.files?.[0]); e.target.value = ''; }} />
+                  </Button>
+                  <Button size="small" variant="contained" disabled={unavailable || !templateId || !snapshot?.snapshotId}
+                    onClick={() => run('模板识图', async (client) => {
+                      const record = await client.command('find_image', { ...visionArgs(), templateId, threshold: 0.85 });
+                      if (live(client)) setDiagnostic(record.result);
+                    })}>查找模板</Button>
+                  {templateId && <Chip size="small" color="success" label="模板已就绪" />}
+                </Stack>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>PNG / JPEG，最大 32 KiB。注册模板需要接管设备。</Typography>
+              </Box>
+              <Stack direction="row" sx={{ ...section, alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="subtitle2">HOOK 诊断</Typography>
+                <Button size="small" disabled={unavailable} onClick={() => run('查看 HOOK 状态', async (client) => {
+                  const record = await client.command('hook_status', packageName ? { packageName } : {});
+                  if (live(client)) setDiagnostic(record.result);
+                })}>HOOK 状态</Button>
+              </Stack>
             </Stack>
-            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
-              <Button disabled={unavailable} onClick={() => run('OCR 识别', async (client) => { const record = await client.command('ocr', visionArgs()); if (live(client)) setDiagnostic(record.result); })}>OCR 识别</Button>
-              <Button component="label" disabled={controlled}>注册图片模板<input hidden type="file" accept="image/png,image/jpeg" onChange={(e) => { uploadTemplate(e.target.files?.[0]); e.target.value = ''; }} /></Button>
-              <Button disabled={unavailable || !templateId || !snapshot?.snapshotId} onClick={() => run('模板识图', async (client) => { const record = await client.command('find_image', { ...visionArgs(), templateId, threshold: 0.85 }); if (live(client)) setDiagnostic(record.result); })}>查找模板</Button>
-              <Button disabled={unavailable} onClick={() => run('查看 HOOK 状态', async (client) => { const record = await client.command('hook_status', packageName ? { packageName } : {}); if (live(client)) setDiagnostic(record.result); })}>HOOK 状态</Button>
-            </Stack>
-            {diagnostic && <Box component="pre" aria-label="设备操作结果" sx={{ fontSize: 12, maxHeight: 260, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', mb: 0 }}>{json(diagnostic)}</Box>}
           </Box>
-          <Box component="details" sx={{ minWidth: 0 }}>
-            <Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>设备能力明细</Typography>
-            <Box component="pre" sx={{ fontSize: 11, maxHeight: 200, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{json(capability)}</Box>
-          </Box>
-        </>}
-      </Stack>
-    </DialogContent>
+          {resultPanel}
+        </Box>
+      </Box>
+    </>}
   </Dialog>;
 }
