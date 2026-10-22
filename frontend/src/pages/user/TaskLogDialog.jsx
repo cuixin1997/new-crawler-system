@@ -3,6 +3,7 @@ import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent,
   DialogTitle, IconButton, InputAdornment, MenuItem, Stack, TextField, Tooltip, Typography, useMediaQuery,
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import CloseIcon from '@mui/icons-material/Close';
 import SearchIcon from '@mui/icons-material/Search';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -17,9 +18,9 @@ import { useToast } from '../../feedback.jsx';
 import { describeLogs, filterLogs, formatLogTime, logText, mergeLogs, LOG_LIMIT, LOG_PAGE_SIZE } from '../../taskLogs.js';
 
 const levels = {
-  info: { label: '信息', color: '#b3c6e0' }, warning: { label: '提醒', color: '#ffcb6b' },
-  error: { label: '错误', color: '#ff8d92' }, success: { label: '成功', color: '#7ed7ad' },
-  progress: { label: '进度', color: '#83c5ff' },
+  info: { label: '信息', color: 'text.secondary' }, warning: { label: '提醒', color: 'warning.main' },
+  error: { label: '错误', color: 'error.main' }, success: { label: '成功', color: 'success.main' },
+  progress: { label: '进度', color: 'info.main' },
 };
 const statusLabels = { pending: '等待执行', running: '运行中', success: '已成功', fail: '已失败' };
 const fetchLogs = (params) => api('Task.Log', params);
@@ -146,23 +147,23 @@ export default function TaskLogDialog({ task, onClose, loadLogs = fetchLogs }) {
         <Tooltip title="立即读取新增日志"><span><IconButton aria-label="刷新日志" disabled={loading} onClick={() => refreshRef.current()}><RefreshIcon /></IconButton></span></Tooltip>
       </Stack>
       {error && <Alert severity="error">日志读取失败：{error}。已读取的记录仍可查看，请重试刷新。</Alert>}
-      <Box sx={{ bgcolor: '#172130', color: '#d8e3f1', borderRadius: 2, border: '1px solid #28374b', overflow: 'hidden' }}>
-        <Stack direction="row" sx={{ gap: 1, alignItems: 'center', px: 2, py: 1, borderBottom: '1px solid #28374b', bgcolor: '#1d2a3b' }}>
-          <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: auto ? '#7ed7ad' : '#ffcb6b' }} />
+      <Box sx={{ bgcolor: 'background.paper', color: 'text.primary', borderRadius: 2, border: 1, borderColor: 'divider', overflow: 'hidden' }}>
+        <Stack direction="row" sx={{ gap: 1, alignItems: 'center', px: 2, py: 1, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.default' }}>
+          <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: auto ? 'success.main' : 'warning.main' }} />
           <Typography variant="caption">{auto ? '实时跟踪 · 每 3 秒刷新' : '刷新已暂停'}</Typography>
-          <Button size="small" startIcon={<VerticalAlignBottomIcon />} onClick={() => setFollow(!follow)} sx={{ ml: 'auto', color: follow ? '#7ed7ad' : '#c1cde0' }}>{follow ? '跟随最新' : '回到最新并跟随'}</Button>
+          <Button size="small" startIcon={<VerticalAlignBottomIcon />} onClick={() => setFollow(!follow)} sx={{ ml: 'auto', color: follow ? 'primary.main' : 'text.secondary' }}>{follow ? '跟随最新' : '回到最新并跟随'}</Button>
         </Stack>
         <Box ref={boxRef} role="log" aria-label="任务运行记录" onScroll={() => {
           const box = boxRef.current;
           if (box && box.scrollHeight - box.scrollTop - box.clientHeight > 64) setFollow(false);
         }} sx={{ height: 'min(52vh, 560px)', minHeight: 240, overflow: 'auto', fontFamily: 'Consolas, "Microsoft YaHei", monospace', fontSize: 13 }}>
-          {hasOlder && (rows?.length || 0) < LOG_LIMIT && <Box sx={{ textAlign: 'center', py: 1 }}><Button size="small" onClick={loadOlder} disabled={olderLoading} sx={{ color: '#b3c6e0' }}>{olderLoading ? '正在读取…' : '加载更早的日志'}</Button></Box>}
+          {hasOlder && (rows?.length || 0) < LOG_LIMIT && <Box sx={{ textAlign: 'center', py: 1 }}><Button size="small" onClick={loadOlder} disabled={olderLoading} sx={{ color: 'primary.main' }}>{olderLoading ? '正在读取…' : '加载更早的日志'}</Button></Box>}
           {!rows && !error ? <Box sx={{ textAlign: 'center', py: 8 }}><CircularProgress size={25} /></Box>
-            : !visible.length ? <Box sx={{ textAlign: 'center', py: 8, color: '#a6b8ce' }}>{rows?.length ? '没有匹配的日志，请调整筛选条件' : '暂无日志，等待设备执行或上报'}</Box>
-              : visible.map((row) => <Box key={row.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '154px 48px minmax(0, 1fr)' }, gap: { xs: 0.5, sm: 1.5 }, px: 2, py: 1, borderBottom: '1px solid #223146', borderTop: row.start ? '1px solid #4b6c91' : undefined, bgcolor: row.start ? '#21334b' : row.level === 'error' ? '#332532' : undefined, '&:hover': { bgcolor: '#28384e' } }}>
-                <Box component="time" sx={{ color: '#9aadc5', fontSize: 11.5 }}>{formatLogTime(row.createdAt)}</Box>
+            : !visible.length ? <Box sx={{ textAlign: 'center', py: 8, color: 'text.secondary' }}>{rows?.length ? '没有匹配的日志，请调整筛选条件' : '暂无日志，等待设备执行或上报'}</Box>
+              : visible.map((row) => <Box key={row.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '154px 48px minmax(0, 1fr)' }, gap: { xs: 0.5, sm: 1.5 }, px: 2, py: 1, borderBottom: 1, borderTop: row.start ? 1 : undefined, borderColor: 'divider', bgcolor: (theme) => row.start ? alpha(theme.palette.primary.main, 0.07) : row.level === 'error' ? alpha(theme.palette.error.main, 0.055) : undefined, '&:hover': { bgcolor: 'action.hover' } }}>
+                <Box component="time" sx={{ color: 'text.secondary', fontSize: 11.5 }}>{formatLogTime(row.createdAt)}</Box>
                 <Box component="span" sx={{ color: levels[row.level].color, fontSize: 11.5, fontWeight: 700 }}>{levels[row.level].label}</Box>
-                <Box component="span" sx={{ color: row.level === 'error' ? '#ffb8bc' : '#d8e3f1', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.8 }}>{row.message}</Box>
+                <Box component="span" sx={{ color: 'text.primary', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.8 }}>{row.message}</Box>
               </Box>)}
         </Box>
       </Box>

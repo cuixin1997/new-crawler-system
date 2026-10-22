@@ -22,6 +22,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -134,7 +135,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
     private fun buildWindow(): LinearLayout {
         val outer = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
-            elevation = dp(10).toFloat()
+            elevation = dp(4).toFloat()
             clipToOutline = true
             setOnApplyWindowInsetsListener { _, insets ->
                 scheduleBoundsRefresh()
@@ -149,7 +150,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         bubble = label("待机\n展开", 12f, Color.WHITE).apply {
             gravity = Gravity.CENTER
             setPadding(dp(3), dp(5), dp(3), dp(5))
-            background = rounded(Color.rgb(29, 44, 65), 22)
+            background = rounded(ConsoleColors.Ink.toArgb(), 16)
             contentDescription = "执行器状态，点按展开，拖动移动"
             setOnClickListener { setExpanded(true) }
             setOnTouchListener(DragTouchListener())
@@ -159,7 +160,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         panel = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(4), dp(12), dp(10))
-            background = rounded(Color.rgb(29, 44, 65), 16)
+            background = rounded(ConsoleColors.Ink.toArgb(), 12)
             visibility = if (expanded) View.VISIBLE else View.GONE
         }
         val header = LinearLayout(app).apply {
@@ -172,7 +173,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
             typeface = Typeface.DEFAULT_BOLD
         }
         header.addView(heading, LinearLayout.LayoutParams(0, dp(40), 1f))
-        header.addView(action("收起", Color.rgb(64, 83, 108)) { setExpanded(false) },
+        header.addView(action("收起", Color.rgb(52, 64, 84)) { setExpanded(false) },
             LinearLayout.LayoutParams(dp(48), dp(34)))
         panel!!.addView(header, LinearLayout.LayoutParams(-1, -2))
         status = label("未启动", 13f, Color.WHITE).apply {
@@ -180,16 +181,16 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
             ellipsize = TextUtils.TruncateAt.END
         }
         panel!!.addView(status, LinearLayout.LayoutParams(-1, -2))
-        task = label("当前无任务", 12f, Color.rgb(203, 213, 225)).apply {
+        task = label("当前无任务", 12f, Color.rgb(208, 213, 221)).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(5), 0, dp(5))
         }
         panel!!.addView(task, LinearLayout.LayoutParams(-1, -2))
-        counts = label("成功 0 · 失败 0", 12f, Color.rgb(203, 213, 225))
+        counts = label("成功 0 · 失败 0", 12f, Color.rgb(208, 213, 221))
         panel!!.addView(counts, LinearLayout.LayoutParams(-1, -2))
         val actions = LinearLayout(app).apply { setPadding(0, dp(9), 0, 0) }
-        actions.addView(action("打开", Color.rgb(48, 106, 173)) {
+        actions.addView(action("打开", ConsoleColors.Primary.toArgb()) {
             try {
                 app.startActivity(Intent(app, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -199,7 +200,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
                 ExecutorState.log("打开执行器失败：${error.javaClass.simpleName}")
             }
         }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
-        actions.addView(action("停止", Color.rgb(124, 57, 65)) { onStop() },
+        actions.addView(action("停止", ConsoleColors.Error.toArgb()) { onStop() },
             LinearLayout.LayoutParams(0, dp(40), 1f))
         panel!!.addView(actions, LinearLayout.LayoutParams(-1, -2))
         outer.addView(panel, LinearLayout.LayoutParams(-1, -2))
@@ -216,9 +217,9 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
             else -> "待机\n展开"
         }
         bubble?.background = rounded(
-            if (active) Color.rgb(28, 78, 70) else Color.rgb(71, 85, 105), 22)
+            if (active) ConsoleColors.Success.toArgb() else ConsoleColors.Ink.toArgb(), 16)
         bubble?.contentDescription = "执行器：${state.status}，点按展开，拖动移动"
-        heading?.setTextColor(if (active) Color.rgb(134, 239, 172) else Color.rgb(203, 213, 225))
+        heading?.setTextColor(if (active) ConsoleColors.SuccessSoft.toArgb() else Color.rgb(208, 213, 221))
         status?.text = if (active) "${state.connectionStatus} · ${state.status}" else state.status.ifBlank { "未启动" }
         task?.text = state.currentTask.ifBlank { "当前无任务" }
         counts?.text = "成功 ${state.taskOk} · 失败 ${state.taskFail}"

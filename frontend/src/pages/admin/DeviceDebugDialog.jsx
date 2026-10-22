@@ -327,13 +327,13 @@ export default function DeviceDebugDialog({ device: initialDevice = null, onClos
           </Stack>
           {snapshot?.stable === false && <Alert severity="warning" sx={{ py: 0, flexShrink: 0, '& .MuiAlert-message': { py: 0.5, fontSize: 12 } }}>页面发生变化，请刷新后操作。</Alert>}
           <Box ref={bindPictureArea} sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', alignItems: 'center',
-            justifyContent: 'center', overflow: 'hidden', bgcolor: '#edf1f6' }}>
+            justifyContent: 'center', overflow: 'hidden', bgcolor: 'preview.canvas' }}>
             {image ? <Box sx={{ position: 'relative', flexShrink: 0, width: imageWidth * pictureScale,
-              height: imageHeight * pictureScale, lineHeight: 0, boxShadow: '0 2px 16px rgba(18,38,63,0.15)', borderRadius: 0.5 }}>
+              height: imageHeight * pictureScale, lineHeight: 0, boxShadow: 1, borderRadius: 0.5 }}>
               <Box component="img" src={image} alt={`${device.name}当前页面截图`}
                 sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', borderRadius: 0.5 }} />
               {overlay && <Box aria-label="选中控件范围" sx={{ ...overlay, position: 'absolute', border: '2px solid',
-                borderColor: 'error.main', bgcolor: 'rgba(255,0,0,0.12)', pointerEvents: 'none', boxSizing: 'border-box' }} />}
+                borderColor: 'error.main', bgcolor: 'preview.selection', pointerEvents: 'none', boxSizing: 'border-box' }} />}
             </Box> : <Stack spacing={1} sx={{ p: 3, maxWidth: 340, textAlign: 'center' }}>
               <Typography variant="subtitle1">{snapshot?.screenshot?.error ? '截图暂不可用' : '查看设备当前页面'}</Typography>
               <Typography variant="body2" color="text.secondary">

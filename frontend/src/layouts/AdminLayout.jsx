@@ -1,7 +1,4 @@
-import {
-  AppBar, Box, Button, Chip, Divider, Drawer, IconButton, List, ListItemButton,
-  ListItemIcon, ListItemText, Toolbar, Typography,
-} from '@mui/material';
+import { Avatar, Button, Chip, Stack, Typography } from '@mui/material';
 import DashboardIcon from '@mui/icons-material/Dashboard';
 import PeopleIcon from '@mui/icons-material/People';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
@@ -11,14 +8,12 @@ import CategoryIcon from '@mui/icons-material/Category';
 import FolderZipIcon from '@mui/icons-material/FolderZip';
 import TuneIcon from '@mui/icons-material/Tune';
 import LogoutIcon from '@mui/icons-material/Logout';
-import BugReportIcon from '@mui/icons-material/BugReport';
 import SwitchAccountIcon from '@mui/icons-material/SwitchAccount';
 import CableIcon from '@mui/icons-material/Cable';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { api, clearLogin, getLoginUser } from '../api.js';
 import ChangePasswordButton from '../ChangePassword.jsx';
-
-const DRAWER_W = 230;
+import PlatformShell from './PlatformShell.jsx';
 
 const NAV = [
   { to: '/admin/overview', label: '系统概览', icon: <DashboardIcon /> },
@@ -35,7 +30,6 @@ const NAV = [
 /** 管理后台布局：仅 admin 组（App 路由守卫保证） */
 export default function AdminLayout() {
   const nav = useNavigate();
-  const { pathname } = useLocation();
   const user = getLoginUser();
 
   const logout = async () => {
@@ -49,17 +43,13 @@ export default function AdminLayout() {
   };
 
   return (
-    <Box sx={{ display: 'flex' }}>
-      <AppBar position="fixed" sx={{ zIndex: (t) => t.zIndex.drawer + 1 }}>
-        <Toolbar>
-          <BugReportIcon sx={{ mr: 1.5 }} />
-          <Typography variant="h6" noWrap sx={{ flexGrow: 1 }}>
-            爬虫系统 · 管理后台
-          </Typography>
-          <Chip label="admin" color="warning" sx={{ mr: 1.5 }} />
-          <Typography variant="body2" sx={{ mr: 2, opacity: 0.85 }}>
-            {user.username || ''}
-          </Typography>
+    <PlatformShell title="管理后台" items={NAV}
+      account={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <Chip label="管理员" variant="outlined" sx={{ display: { xs: 'none', lg: 'inline-flex' } }} />
+        <Typography variant="body2" color="text.secondary" noWrap sx={{ maxWidth: 120 }}>{user.username || ''}</Typography>
+        <Avatar sx={{ width: 28, height: 28, fontSize: 12, bgcolor: 'primary.light', color: 'primary.main' }}>{(user.username || 'A').slice(0, 1).toUpperCase()}</Avatar>
+      </Stack>}
+      actions={<>
           <Button color="inherit" size="small" startIcon={<SwitchAccountIcon />}
             onClick={() => nav('/user/dashboard')}>
             用户视图
@@ -68,30 +58,7 @@ export default function AdminLayout() {
           <Button color="inherit" size="small" startIcon={<LogoutIcon />} onClick={logout}>
             退出
           </Button>
-        </Toolbar>
-      </AppBar>
-
-      <Drawer
-        variant="permanent"
-        sx={{ width: DRAWER_W, flexShrink: 0, '& .MuiDrawer-paper': { width: DRAWER_W, boxSizing: 'border-box' } }}
-      >
-        <Toolbar />
-        <Box sx={{ overflow: 'auto', mt: 1 }}>
-          <List>
-            {NAV.map((n) => (
-              <ListItemButton key={n.to} selected={pathname === n.to} onClick={() => nav(n.to)}>
-                <ListItemIcon>{n.icon}</ListItemIcon>
-                <ListItemText primary={n.label} />
-              </ListItemButton>
-            ))}
-          </List>
-        </Box>
-      </Drawer>
-
-      <Box component="main" sx={{ flexGrow: 1, p: 3, minWidth: 0 }}>
-        <Toolbar />
-        <Outlet />
-      </Box>
-    </Box>
+      </>}
+    />
   );
 }

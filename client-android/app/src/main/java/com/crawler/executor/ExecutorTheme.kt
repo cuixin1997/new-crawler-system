@@ -14,16 +14,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal object ConsoleColors {
-    val Background = Color(0xFFF3F6FB)
-    val Ink = Color(0xFF182B49)
-    val Muted = Color(0xFF748198)
-    val Primary = Color(0xFF244B85)
-    val Line = Color(0xFFE7ECF4)
-    val Success = Color(0xFF16836D)
-    val SuccessSoft = Color(0xFFE8F5EF)
-    val Warning = Color(0xFFAA7015)
-    val Error = Color(0xFFC1545F)
-    val ErrorSoft = Color(0xFFFFEFF0)
+    val Background = Color(0xFFF6F8FB)
+    val Ink = Color(0xFF1D2939)
+    val Muted = Color(0xFF667085)
+    val Primary = Color(0xFF3B5CCC)
+    val PrimarySoft = Color(0xFFEEF2FF)
+    val Line = Color(0xFFE4E7EC)
+    val Success = Color(0xFF127A5B)
+    val SuccessSoft = Color(0xFFEAF7F1)
+    val Warning = Color(0xFF9A6700)
+    val WarningSoft = Color(0xFFFFF7E0)
+    val Error = Color(0xFFB42318)
+    val ErrorSoft = Color(0xFFFEECEB)
 }
 
 private val ConsoleTypography = Typography(
@@ -44,16 +46,20 @@ internal fun ExecutorTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = lightColorScheme(
             primary = ConsoleColors.Primary, onPrimary = Color.White,
-            primaryContainer = Color(0xFFE7EFFB), onPrimaryContainer = ConsoleColors.Primary,
-            secondary = ConsoleColors.Success, background = ConsoleColors.Background,
+            primaryContainer = ConsoleColors.PrimarySoft, onPrimaryContainer = ConsoleColors.Primary,
+            secondary = ConsoleColors.Primary, onSecondary = Color.White,
+            secondaryContainer = ConsoleColors.PrimarySoft, onSecondaryContainer = ConsoleColors.Primary,
+            background = ConsoleColors.Background,
             onBackground = ConsoleColors.Ink, surface = Color.White, onSurface = ConsoleColors.Ink,
-            surfaceVariant = Color(0xFFEDF1F7), onSurfaceVariant = ConsoleColors.Muted,
-            outline = Color(0xFFB8C3D4), outlineVariant = ConsoleColors.Line, error = ConsoleColors.Error,
+            surfaceVariant = ConsoleColors.Background, onSurfaceVariant = ConsoleColors.Muted,
+            outline = Color(0xFF98A2B3), outlineVariant = ConsoleColors.Line,
+            error = ConsoleColors.Error, onError = Color.White,
+            errorContainer = ConsoleColors.ErrorSoft, onErrorContainer = ConsoleColors.Error,
         ),
         typography = ConsoleTypography,
         shapes = Shapes(
-            extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp),
-            medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(22.dp), extraLarge = RoundedCornerShape(28.dp),
+            extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(10.dp),
+            medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(20.dp),
         ),
         content = content,
     )

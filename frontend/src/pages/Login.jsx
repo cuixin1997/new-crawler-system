@@ -3,6 +3,7 @@ import {
   Box, Button, Card, CardContent, TextField, Typography, Alert,
 } from '@mui/material';
 import LoginIcon from '@mui/icons-material/Login';
+import HubOutlinedIcon from '@mui/icons-material/HubOutlined';
 import { useNavigate } from 'react-router-dom';
 import { api, getToken, setLogin } from '../api.js';
 import { homePath } from '../App.jsx';
@@ -51,10 +52,14 @@ export default function Login() {
 
   return (
     <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
-      <Card sx={{ width: 380, boxShadow: 3 }}>
-        <CardContent sx={{ p: 4 }}>
-          <Typography variant="h5" sx={{ fontWeight: 700 }} gutterBottom>
-            爬虫系统 · 数据平台
+      <Card sx={{ width: 400, maxWidth: '100%' }}>
+        <CardContent sx={{ p: { xs: 3, sm: 4 }, '&:last-child': { pb: { xs: 3, sm: 4 } } }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 4 }}>
+            <Box sx={{ display: 'grid', placeItems: 'center', width: 34, height: 34, borderRadius: 1, bgcolor: 'primary.main', color: 'primary.contrastText' }}><HubOutlinedIcon fontSize="small" /></Box>
+            <Typography sx={{ fontWeight: 600, fontSize: 17 }}>爬虫系统</Typography>
+          </Box>
+          <Typography variant="h5" gutterBottom>
+            登录数据平台
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
             登录后查看与导出爬取数据（账号由管理员分配）
@@ -62,11 +67,11 @@ export default function Login() {
           {hint && <Alert severity="warning" sx={{ mb: 2 }}>{hint}</Alert>}
           <form onSubmit={submit}>
             <TextField
-              label="用户名" fullWidth autoFocus sx={{ mb: 2 }}
+              label="用户名" fullWidth autoFocus autoComplete="username" sx={{ mb: 2 }}
               value={username} onChange={(e) => setUsername(e.target.value)}
             />
             <TextField
-              label="密码" type="password" fullWidth
+              label="密码" type="password" autoComplete="current-password" fullWidth
               value={password} onChange={(e) => setPassword(e.target.value)}
             />
             {err && <Alert severity="error" sx={{ mt: 2 }}>{err}</Alert>}
@@ -74,7 +79,7 @@ export default function Login() {
               type="submit" fullWidth variant="contained" size="large"
               startIcon={<LoginIcon />} disabled={loading} sx={{ mt: 3 }}
             >
-              {loading ? '登录中...' : '登 录'}
+              {loading ? '登录中...' : '登录'}
             </Button>
           </form>
         </CardContent>

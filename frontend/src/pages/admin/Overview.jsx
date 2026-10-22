@@ -45,7 +45,7 @@ export default function Overview() {
           <StatCard icon={<PeopleIcon />} label="平台用户" value={ov?.users ?? '–'} onClick={() => nav('/admin/users')} />
           <StatCard icon={<GroupWorkIcon />} label="权限组" value={ov?.groups ?? '–'} onClick={() => nav('/admin/groups')} />
           <StatCard icon={<OnlinePredictionIcon />} label="在线会话" value={ov?.online ?? '–'} />
-          <StatCard icon={<RuleIcon />} label="接口总数" value={apis == null ? '–' : totalApis} color="success" />
+          <StatCard icon={<RuleIcon />} label="接口总数" value={apis == null ? '–' : totalApis} />
         </Box>
       )}
 

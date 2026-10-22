@@ -26,9 +26,9 @@ import { useToast, useConfirm } from '../../feedback.jsx';
 
 /** 任务级别文案与配色 */
 const LEVELS = [
-  { value: 0, label: '跟任务', hint: '入口任务，可直接采集或按页面规则创建一级任务', color: 'primary' },
-  { value: 1, label: '1级任务', hint: '可直接采集或按页面规则创建二级任务', color: 'info' },
-  { value: 2, label: '2级任务', hint: '最深任务层级，不再派生下级', color: 'warning' },
+  { value: 0, label: '跟任务', hint: '入口任务，可直接采集或按页面规则创建一级任务', color: 'default' },
+  { value: 1, label: '1级任务', hint: '可直接采集或按页面规则创建二级任务', color: 'default' },
+  { value: 2, label: '2级任务', hint: '最深任务层级，不再派生下级', color: 'default' },
 ];
 const levelOf = (v) => LEVELS[v] || { label: `级别${v}`, color: 'default' };
 

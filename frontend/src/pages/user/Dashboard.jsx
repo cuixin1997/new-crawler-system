@@ -60,12 +60,12 @@ export default function Dashboard() {
 
       {/* 平台统计：接口总数所有人可见；用户/组/会话仅 admin（非 admin 显示权限提示） */}
       <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
-        <StatCard icon={<RuleIcon />} label="接口总数" value={apis == null || apisErr ? '–' : totalApis} color="success" />
+        <StatCard icon={<RuleIcon />} label="接口总数" value={apis == null || apisErr ? '–' : totalApis} />
         {overview && (
           <>
             <StatCard icon={<PeopleIcon />} label="平台用户" value={overview.users} />
-            <StatCard icon={<GroupWorkIcon />} label="权限组" value={overview.groups} color="warning" />
-            <StatCard icon={<OnlinePredictionIcon />} label="在线会话" value={overview.online} color="secondary" />
+            <StatCard icon={<GroupWorkIcon />} label="权限组" value={overview.groups} />
+            <StatCard icon={<OnlinePredictionIcon />} label="在线会话" value={overview.online} />
           </>
         )}
       </Box>

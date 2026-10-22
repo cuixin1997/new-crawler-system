@@ -16,6 +16,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,7 +80,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -171,7 +171,7 @@ fun ExecutorApp() {
                                 label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = ConsoleColors.Primary, selectedTextColor = ConsoleColors.Primary,
-                                    unselectedTextColor = ConsoleColors.Muted, indicatorColor = Color(0xFFEAF0FA),
+                                    unselectedTextColor = ConsoleColors.Muted, indicatorColor = ConsoleColors.PrimarySoft,
                                 ),
                             )
                         }
@@ -205,12 +205,12 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
             .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(25.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF18345B), Color(0xFF2D568E)))).padding(21.dp)) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(Color.White).border(1.dp, ConsoleColors.Line, RoundedCornerShape(16.dp)).padding(21.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(7.dp).background(if (state.connected) Color(0xFF7FE1C3) else Color(0xFFC3D2E8), CircleShape))
-                    Text("EXECUTOR / 运行中心", color = Color(0xFFCBD8EC), style = MaterialTheme.typography.labelMedium)
+                    Box(Modifier.size(7.dp).background(if (state.connected) ConsoleColors.Success else ConsoleColors.Muted, CircleShape))
+                    Text("EXECUTOR / 运行中心", color = ConsoleColors.Primary, style = MaterialTheme.typography.labelMedium)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(when {
@@ -219,37 +219,37 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
                         state.running -> "正在连接平台"
                         state.preparing -> "正在准备运行"
                         else -> "准备好，随时启动"
-                    }, style = MaterialTheme.typography.headlineMedium, color = Color.White)
-                    Text(state.connectionStatus, color = Color(0xFFD1DCEF), style = MaterialTheme.typography.bodyMedium)
-                    Text(state.status, color = Color(0xFFD1DCEF), style = MaterialTheme.typography.bodyMedium)
+                    }, style = MaterialTheme.typography.headlineMedium, color = ConsoleColors.Ink)
+                    Text(state.connectionStatus, color = ConsoleColors.Muted, style = MaterialTheme.typography.bodyMedium)
+                    Text(state.status, color = ConsoleColors.Muted, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (state.currentTask.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .1f)).padding(12.dp),
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ConsoleColors.PrimarySoft).padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ConsoleIcon(IconKind.Task, Color(0xFFBBD7FF), Modifier.size(19.dp))
+                        ConsoleIcon(IconKind.Task, ConsoleColors.Primary, Modifier.size(19.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("当前任务", style = MaterialTheme.typography.labelSmall, color = Color(0xFFBACBE3))
-                            Text(state.currentTask, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            Text("当前任务", style = MaterialTheme.typography.labelSmall, color = ConsoleColors.Primary)
+                            Text(state.currentTask, style = MaterialTheme.typography.bodyMedium, color = ConsoleColors.Ink)
                         }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = onStart, enabled = !state.running && !state.preparing,
-                        modifier = Modifier.weight(1f).heightIn(min = 47.dp), shape = RoundedCornerShape(13.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 47.dp), shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White, contentColor = ConsoleColors.Primary,
-                            disabledContainerColor = Color.White.copy(alpha = .15f), disabledContentColor = Color.White.copy(alpha = .7f),
+                            containerColor = ConsoleColors.Primary, contentColor = Color.White,
+                            disabledContainerColor = ConsoleColors.Background, disabledContentColor = ConsoleColors.Muted,
                         )) {
                         if (state.preparing) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            CircularProgressIndicator(Modifier.size(16.dp), color = ConsoleColors.Muted, strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(if (state.preparing) "正在准备…" else if (state.running) "已启动" else "启动执行器")
                     }
                     OutlinedButton(onClick = onStop, enabled = state.running || state.preparing,
-                        modifier = Modifier.heightIn(min = 47.dp), shape = RoundedCornerShape(13.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .3f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = .35f))) { Text("停止") }
+                        modifier = Modifier.heightIn(min = 47.dp), shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, ConsoleColors.Line),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ConsoleColors.Ink, disabledContentColor = ConsoleColors.Muted.copy(alpha = .6f))) { Text("停止") }
                 }
             }
         }
@@ -360,7 +360,8 @@ private fun TargetAccountCards(taskRunning: Boolean) {
 
 @Composable
 private fun MetricCard(label: String, value: String, color: Color, icon: IconKind, modifier: Modifier) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = androidx.compose.foundation.BorderStroke(1.dp, ConsoleColors.Line)) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             ConsoleIcon(icon, color, Modifier.size(19.dp))
             Text(value, style = MaterialTheme.typography.headlineMedium)
@@ -470,7 +471,7 @@ fun LogTab(state: ExecutorState.Ui, padding: PaddingValues) {
         items(visible) { line ->
             val problem = isProblemLog(line)
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(13.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                Box(Modifier.padding(top = 7.dp).size(5.dp).background(if (problem) ConsoleColors.Error else Color(0xFF9FB3D1), CircleShape))
+                Box(Modifier.padding(top = 7.dp).size(5.dp).background(if (problem) ConsoleColors.Error else ConsoleColors.Muted, CircleShape))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val timestamp = line.take(8)
                     val hasTime = timestamp.matches(Regex("\\d{2}:\\d{2}:\\d{2}"))
@@ -606,14 +607,22 @@ private fun SectionHeading(title: String, subtitle: String) {
 
 @Composable
 private fun ConsoleCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, ConsoleColors.Line)) {
         Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(13.dp), content = content)
     }
 }
 
 @Composable
 private fun StatusPill(text: String, color: Color) {
-    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = .09f)).padding(horizontal = 9.dp, vertical = 5.dp),
+    val background = when (color) {
+        ConsoleColors.Success -> ConsoleColors.SuccessSoft
+        ConsoleColors.Warning -> ConsoleColors.WarningSoft
+        ConsoleColors.Error -> ConsoleColors.ErrorSoft
+        ConsoleColors.Primary -> ConsoleColors.PrimarySoft
+        else -> ConsoleColors.Background
+    }
+    Row(Modifier.clip(RoundedCornerShape(6.dp)).background(background).padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(Modifier.size(5.dp).background(color, CircleShape))
         Text(text, color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -622,7 +631,7 @@ private fun StatusPill(text: String, color: Color) {
 
 @Composable
 private fun IconTile(kind: IconKind) {
-    Box(Modifier.size(35.dp).background(Color(0xFFEDF2FA), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(35.dp).background(ConsoleColors.PrimarySoft, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
         ConsoleIcon(kind, ConsoleColors.Primary, Modifier.size(19.dp))
     }
 }
