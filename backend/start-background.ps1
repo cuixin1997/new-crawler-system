@@ -53,9 +53,29 @@ if ($null -eq $existingProcess) {
     $processId = $existingProcess
 }
 
-$request = [Net.HttpWebRequest]::Create('http://127.0.0.1:' + $Port + '/docs')
-$request.Proxy = $null
-$request.Timeout = 5000
-$response = $request.GetResponse()
-try { $response.GetResponseStream().CopyTo([IO.Stream]::Null) } finally { $response.Dispose() }
+# Owning both ports precedes schema initialization; 503 is an intentional startup
+# response, not a failed launch. Wait for application readiness independently.
+$readyDeadline = [DateTime]::UtcNow.AddSeconds(30)
+$httpReady = $false
+do {
+    $request = [Net.HttpWebRequest]::Create('http://127.0.0.1:' + $Port + '/docs')
+    $request.Proxy = $null
+    $request.Timeout = 2000
+    try {
+        $response = $request.GetResponse()
+        try {
+            $response.GetResponseStream().CopyTo([IO.Stream]::Null)
+            $httpReady = ($response.StatusCode -eq [Net.HttpStatusCode]::OK)
+        } finally { $response.Dispose() }
+    } catch [Net.WebException] {
+        if ($null -ne $_.Exception.Response) {
+            $status = $_.Exception.Response.StatusCode
+            $_.Exception.Response.Dispose()
+            if ($status -ne [Net.HttpStatusCode]::ServiceUnavailable) { throw }
+        }
+    }
+    if ($httpReady) { break }
+    if ([DateTime]::UtcNow -ge $readyDeadline) { throw ('Backend did not become HTTP ready. Inspect ' + $logDir) }
+    Start-Sleep -Milliseconds 250
+} while (-not $httpReady)
 @{ processId = $processId; httpPort = $Port; wsPort = $WsPort; alreadyRunning = ($null -ne $existingProcess); httpReady = $true } | ConvertTo-Json -Compress
