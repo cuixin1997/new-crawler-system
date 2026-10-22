@@ -59,6 +59,15 @@ public final class WsProtocol {
         d.put("engine", engine);
         d.put("limits", limits(engine, keepAlive));
         d.put("messages", messages(engine));
+        d.put("deviceControl", Map.of("protocolVersion",1,"channel","device_control",
+                "connectInfo","DeviceDebug.ConnectInfo(device)","maxMessageKB",64,
+                "resultUpload","DeviceDebug.Upload (authenticated executor POST, JSON <=4MiB)",
+                "operations",List.of("snapshot","screenshot","ui_tree","ui_query","ui_action","app_state","app_open","app_stop","app_restart","ocr","find_image","template_register","hook_status","debug_acquire","debug_release"),
+                "rules",List.of("Independent from task_progress and worker registration; no task lease refresh",
+                        "Every command binds requestId/nonce/connectionEpoch/deadlineAt; reconnect never replays commands",
+                        "UI/APP mutation requires cloud and local idle arbitration lease; Task.Pause only stops future claims",
+                        "Large screenshot results use bounded HTTP Upload, never a larger global WS frame")));
+
         return d;
     }
 

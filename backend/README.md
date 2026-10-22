@@ -507,3 +507,6 @@ HTTP Pull 与 WS run 均返回 `runCount`；Report/AddLog/Spawn 和 WS status/lo
 认证与修改口令使用 POST 表单，不把口令放URL；Admin.SessionKick 的目标参数为 `sessionToken`，认证token放Header。MCP请求限10MiB；执行器Task.UploadData继续走原HTTP上传，传输预算128MiB，业务JSON仍限UTF-8 20MiB。
 
 安全回归（仓库根执行，均为临时目录/影子数据库/本机夹具，不接触真实MySQL或设备）：`python -B -X utf8 backend/tests/bug_regressions.py`、`python -B -X utf8 backend/tests/transport_regressions.py`；前端 `npm.cmd run test:task-safety`；安卓 `python -B -X utf8 client-android/app/tests/run_task_cloud.py`（从仓库根运行）。
+# 设备调试中转
+
+在线设备截图、层级 UI 树、MCP 页面交互和 App/视觉/HOOK 状态中转见 [设备调试中转说明](docs/设备调试中转.md)。需要同步更新主执行器 APK；控制连接独立于任务进度，不领取业务任务。

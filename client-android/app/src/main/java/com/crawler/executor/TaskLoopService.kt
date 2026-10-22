@@ -194,7 +194,7 @@ class TaskLoopService : Service() {
         mainHandler.removeCallbacks(statusTick)
         overlay.hide()
         overlayVisible = false
-        HookReceiver.stop()
+        if (!DeviceControlService.running) HookReceiver.stop()
         ExecutorState.update {
             it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止",
                 status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
@@ -251,7 +251,7 @@ class TaskLoopService : Service() {
     }
 
     private fun finishStop() {
-        HookReceiver.stop()
+        if (!DeviceControlService.running) HookReceiver.stop()
         ExecutorState.update {
             it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止", currentTask = "",
                 status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
@@ -272,7 +272,8 @@ class TaskLoopService : Service() {
                 "请先填写服务器和账号"
             }
             val device = cfg.deviceName.ifBlank { cfg.username }
-            val client = CloudClient(cfg.serverUrl)
+            val client = ExecutorSession.client(cfg)
+            DeviceControlService.start(applicationContext)
             val catalog = InstalledAppCatalog(applicationContext, client, device)
             val connection = DevicePresence(client, cfg.username, cfg.password, device, { loopFlag.get() },
                 { online, message -> ExecutorState.update { it.copy(connected = online, connectionStatus = message) } },
@@ -397,12 +398,17 @@ class TaskLoopService : Service() {
         if (!loopFlag.get()) return false
         var worked = false
         if (mayPull) {
+            val deviceOwner = DeviceOperationArbiter.beginTask() ?: return false
+            try {
             val accountBinding = RequestLimiter.bindingFor(targetApp)
             val resp = client.pull(taskId, device)
             if (resp.optBoolean("claimed")) {
+                val claimedTask = resp.getJSONObject("task")
+                DeviceOperationArbiter.taskStarted(deviceOwner, claimedTask.getLong("taskId"), claimedTask.optLong("runCount"))
                 runTask(client, device, resp.getJSONObject("task"), targetApp, accountBinding)
                 worked = true
             }
+            } finally { DeviceOperationArbiter.endTask(deviceOwner) }
         }
         return worked
     }

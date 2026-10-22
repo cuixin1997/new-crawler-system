@@ -135,7 +135,7 @@ class CloudClient(private val baseUrl: String) {
                             post: Boolean = false): JSONObject {
         guard.check()
         val upload = post && service == "Task.UploadData"
-        val requestLimit = if (upload) MAX_UPLOAD_REQUEST_BYTES else MAX_TASK_REQUEST_BYTES
+        val requestLimit = if (upload) MAX_UPLOAD_REQUEST_BYTES else if (service == "DeviceDebug.Upload") 6 * 1024 * 1024 else MAX_TASK_REQUEST_BYTES
         val queryBody = if (post) null else ByteArrayOutputStream()
         var requestBytes = 0
         formParts(params, guard) { part ->
@@ -244,12 +244,26 @@ class CloudClient(private val baseUrl: String) {
             "device" to device, "event" to event, "targetApp" to targetApp, "account" to account), guard, post = true)
 
     fun login(username: String, password: String, guard: TaskCallGuard? = null): String {
+        synchronized(this) {
+        if (token.isNotEmpty()) return token
         val params = mapOf("username" to username, "password" to password)
         val data = if (guard == null) call("Auth.Login", params, post = true).getJSONObject("data")
             else callGuarded("Auth.Login", params, guard, post = true)
         guard?.check()
         token = data.getString("token")
         return token
+        }
+    }
+
+    fun deviceControlInfo(device: String, guard: TaskCallGuard): JSONObject =
+        callGuarded("DeviceDebug.ConnectInfo", mapOf("device" to device), guard)
+
+    fun uploadDeviceDebug(device: String, requestId: String, epoch: String, nonce: String,
+                          uploadToken: String, result: JSONObject, guard: TaskCallGuard): JSONObject {
+        val encoded = result.toString()
+        require(encoded.toByteArray(Charsets.UTF_8).size <= 4 * 1024 * 1024) { "DEBUG_RESULT_TOO_LARGE" }
+        return callGuarded("DeviceDebug.Upload", mapOf("device" to device, "requestId" to requestId,
+            "connectionEpoch" to epoch, "nonce" to nonce, "uploadToken" to uploadToken, "result" to encoded), guard, post = true)
     }
 
     /** Validates credentials without replacing the account's active executor session. */

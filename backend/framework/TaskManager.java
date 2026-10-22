@@ -128,6 +128,7 @@ public final class TaskManager {
         catch (java.io.IOException e) { throw new RuntimeException("WebSocket 端口准备失败：" + e.getMessage(), e); }
         try {
         ensureTables();
+        DeviceControlBroker.ensure();
         Db.execute("UPDATE crawler_device SET online = 0"); // 重启后连接不复存在，等执行器重连
         // 上一进程派出的执行中任务已无处回报：统一判失败（间隔任务按间隔重排），不能等超时清扫报"执行超时"误导排查
         long now = now();
@@ -165,6 +166,7 @@ public final class TaskManager {
 
                 @Override
                 public void onClose(long connId) {
+                    DeviceControlBroker.closed(connId);
                     TaskProgressMonitor.closed(connId);
                     helloDeadline.remove(connId);
                     connIp.remove(connId);
@@ -183,6 +185,7 @@ public final class TaskManager {
         });
         ticker.scheduleWithFixedDelay(TaskManager::tick, TICK_SECONDS, TICK_SECONDS, TimeUnit.SECONDS);
         TaskProgressMonitor.start(ws);
+        DeviceControlBroker.start(ws);
         } catch (RuntimeException | Error failure) {
             shutdown();
             throw failure;
@@ -190,6 +193,7 @@ public final class TaskManager {
     }
 
     public static synchronized void shutdown() {
+        DeviceControlBroker.stop();
         TaskProgressMonitor.stop();
         if (ticker != null) ticker.shutdownNow();
         if (ws != null) ws.stop();
@@ -258,6 +262,10 @@ public final class TaskManager {
             return;
         }
         String action = str(m.get("action"));
+        if (DeviceControlBroker.handle(connId, m)) {
+            if (DeviceControlBroker.authenticated(connId)) { helloDeadline.remove(connId); connIp.remove(connId); }
+            return;
+        }
         if (TaskProgressMonitor.handle(connId, m)) {
             if (TaskProgressMonitor.authenticated(connId)) { helloDeadline.remove(connId); connIp.remove(connId); }
             return;
@@ -684,7 +692,7 @@ public final class TaskManager {
         synchronized (AuthManager.class) { synchronized (Db.class) {
             List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_task WHERE id = ?", id);
             String username = str(Db.cell("SELECT username FROM crawler_device WHERE name = ?", deviceName));
-            if (rows.isEmpty() || asInt(rows.get(0).get("enabled")) != 1
+            if (DeviceControlBroker.blocksTask(deviceName) || rows.isEmpty() || asInt(rows.get(0).get("enabled")) != 1
                     || "running".equals(str(rows.get(0).get("status")))
                     || asLong(rows.get(0).get("next_run_at")) > now()
                     || asInt(rows.get(0).get("run_count")) != prevRunCount
@@ -788,6 +796,7 @@ public final class TaskManager {
     public static void deviceSetEnabled(long id, boolean enabled) {
         Db.execute("UPDATE crawler_device SET enabled = ? WHERE id = ?", enabled ? 1 : 0, id);
         if (!enabled) {
+            DeviceControlBroker.deviceDisabled(id);
             boolean hasConn = false;
             for (DeviceConn d : devices.values()) {
                 if (d.deviceId == id) {

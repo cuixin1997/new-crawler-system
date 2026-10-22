@@ -26,6 +26,10 @@ def main():
                 jar("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm", "1.6.4"), annotations]
     json_jar = str(sorted((cache / "org.json/json").glob("*/*/json-*.jar"))[-1])
     source = tests.parent / "src/main/java/com/crawler/executor"
+    # Guard the Android-only facade's normal no-match branch without changing its deployed ABI.
+    debug_engine = (source / "DeviceDebugEngine.kt").read_text(encoding="utf-8")
+    assert re.search(r'if\s*\(found\s*==\s*"null"\)\s*JSONObject\(\)\.put\("found",false\)', debug_engine), "find_image no-match must return found=false before object parsing"
+    assert 'else coordinates.visionToDisplay(JSONObject(found)).put("found",true)' in debug_engine, "find_image hit must retain display bounds and found=true"
     production_context = (source / "PyRunner.kt").read_text(encoding="utf-8")
     context_body = production_context.split("class RunContext(", 1)[1].split("/** Startup code", 1)[0]
     context_header = """package com.crawler.executor
@@ -67,6 +71,7 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                         str(tests / "InstalledAppsRegression.kt"), str(source / "LogBuffer.kt"), str(tests / "LogBufferRegression.kt"),
                         str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(source / "TaskLeaseState.kt"), str(tests / "TaskLoggingRegression.kt"), str(tests / "TaskLeaseRegression.kt"),
                         str(source / "TaskStatusChannel.kt"), str(tests / "TaskStatusChannelRegression.kt"),
+                        str(source / "DeviceOperationArbiter.kt"), str(source / "DeviceControlChannel.kt"), str(source / "DebugCoordinateTransform.kt"), str(tests / "DeviceControlRegression.kt"),
                         *map(str, sorted((tests / "catalog_stubs").glob("*.kt"))),
                         *map(str, work.glob("*.kt"))], check=True, timeout=60)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp",
@@ -88,6 +93,8 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                         "com.crawler.executor.TaskStatusChannelRegression"], check=True, timeout=15)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([output, classpath]),
                         "com.crawler.executor.TaskCandidatesRegression"], check=True, timeout=15)
+        subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp", os.pathsep.join([output, classpath]),
+                        "com.crawler.executor.DeviceControlRegression"], check=True, timeout=20)
 
 
 if __name__ == "__main__":

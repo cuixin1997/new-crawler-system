@@ -19,6 +19,7 @@ import tempfile
 
 
 SCHEMAS = {
+    "crawler_device_debug_receipt": "receipt_key TEXT PRIMARY KEY,request_hash TEXT NOT NULL,username TEXT NOT NULL,actor_version TEXT NOT NULL,device_id INTEGER NOT NULL,operation_id TEXT NOT NULL UNIQUE,record_json TEXT NOT NULL,created_at INTEGER NOT NULL",
     "crawler_collection_producer_success": "task_id INTEGER PRIMARY KEY,run_count INTEGER NOT NULL",
     "crawler_device_app_catalog": "device_id INTEGER PRIMARY KEY,apps TEXT NOT NULL,reported_at INTEGER NOT NULL,FOREIGN KEY(device_id) REFERENCES crawler_device(id) ON DELETE CASCADE",
     "crawler_collection_policy": "biz_code TEXT PRIMARY KEY,target_app TEXT NOT NULL DEFAULT '',resource_type TEXT NOT NULL DEFAULT 'detail',dedupe_mode TEXT NOT NULL DEFAULT 'none',updated_at INTEGER NOT NULL",
@@ -44,7 +45,7 @@ def serve():
         try:
             request = json.loads(line)
             sql, params = request["sql"], request.get("params", [])
-            if sql.startswith("CREATE TABLE IF NOT EXISTS crawler_collection_") or sql.startswith("CREATE TABLE IF NOT EXISTS crawler_device_app_catalog"):
+            if sql.startswith("CREATE TABLE IF NOT EXISTS crawler_collection_") or sql.startswith("CREATE TABLE IF NOT EXISTS crawler_device_app_catalog") or sql.startswith("CREATE TABLE IF NOT EXISTS crawler_device_debug_receipt"):
                 table = re.search(r"EXISTS (\w+)", sql)[1]
                 sql = f"CREATE TABLE IF NOT EXISTS {table} ({SCHEMAS[table]})"
             sql = sql.replace(" FOR UPDATE", "")

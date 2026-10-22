@@ -7,11 +7,13 @@ import AddLinkIcon from '@mui/icons-material/AddLink';
 import PauseIcon from '@mui/icons-material/Pause';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import DeleteIcon from '@mui/icons-material/Delete';
+import ScreenshotMonitorIcon from '@mui/icons-material/ScreenshotMonitor';
 import { QRCodeSVG } from 'qrcode.react';
 import { DataGrid } from '@mui/x-data-grid';
 import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
+import DeviceDebugDialog from './DeviceDebugDialog.jsx';
 
 /** 相对时间：几秒/分钟/小时/天前 */
 function ago(ts) {
@@ -37,6 +39,7 @@ export default function Devices() {
   const confirm = useConfirm();
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState('');
+  const [debugDevice, setDebugDevice] = useState(null);
   // —— 接入新设备弹窗 ——
   const [obOpen, setObOpen] = useState(false);
   const [obStep, setObStep] = useState('form'); // form 填表 | guide 接入指引
@@ -180,8 +183,14 @@ export default function Devices() {
         <Typography variant="body2" component="span">{p.value ? `${new Date(p.value * 1000).toLocaleString()}（${ago(p.value)}）` : '-'}</Typography>
       </Tooltip>
     ) },
-    { field: 'op', headerName: '操作', width: 110, sortable: false, renderCell: (p) => (
+    { field: 'op', headerName: '操作', width: 155, sortable: false, renderCell: (p) => (
       <Stack direction="row" spacing={0.5}>
+        <Tooltip title="查看页面与设备调试"><span>
+          <IconButton size="small" color="primary" disabled={!p.row.enabled}
+            aria-label={`查看设备 ${p.row.name} 页面`} onClick={() => setDebugDevice(p.row)}>
+            <ScreenshotMonitorIcon fontSize="small" />
+          </IconButton>
+        </span></Tooltip>
         <Tooltip title={p.row.enabled ? '停用设备（连接将立即断开）' : '启用设备'}>
           <IconButton size="small" color={p.row.enabled ? 'warning' : 'primary'}
             onClick={setEnabled(p.row, !p.row.enabled)}>
@@ -199,6 +208,7 @@ export default function Devices() {
 
   return (
     <Stack spacing={2}>
+      {debugDevice && <DeviceDebugDialog device={debugDevice} onClose={() => setDebugDevice(null)} />}
       <PageHeader
         title="设备管理"
         subtitle="执行器连上 ws://主机:8081 并通过 hello 认证后自动注册、心跳保活；停用立即断开，删除仅限离线设备"

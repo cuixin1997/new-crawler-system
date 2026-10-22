@@ -349,6 +349,12 @@ public final class AuthManager {
         if (low.equals("auth.me") || low.equals("auth.changepassword") || low.startsWith("mcp.")) {
             return eff("login", List.of(), "内置（登录用户可用）");
         }
+        if (low.equals("devicedebug.upload") || low.equals("devicedebug.connectinfo")) {
+            return eff("login", List.of(), "内置（执行器仅访问自己的设备）");
+        }
+        if (low.startsWith("devicedebug.")) {
+            return eff("groups", List.of(ADMIN_GROUP), "内置（设备页面与控制仅 admin 组）");
+        }
         if (low.startsWith("admin.")) {
             return eff("groups", List.of(ADMIN_GROUP), "内置（管理接口仅 admin 组）");
         }

@@ -196,6 +196,7 @@ fun ExecutorApp() {
 
 @Composable
 fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Unit, onStop: () -> Unit) {
+    val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
     val buffered = remember(tick) { HookReceiver.bufferedCount() }
@@ -251,6 +252,15 @@ fun StatusTab(state: ExecutorState.Ui, padding: PaddingValues, onStart: () -> Un
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = .35f))) { Text("停止") }
                 }
             }
+        }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("远程页面调试", style = MaterialTheme.typography.titleMedium)
+            Text(remember(tick) { DeviceControlService.connectionStatus }, style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            Text("可在停止自动采集后单独开启，供 MCP 查看截图、UI 树和受控操作。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            OutlinedButton(onClick = {
+                if (DeviceControlService.running) DeviceControlService.stop(context) else DeviceControlService.start(context)
+            }) { Text(if (remember(tick) { DeviceControlService.running }) "关闭远程调试" else "开启远程调试") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("成功任务", state.taskOk.toString(), ConsoleColors.Success, IconKind.Check, Modifier.weight(1f))
@@ -550,12 +560,16 @@ fun ConfigTab(padding: PaddingValues) {
         }
         Button(onClick = {
             val normalizedPoll = (pollSeconds.toIntOrNull() ?: 3).coerceIn(2, 60)
+            val previous = Config.load(prefs)
+            val identityChanged = previous.serverUrl != serverUrl.trim().trimEnd('/') || previous.username != username.trim() ||
+                previous.password != password || previous.deviceName != deviceName.trim()
+            if (identityChanged) DeviceControlService.stop(context)
             Config(serverUrl = serverUrl, username = username, password = password, deviceName = deviceName,
                 pollSeconds = normalizedPoll, autoStartOnOpen = autoStartOnOpen, autoStartOnBoot = autoStartOnBoot,
                 autoRootAccessibility = autoRootAccessibility, showOverlay = showOverlay, rootWatchdog = rootWatchdog).save(prefs)
             pollSeconds = normalizedPoll.toString()
             messageError = false
-            msg = "配置已保存"
+            msg = if (identityChanged) "配置已保存；旧身份的远程调试已关闭，可在概览页重新开启" else "配置已保存"
             TaskLoopService.refreshOptions(context)
             ExecutorStartup.onConfigSaved(context)
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 51.dp), shape = RoundedCornerShape(15.dp)) { Text("保存配置") }

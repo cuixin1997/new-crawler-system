@@ -89,6 +89,67 @@ public final class McpRegistry {
         register("task_executors", "Task.executorList", "task:read", true, false, false, "管理员读取任务的显式执行授权。", Map.of());
         register("task_set_executors", "Task.setExecutors", "task:admin", true, true, true,
                 "全量替换任务的显式执行授权；不覆盖业务设备绑定带来的授权。先预览再执行。", Map.of("usernames", array(string(1,32),100)));
+        registerDeviceTools();
+    }
+
+    /** Device operations own their durable receipts; never wait for a phone inside the write/DB lock. */
+    private void registerDeviceTools() {
+        deviceTool("device_capabilities","Capabilities",false,"实时查询控制连接、无障碍、视觉、HOOK与当前任务状态；心跳在线不代表控制已连接。",Map.of(),List.of());
+        Map<String,Object> snap=new LinkedHashMap<>();
+        snap.put("maxEdge",withDefault(integer(320,2000),1600));
+        snap.put("maxNodes",withDefault(integer(1,400),400));snap.put("maxDepth",withDefault(integer(1,25),25));
+        snap.put("includeScreenshot",withDefault(Map.of("type","boolean"),true));
+        snap.put("includeUiTree",withDefault(Map.of("type","boolean"),true));
+        deviceTool("device_snapshot","Command",false,"读取当前页面截图和层级UI树；返回图片、snapshotId和坐标信息。图与树是先后采集，检查stable与截断标记。",snap,List.of());
+        Map<String,Object> shot=new LinkedHashMap<>();shot.put("maxEdge",withDefault(integer(320,2000),1600));
+        shot.put("crop",object(Map.of("left",integer(0,16000),"top",integer(0,16000),"right",integer(1,16000),"bottom",integer(1,16000)),List.of("left","top","right","bottom")));
+        deviceTool("device_screenshot","Command",false,"读取当前屏幕图片；可裁剪或缩放，结果含真实屏幕与图片坐标。",shot,List.of());
+        deviceTool("device_ui_tree","Command",false,"读取有界层级UI树，含本次nodeId、parentId、控件属性和截断原因。节点引用仅本次snapshotId有效。",Map.of("maxNodes",withDefault(integer(1,400),400),"maxDepth",withDefault(integer(1,25),25)),List.of());
+        deviceTool("device_ui_query","Command",false,"按选择器查询或短时等待控件；任务执行中页面可能变化。",Map.of("selector",selectorSchema(),"timeoutMs",withDefault(integer(0,10000),0)),List.of("selector"));
+        deviceTool("device_app_state","Command",false,"查询前台包与指定App安装/版本信息；安装目录缓存仍用device_apps。",Map.of("packageName",string(3,200)),List.of());
+        deviceTool("device_debug_acquire","Acquire",true,"空闲设备取得调试占用，阻止新任务领取；正在运行则拒绝，不中断采集。租约过期或断线自动释放。",Map.of("ttlSeconds",withDefault(integer(15,300),120)),List.of());
+        deviceTool("device_debug_release","Release",true,"释放本账号的设备调试占用并恢复正常任务领取。",Map.of(),List.of("leaseId"));
+        Map<String,Object> action=new LinkedHashMap<>();
+        action.put("action",enumeration("tap","click","long_press","swipe","set_text","back","home","scroll_up","scroll_down"));
+        action.put("selector",selectorSchema());action.put("snapshotId",string(1,128));action.put("nodeId",string(1,128));
+        for(String key:List.of("x","y","x1","y1","x2","y2"))action.put(key,integer(0,16000));
+        action.put("duration",integer(1,5000));action.put("text",string(0,4000));action.put("targetPackage",string(3,200));
+        deviceTool("device_ui_action","Command",true,"在有效调试占用中操作页面。优先snapshotId+nodeId或选择器，执行前校验页面。超时/unknown不表示未执行，不可自动重放。操作后重新获取快照。",action,List.of("action","leaseId"));
+        Map<String,Object> app=new LinkedHashMap<>();app.put("packageName",string(3,200));app.put("timeoutMs",integer(1000,10000));
+        Map<String,Object> open=new LinkedHashMap<>(app);open.put("url",string(1,8192));
+        deviceTool("device_app_open","Command",true,"在调试占用中打开App或指定链接，分别报告启动受理、前台确认与HOOK状态；前台相同不等于目标业务页面已打开。",open,List.of("packageName","leaseId"));
+        deviceTool("device_app_stop","Command",true,"在调试占用中停止目标App，沿用ROOT与包名限制，拒绝执行器、伴生模块和系统App。",app,List.of("packageName","leaseId"));
+        deviceTool("device_app_restart","Command",true,"在调试占用中重启目标App，沿用ROOT与包名限制。结果未知时不可自动重放。",app,List.of("packageName","leaseId"));
+        deviceTool("device_ocr","Command",false,"对已授权快照进行设备本地OCR；省略snapshotId时获取新截图，可用region限制显示像素范围，不接受手机文件路径。",Map.of("snapshotId",string(1,128),"region",regionSchema()),List.of());
+        deviceTool("device_template_register","Command",true,"向本设备登记最多32KiB的PNG/JPEG模板，返回10分钟有效的templateId供识图使用；不接受本地绝对路径。",Map.of("data",string(1,43692),"mimeType",enumeration("image/png","image/jpeg")),List.of("data","mimeType","leaseId"));
+        deviceTool("device_find_image","Command",false,"在快照中匹配本设备已登记模板，返回匹配位置；snapshotId与templateId必须来自当前调试环境。高分辨率页面优先传region显示像素范围，超过比较预算时缩小范围，不自动重试或点击。",Map.of("snapshotId",string(1,128),"templateId",string(1,128),"threshold",Map.of("type","number","minimum",0.1,"maximum",1),"region",regionSchema()),List.of("snapshotId","templateId"));
+        deviceTool("device_hook_status","Command",false,"读取目标HOOK就绪与统计，不消费或清空采集队列，不返回原始请求凭据。",Map.of("packageName",string(3,200)),List.of());
+        Map<String,Object> get=new LinkedHashMap<>();get.put("operationId",string(1,128));
+        get.put("waitMs",withDefault(integer(0,25000),10000));get.put("includeImage",withDefault(Map.of("type","boolean"),true));
+        tools.put("device_operation_get",new Tool("device_operation_get","DeviceDebug.Operation","device:read",true,false,false,
+                "查询本账号设备命令的最终回执；accepted/running表示仍在执行，unknown需重新看现场。可等待最多25秒并附带已完成截图。",object(get,List.of("operationId"))));
+    }
+
+    private void deviceTool(String name,String method,boolean write,String description,Map<String,?> fields,List<String> required) {
+        Map<String,Object> props=new LinkedHashMap<>();props.put("deviceId",integer(1,Long.MAX_VALUE));props.putAll(fields);
+        props.put("waitMs",withDefault(integer(0,25000),10000));props.put("includeImage",withDefault(Map.of("type","boolean"),true));
+        List<String> must=new ArrayList<>();must.add("deviceId");must.addAll(required);
+        if(write) {
+            props.put("leaseId",string(1,128));props.put("idempotencyKey",described(string(8,128),"唯一命令键；相同键绑定原参数。断线或超时后查询原operationId，不重复执行。"));
+            must.add("idempotencyKey");
+        }
+        tools.put(name,new Tool(name,"DeviceDebug."+method,write?"device:write":"device:read",true,write,false,description,object(props,must)));
+    }
+
+    private static Map<String,Object> selectorSchema() {
+        Map<String,Object> fields=new LinkedHashMap<>();
+        for(String key:List.of("text","textContains","text_contains","id","desc","descContains","desc_contains","className","class_name","packageName"))fields.put(key,string(0,1000));
+        for(String key:List.of("clickable","editable","enabled","visible","selected"))fields.put(key,Map.of("type","boolean"));
+        return object(fields,List.of());
+    }
+
+    private static Map<String,Object> regionSchema() {
+        return object(Map.of("left",integer(0,16000),"top",integer(0,16000),"right",integer(1,16000),"bottom",integer(1,16000)),List.of("left","top","right","bottom"));
     }
 
     public static Map<String,Object> capabilities() {
@@ -252,6 +313,7 @@ public final class McpRegistry {
         args=map(normalize(tool.schema,args,"arguments"));
         validateRelations(tool,args);
         try {
+            if(tool.service.startsWith("DeviceDebug."))return deviceCall(tool,args,auth);
             if(!tool.write)return success(tool,execute(tool,args,auth));
             synchronized(AuthManager.class) { synchronized(Db.class) {
                 auth.requireScope(tool.scope);
@@ -296,6 +358,77 @@ public final class McpRegistry {
                 return result;
             } }
         } catch(ApiException e) {return failure(e.ret,e.getMessage());}
+    }
+
+    private Map<String,Object> deviceCall(Tool tool,Map<String,Object> args,McpAccess.Auth auth) {
+        Map<String,String> params=new LinkedHashMap<>();
+        if(args.containsKey("deviceId"))params.put("deviceId",String.valueOf(args.get("deviceId")));
+        String method=tool.service.substring("DeviceDebug.".length());
+        switch(method) {
+            case "Command" -> {
+                params.put("operation",tool.name.substring("device_".length()));
+                Map<String,Object> command=deepMap(args);
+                for(String key:List.of("deviceId","leaseId","idempotencyKey","waitMs","includeImage"))command.remove(key);
+                params.put("arguments",Json.write(command));
+                params.put("leaseId",String.valueOf(args.getOrDefault("leaseId","")));
+                params.put("idempotencyKey",String.valueOf(args.getOrDefault("idempotencyKey",randomToken())));
+            }
+            case "Acquire" -> {
+                params.put("ttlSeconds",String.valueOf(args.get("ttlSeconds")));
+                params.put("idempotencyKey",String.valueOf(args.get("idempotencyKey")));
+            }
+            case "Release" -> {
+                params.put("leaseId",String.valueOf(args.get("leaseId")));
+                params.put("idempotencyKey",String.valueOf(args.get("idempotencyKey")));
+            }
+            case "Operation" -> params.put("operationId",String.valueOf(args.get("operationId")));
+            default -> { }
+        }
+        Map<String,Object> data=deepMap(invoke(tool.service,params,auth));
+        if(!method.equals("Capabilities")&&data.get("operationId") instanceof String id) {
+            long deadline=System.nanoTime()+number(args.getOrDefault("waitMs",10000))*1_000_000L;
+            while(Set.of("accepted","running").contains(String.valueOf(data.get("status")))&&System.nanoTime()<deadline) {
+                try {Thread.sleep(125);}
+                catch(InterruptedException e){Thread.currentThread().interrupt();break;}
+                auth.requireScope(tool.scope);
+                data=deepMap(invoke("DeviceDebug.Operation",Map.of("operationId",id),auth));
+            }
+        }
+        Map<String,Object> result=success(tool,data);
+        String status=String.valueOf(data.get("status"));
+        if(Set.of("failed","expired","unknown").contains(status)) {
+            Map<String,Object> body=map(result.get("structuredContent"));
+            String message=status.equals("unknown")?"设备命令结果不确定，请重新获取现场，勿自动重复交互命令":String.valueOf(data.getOrDefault("error","设备命令未完成"));
+            body.put("ok",false);body.put("code",409);body.put("message",message);result.put("isError",true);
+            result.put("content",List.of(Map.of("type","text","text",message)));
+        } else if(Boolean.TRUE.equals(args.get("includeImage"))&&status.equals("succeeded")) {
+            Map<String,Object> record=map(data.get("result"));
+            Map<String,Object> shot=map(record.get("screenshot"));
+            String artifact=String.valueOf(shot.getOrDefault("artifactId",""));
+            if(artifact.isEmpty()&&record.containsKey("artifactId"))artifact=String.valueOf(record.get("artifactId"));
+            if(!artifact.isEmpty()) {
+                try {
+                    Map<String,Object> image=map(invoke("DeviceDebug.Artifact",Map.of("operationId",String.valueOf(data.get("operationId")),"artifactId",artifact),auth));
+                    String mime=String.valueOf(image.get("mimeType")),encoded=String.valueOf(image.get("data"));
+                    if(Set.of("image/png","image/jpeg").contains(mime)&&encoded.length()<=3_000_000) {
+                        List<Object> content=new ArrayList<>(list(result.get("content")));
+                        content.add(Map.of("type","image","mimeType",mime,"data",encoded));result.put("content",content);
+                    }
+                } catch(ApiException unavailable) {
+                    // A consumed/expired artifact never re-executes the original command.
+                    if(unavailable.ret!=404&&unavailable.ret!=410)throw unavailable;
+                    data.put("imageUnavailable",true);
+                }
+            }
+        }
+        // The phone may have taken seconds to respond. Recheck current authority before returning any scene.
+        auth.requireScope(tool.scope);
+        AuthManager.User current=AuthManager.findUser(auth.username());
+        if(current==null||!AuthManager.ADMIN_GROUP.equals(current.group))throw new ApiException(403,"设备页面和控制仅管理员可用");
+        ApiResult permitted=AuthManager.check(tool.service,auth.token());
+        if(permitted!=null)throw new ApiException(permitted.ret,permitted.msg);
+        if(tool.write)audit(tool,auth,result);
+        return result;
     }
 
     private Object execute(Tool tool,Map<String,Object> args,McpAccess.Auth auth) {

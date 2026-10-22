@@ -55,6 +55,15 @@
 
         <!-- 无障碍能力桥：脚本包声明 accessibility 时依赖此服务 -->
         <service
+            android:name=".DeviceControlService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="用户开启的设备远程调试通道，提供当前页面截图、UI树与受租约约束的操作；不领取自动采集任务" />
+        </service>
+
+        <service
             android:name=".AccessibilityBridge"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

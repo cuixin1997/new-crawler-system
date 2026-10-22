@@ -15,6 +15,7 @@ import { downloadProjectZip } from './scriptZip.js';
 import ScriptFileTree from './ScriptFileTree.jsx';
 import ScriptCommandDocs from './ScriptCommandDocs.jsx';
 import ScriptEditorPane from './ScriptEditorPane.jsx';
+import DeviceDebugDialog from './DeviceDebugDialog.jsx';
 import { visualPath, VISUAL_PREFIX, validateProjectFiles, pendingVisualFiles, isPairedVisualFile } from './visualPython.js';
 
 const TEMPLATE = [
@@ -69,6 +70,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   const theme = useTheme();
   const dockDocs = useMediaQuery(theme.breakpoints.up('lg'));
   const [docsOpen, setDocsOpen] = useState(false);
+  const [deviceDebugOpen, setDeviceDebugOpen] = useState(false);
   const showDocs = docsOpen ?? dockDocs;
   const wideFiles = useMediaQuery(theme.breakpoints.up('sm'));
   const [treeOpen, setTreeOpen] = useState(null);
@@ -346,6 +348,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
   };
 
   return <Dialog open fullScreen onClose={requestClose}>
+    {deviceDebugOpen && <DeviceDebugDialog onClose={() => setDeviceDebugOpen(false)} />}
     <Box sx={{ minHeight: 58, px: 1.5, py: 0.5, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap',
       borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
       <Tooltip title="关闭编辑器"><span><IconButton onClick={requestClose} disabled={busy}
@@ -355,6 +358,7 @@ export default function ScriptWorkspace({ draftId: initialDraftId = 0, script = 
       </Typography>
       <Box sx={{ flex: 1 }} />
       <Button size="small" aria-expanded={showFiles} onClick={() => setTreeOpen(!showFiles)}>文件</Button>
+      <Button size="small" onClick={() => setDeviceDebugOpen(true)}>从设备取控件</Button>
       <Button size="small" variant={showDocs ? 'outlined' : 'text'} aria-expanded={showDocs}
         onClick={() => setDocsOpen(!showDocs)}>内置命令</Button>
       <Button size="small" startIcon={<SettingsIcon />} variant={settingsOpen ? 'contained' : 'text'}

@@ -72,6 +72,20 @@ fun main(args: Array<String>) {
     val root = NodeData(className="android.widget.ScrollView", scrollable=true, bounds=Rect(0,0,1080,2200))
         .add(label).add(input).add(clipped).add(hidden)
     service.root = root
+    val secret=NodeData(text="fixture password",desc="private",editable=true).apply {password=true}
+        .add(NodeData(text="secret child",desc="private child"))
+    service.root=NodeData(text="root").add(secret).add(NodeData(text="public"))
+    val debug=ui.debugTree(400,25);val debugNodes=debug.getJSONArray("nodes")
+    check(debugNodes.length()==4 && !debug.getBoolean("truncated"))
+    check(debugNodes.getJSONObject(1).getString("parentId")==debugNodes.getJSONObject(0).getString("nodeId"))
+    check(debugNodes.getJSONObject(2).getString("parentId")==debugNodes.getJSONObject(1).getString("nodeId"))
+    for(i in 1..2)check(debugNodes.getJSONObject(i).getBoolean("password")&&debugNodes.getJSONObject(i).getString("text").isEmpty()&&debugNodes.getJSONObject(i).getString("description").isEmpty())
+    check(ui.debugTree(2,25).getBoolean("truncated"));check(ui.debugTree(400,0).getBoolean("truncated"));noHandles()
+    val sequence=ui.debugDisplay().getLong("windowSequence")
+    service.onAccessibilityEvent(android.view.accessibility.AccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED))
+    check(ui.debugDisplay().getLong("windowSequence")>sequence)
+    service.root=null;check(ui.debugTree().getString("status")=="unavailable");check(ui.debugDisplay().getInt("activeWindowId")==-1);noHandles()
+    service.root=root
 
     val nodes = JSONArray(ui.find_all("{\"editable\":true,\"enabled\":true,\"visible\":true}"))
     check(nodes.length() == 1 && nodes.getJSONObject(0).getString("id") == input.id)

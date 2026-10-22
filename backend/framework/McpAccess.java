@@ -168,6 +168,23 @@ public final class McpAccess {
 
     public static boolean delegated() { return REQUEST.get() != null; }
 
+    /** Identity only; never exports a raw credential to background device work. */
+    public static String debugCredentialIdentity() {
+        Context context = REQUEST.get();
+        return context == null ? "" : context.auth.clientId();
+    }
+
+    /** Background authorization for a device lease; account/credential changes apply immediately. */
+    public static boolean debugCredentialValid(String username, String credentialId) {
+        synchronized (AuthManager.class) {
+            Map<String,Object> row = load(credentialId);
+            if (row == null || !username.equals(row.get("username"))) return false;
+            try { validate(row, false); return true; }
+            catch (ApiException denied) { return false; }
+        }
+    }
+
+
     /** Stable across token rotation, isolated from a deleted/recreated or rekeyed account. */
     static String receiptPrincipal(Auth auth) {
         Context c = requireContext(auth);

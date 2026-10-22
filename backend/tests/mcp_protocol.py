@@ -104,7 +104,7 @@ public final class McpProtocolTest {
   Map<String,Object> json(){return result.size()==0?Map.of():Json.readMap(result.toString(StandardCharsets.UTF_8));}
  }
  static class FixtureServer extends ApiServer {
-  String lastService;Map<String,String> lastArgs=Map.of();int writes;String draftContent="class TaskClass:\n def run(self): pass\n";long draftRevision=1;
+  String lastService;Map<String,String> lastArgs=Map.of();int writes,deviceWrites,deviceQueries,artifactDenial=404;String deviceStatus="succeeded";boolean denyArtifact;String draftContent="class TaskClass:\n def run(self): pass\n";long draftRevision=1;
   boolean extraDraft;
   final Map<String,Object> device=new LinkedHashMap<>(Map.of("id",1,"name","fixture-phone","username","runner","online",0,"enabled",1,"lastOnlineAt",1,"taskOk",0,"taskFail",0,"runningNow",0));
   final Map<String,Object> unrelatedDevice=new LinkedHashMap<>(Map.of("id",2,"name","other-phone","username","other-runner","online",0,"enabled",1,"lastOnlineAt",1));
@@ -115,6 +115,14 @@ public final class McpProtocolTest {
    lastService=service.toLowerCase(Locale.ROOT);lastArgs=new LinkedHashMap<>(raw);
    AuthManager.Session session=AuthManager.session(token);
    if(session==null)return ApiResult.fail(401,"fixture login required");
+   if(lastService.startsWith("devicedebug.")){
+    check(!Thread.holdsLock(AuthManager.class)&&!Thread.holdsLock(Db.class),"remote operations never execute under global Auth/DB locks");
+    if(lastService.equals("devicedebug.capabilities"))return ApiResult.ok(Map.of("deviceId",1,"controlConnected",true));
+    if(lastService.equals("devicedebug.artifact")){if(denyArtifact)return ApiResult.fail(artifactDenial,"fixture artifact denied/expired");return ApiResult.ok(Map.of("mimeType","image/png","data","iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZgAAAABJRU5ErkJggg=="));}
+    if(lastService.equals("devicedebug.operation"))deviceQueries++;
+    else if(lastService.equals("devicedebug.acquire")||lastService.equals("devicedebug.release")||raw.getOrDefault("operation","").equals("ui_action"))deviceWrites++;
+    return ApiResult.ok(Map.of("operationId","fixture-operation","deviceId",1,"operation",raw.getOrDefault("operation","snapshot"),"status",deviceStatus,"result",Map.of("snapshotId","fixture-snapshot","screenshot",Map.of("artifactId","screenshot")),"error","fixture device rejected"));
+   }
    if("13".equals(raw.get("id")))return ApiResult.fail(403,"fixture task belongs to another account");
    if(lastService.equals("task.page")){
     if(Long.parseLong(raw.getOrDefault("parentId","0"))>0)return ApiResult.ok(Map.of("items",List.of(Map.of("id",8,"parentId",7,"status","success","enabled",0),Map.of("id",9,"parentId",7,"status","fail","enabled",1)),"total",2,"page",0,"pageSize",25));
@@ -251,13 +259,29 @@ public final class McpProtocolTest {
   var registry=new McpRegistry(server);
   var reader=McpAccess.authenticate(secrets.get("mcp-reader"));
   var admin=McpAccess.authenticate(secrets.get("mcp-admin"));
-  var listed=registry.handle("tools/list",Map.of(),admin);var tools=rows(listed.get("tools"));
+  var listed=registry.handle("tools/list",Map.of(),admin);var tools=new ArrayList<>(rows(listed.get("tools")));
+  while(listed.get("nextCursor") instanceof String cursor){listed=registry.handle("tools/list",Map.of("cursor",cursor),admin);tools.addAll(rows(listed.get("tools")));}
   for(var definition:tools)contractSchemas.put(String.valueOf(definition.get("name")),definition.get("outputSchema"));
   check(!tools.isEmpty()&&tools.size()<83,"explicit bounded tool catalog");
   for(var t:tools){String name=String.valueOf(t.get("name"));check(!name.startsWith("Auth_")&&!name.startsWith("Admin_")&&!name.startsWith("Database_")&&!name.equals("Task_uploadData")&&!name.equals("Task_pull"),"executor/SQL/credentials absent: "+name);check(t.containsKey("outputSchema")&&t.containsKey("annotations"),"typed output and annotations: "+name);}
   var listSchema=map(tool(tools,"task_list").get("inputSchema"));var pageSize=map(map(listSchema.get("properties")).get("pageSize"));
   check(pageSize.get("default") instanceof Number,"integer schema default has numeric type");check(n(pageSize.get("maximum"))==100,"page-size maximum preserved");
   check(Boolean.FALSE.equals(listSchema.get("additionalProperties")),"unknown arguments disallowed");
+  int receiptCount=Db.receipts.size();
+  var shot=call(registry,admin,"device_snapshot",Map.of("deviceId",1));
+  check(rows(shot.get("content")).stream().anyMatch(c->"image".equals(c.get("type"))&&"image/png".equals(c.get("mimeType"))),"device screenshot returned as native MCP image content");
+  check("succeeded".equals(data(shot).get("status")),"device operation record retained alongside image");
+  var capability=call(registry,admin,"device_capabilities",Map.of("deviceId",1));check(Boolean.TRUE.equals(data(capability).get("controlConnected")),"device capability adapter");
+  server.deviceStatus="accepted";var pendingDevice=call(registry,admin,"device_ui_action",Map.of("deviceId",1,"leaseId","fixture-lease","idempotencyKey","unique-device-action","action","back","waitMs",0));
+  check("accepted".equals(data(pendingDevice).get("status"))&&server.deviceWrites==1,"pending UI action submitted once without remote replay");
+  check(Db.receipts.size()==receiptCount,"device adapter delegates durable receipts to broker instead of locked MCP write path");
+  server.deviceStatus="unknown";var unknown=call(registry,admin,"device_operation_get",Map.of("operationId","fixture-operation","waitMs",0));check(Boolean.TRUE.equals(unknown.get("isError"))&&"unknown".equals(data(unknown).get("status")),"uncertain device action preserved and marked as error");
+  server.deviceStatus="succeeded";server.denyArtifact=true;var expiredImage=call(registry,admin,"device_screenshot",Map.of("deviceId",1));check(Boolean.TRUE.equals(data(expiredImage).get("imageUnavailable")),"expired screenshot never reruns operation");server.denyArtifact=false;
+  server.denyArtifact=true;for(int code:List.of(401,403)){server.artifactDenial=code;var revokedScene=call(registry,admin,"device_snapshot",Map.of("deviceId",1));check(Boolean.TRUE.equals(revokedScene.get("isError"))&&map(revokedScene.get("structuredContent")).get("data")==null,"artifact permission rejection never leaks pre-read scene "+code);}server.denyArtifact=false;server.artifactDenial=404;
+  try{call(registry,reader,"device_snapshot",Map.of("deviceId",1));throw new AssertionError("reader can inspect screen");}catch(ApiException expected){check(expected.ret==403,"screen observation requires explicit admin permission");}
+  expectToolFailure(()->call(registry,admin,"device_ocr",Map.of("deviceId",1,"screenshotPath","/private/file.png")),"device vision refuses phone paths");
+  call(registry,admin,"device_find_image",Map.of("deviceId",1,"snapshotId","fixture-snapshot","templateId","fixture-template","region",Map.of("left",10,"top",20,"right",100,"bottom",80),"includeImage",false));
+  check(map(McpJson.read(server.lastArgs.get("arguments"))).get("region") instanceof Map<?,?>,"vision region remains typed native object");
   var getResult=call(registry,reader,"task_get",Map.of("id",7));check(!Boolean.TRUE.equals(getResult.get("isError"))&&getResult.containsKey("structuredContent"),"structured task result");
   check(map(data(getResult).get("params")).get("precise").toString().equals("0.12345678901234567890123456789")&&map(data(getResult).get("params")).get("huge").toString().equals("18446744073709551616"),"task_get reconstructs precise params from real API paramsJson");
   var precisePage=data(call(registry,reader,"task_list",Map.of()));check(map(rows(precisePage.get("items")).get(0).get("params")).get("precise").toString().equals("0.12345678901234567890123456789"),"task_list reconstructs precise params from real API paramsJson");

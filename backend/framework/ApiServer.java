@@ -168,14 +168,16 @@ public class ApiServer {
             Map<String, String> raw = new LinkedHashMap<>();
             String q = ex.getRequestURI().getRawQuery();
             if (q != null) parsePairs(q, raw);
-            if (raw.keySet().stream().anyMatch(key -> key.toLowerCase(java.util.Locale.ROOT).matches(".*(password|secret|webhook).*"))) {
+            if (raw.keySet().stream().anyMatch(key -> key.toLowerCase(java.util.Locale.ROOT).matches(".*(password|secret|webhook|uploadtoken).*"))) {
                 send(ex, 200, "application/json; charset=utf-8", ApiResult.fail(400, "敏感参数必须通过POST请求体提交，不能放在URL中").toJson());
                 return;
             }
             int bodyLength = 0;
             if ("POST".equals(ex.getRequestMethod()) || "PUT".equals(ex.getRequestMethod())) {
                 // 无论 Content-Type 都消费请求体，避免 keep-alive 连接被残留数据污染。
-                int bodyLimit = isUploadService(requestedService(raw, path)) ? MAX_UPLOAD_BODY_BYTES : MAX_REQUEST_BODY_BYTES;
+                String anticipatedService = requestedService(raw, path);
+                int bodyLimit = isUploadService(anticipatedService) ? MAX_UPLOAD_BODY_BYTES
+                        : anticipatedService != null && anticipatedService.toLowerCase(java.util.Locale.ROOT).startsWith("devicedebug.") ? 6 * 1024 * 1024 : MAX_REQUEST_BODY_BYTES;
                 byte[] body = ex.getRequestBody().readNBytes(bodyLimit + 1);
                 bodyLength = body.length;
                 if (body.length > bodyLimit) {
@@ -199,6 +201,19 @@ public class ApiServer {
                 if (("Mcp.Create".equalsIgnoreCase(service) || "Mcp.Revoke".equalsIgnoreCase(service))
                         && !"POST".equals(ex.getRequestMethod())) {
                     send(ex, 200, "application/json; charset=utf-8", ApiResult.fail(400, "MCP凭据变更必须使用POST").toJson());
+                    return;
+                }
+            }
+            if (service.toLowerCase(java.util.Locale.ROOT).startsWith("devicedebug.")) {
+                ex.getResponseHeaders().set("Cache-Control", "no-store");
+                String debugAction=service.substring(service.lastIndexOf('.')+1).toLowerCase(java.util.Locale.ROOT);
+                if (java.util.Set.of("command","acquire","release","upload").contains(debugAction)
+                        && !"POST".equals(ex.getRequestMethod())) {
+                    send(ex, 200, "application/json; charset=utf-8", ApiResult.fail(400, "设备调试命令和上传必须使用POST").toJson());
+                    return;
+                }
+                if (bodyLength > 6 * 1024 * 1024) {
+                    send(ex, 200, "application/json; charset=utf-8", ApiResult.fail(413, "设备调试请求体超过6MiB").toJson());
                     return;
                 }
             }

@@ -34,7 +34,7 @@ public final class McpHttpLoopback {
   if(!"mcp-no-database-fixture".equals(Db.info().get("database")) || !Db.class.getProtectionDomain().getCodeSource().getLocation().getPath().contains("fixture"))throw new AssertionError("DB fixture isolation");
   Field usersField=AuthManager.class.getDeclaredField("users");usersField.setAccessible(true);
   var users=(List<AuthManager.User>)usersField.get(null);
-  var user=new AuthManager.User();user.username="mcp-reader";user.group="reader";user.salt="isolated-sdk-fixture";user.hash="isolated-sdk-fixture";users.add(user);
+  var user=new AuthManager.User();user.username="mcp-sdk-admin";user.group="admin";user.salt="isolated-sdk-fixture";user.hash="isolated-sdk-fixture";users.add(user);
   var api=new McpProtocolTest.FixtureServer();
   McpEndpoint.init(api);
   var credential=McpAccess.create(user.username,"");
@@ -85,11 +85,16 @@ async def exercise(url, secret):
                         if not cursor:
                             break
                     assert "task_get" in names and "task_list" in names
+                    assert "device_snapshot" in names and "device_ui_action" in names
                     assert "Database_query" not in names and "pi_login" not in names
                     task = await session.call_tool("task_get", {"id": 7})
                     assert not task.is_error
                     content = task.structured_content
                     assert content and content["data"]["id"] == 7
+                    snapshot = await session.call_tool("device_snapshot", {"deviceId": 1})
+                    assert not snapshot.is_error
+                    assert snapshot.structured_content["data"]["status"] == "succeeded"
+                    assert any(getattr(item, "type", "") == "image" and item.mime_type == "image/png" for item in snapshot.content)
                     resources = await session.list_resources()
                     assert resources.resources
                     resource = await session.read_resource(resources.resources[0].uri)

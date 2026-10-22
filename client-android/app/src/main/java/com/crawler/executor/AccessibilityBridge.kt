@@ -44,6 +44,7 @@ class UiBridge @JvmOverloads constructor(
         private val XHS_DEEP_LINK = Regex("xhsdiscover://(item|user)/[A-Za-z0-9_-]{1,128}")
         private const val MAX_VISITED = 2000
         private const val MAX_RESULTS = 400
+        private val SCREENSHOT_LOCK = Any()
     }
 
     private val svc: AccessibilityBridge
@@ -249,12 +250,65 @@ class UiBridge @JvmOverloads constructor(
         return out.toString()
     }
 
+    /** Separate remote format; old cloud scripts keep their dump() contract. Handles never escape. */
+    internal fun debugTree(maxNodes: Int = 400, maxDepth: Int = 25): JSONObject {
+        requireWorker()
+        require(maxNodes in 1..2000 && maxDepth in 0..25)
+        val nodes = JSONArray()
+        val reasons = linkedSetOf<String>()
+        val screen = screenBounds()
+        val root = svc.rootInActiveWindow ?: return JSONObject().put("status", "unavailable").put("error", "NO_ACTIVE_WINDOW")
+        var visited = 0
+        fun walk(node: AccessibilityNodeInfo, parent: String?, depth: Int, inheritedPassword: Boolean) {
+            try {
+                checkActive()
+                if (depth > maxDepth) { reasons.add("maxDepth"); return }
+                if (visited >= 2000 || nodes.length() >= maxNodes) { reasons.add("maxNodes"); return }
+                visited++
+                val id = "n${nodes.length()}"
+                val password = inheritedPassword || node.isPassword
+                val bounds = rawBounds(node)
+                nodes.put(JSONObject().put("nodeId", id).put("parentId", parent ?: JSONObject.NULL).put("depth", depth)
+                    .put("text", if (password) "" else node.text?.toString().orEmpty().take(256))
+                    .put("description", if (password) "" else node.contentDescription?.toString().orEmpty().take(256))
+                    .put("resourceId", node.viewIdResourceName.orEmpty()).put("className", node.className?.toString().orEmpty())
+                    .put("packageName", node.packageName?.toString().orEmpty()).put("bounds_px", JSONArray(listOf(bounds.left, bounds.top, bounds.right, bounds.bottom)))
+                    .put("clickable", node.isClickable).put("editable", node.isEditable).put("enabled", node.isEnabled)
+                    .put("selected", node.isSelected).put("scrollable", node.isScrollable)
+                    .put("visible", node.isVisibleToUser && bounds.intersect(screen).valid()).put("password", password))
+                for (i in 0 until minOf(node.childCount, 2000)) {
+                    if (nodes.length() >= maxNodes) { reasons.add("maxNodes"); break }
+                    node.getChild(i)?.let { walk(it, id, depth + 1, password) }
+                }
+                if (node.childCount > 2000) reasons.add("maxVisited")
+            } finally { node.recycle() }
+        }
+        walk(root, null, 0, false)
+        return JSONObject().put("nodes", nodes).put("visitedCount", visited).put("returnedCount", nodes.length())
+            .put("truncated", reasons.isNotEmpty()).put("reasons", JSONArray(reasons.toList()))
+    }
+
+    internal fun debugDisplay(): JSONObject {
+        requireWorker()
+        val screen = screenBounds()
+        @Suppress("DEPRECATION")
+        val display = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay
+        val root = svc.rootInActiveWindow
+        try {
+            return JSONObject().put("displayWidth", screen.right).put("displayHeight", screen.bottom)
+                .put("rotation", display.rotation).put("displayId", display.displayId)
+                .put("foregroundPackage", root?.packageName?.toString().orEmpty()).put("activeWindowId", root?.windowId ?: -1)
+                .put("windowSequence", AccessibilityBridge.windowSequence())
+        } finally { root?.recycle() }
+    }
+
     /**
      * 截屏：PNG 落盘到应用私有目录，返回文件路径（Python 可再上传/解析）。
      * 需要 Android 11+（系统无障碍 takeScreenshot 能力）。
      */
     @JvmOverloads
     fun screenshot(name: String = ""): String {
+        synchronized(SCREENSHOT_LOCK) {
         requireWorker()
         if (Build.VERSION.SDK_INT < 30) {
             throw IllegalStateException("截屏需要 Android 11+（当前 API ${Build.VERSION.SDK_INT}）")
@@ -268,6 +322,7 @@ class UiBridge @JvmOverloads constructor(
                 val retryAt = minOf(deadline, SystemClock.elapsedRealtime() + 350L)
                 while (SystemClock.elapsedRealtime() < retryAt) pause(retryAt)
             }
+        }
         }
     }
 
@@ -626,7 +681,11 @@ class AccessibilityBridge : AccessibilityService() {
         ExecutorState.log("无障碍服务已连接")
     }
 
-    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
+        if (event?.eventType in setOf(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) sequence.incrementAndGet()
+    }
 
     override fun onInterrupt() = Unit
 
@@ -652,6 +711,8 @@ class AccessibilityBridge : AccessibilityService() {
         private var INSTANCE: AccessibilityBridge? = null
 
         fun instance(): AccessibilityBridge? = INSTANCE
+        private val sequence = java.util.concurrent.atomic.AtomicLong()
+        fun windowSequence(): Long = sequence.get()
 
         /** 服务已连接（进程内状态，运行前就绪检查用） */
         fun ready(context: Context): Pair<Boolean, String> {
