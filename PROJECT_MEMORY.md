@@ -757,3 +757,14 @@ skills/crawler-script提供可显式调用及自动发现的Codex技能，含最
 工作区验证：MCP隔离协议448项及140组独立输出Schema通过；官方Python MCP SDK2.0.0在随机127.0.0.1回环的2026-07-28/2025-11-25两版均验证54工具、72目录、资源和提示词。前端SDK7/命令列表6/图形Python14/任务安全3项通过。未运行task_clear_children_mysql.py，未保存真实业务草稿、发布采集脚本、运行任务或操作手机。正式构建与部署验收另行记录。
 
 提交仅包含本轮MCP/共享目录/技能/文档与本节。原Task.java、Tasks.jsx、TaskChildren/事故测试、15行事故记录、Gradle wrapper和用户PNG均保留，不混入本次提交或正式构建。
+
+
+### 本轮正式构建、上线与真实 MCP 只读验收
+
+代码490e6b9已提交推送，从该提交只白名单导出backend/frontend/client-android/shared/skills/tools，不含zcode.json、数据库配置或未提交事故源码。正式75个class编译、前端16个资源构建通过；导出源码的SDK7/命令列表6/图形Python14项通过，MCP448项及140组独立Schema、官方SDK双协议54工具/72命令再次通过。前端构建仅有既有大分块提示。
+
+先以SELECT限定的独立ReadOnlySnapshot核对3605条任务、running=0并备份原class/dist；停止前再次核对空闲和进程身份。原后端59876停止后复制正式class和资源；首页原子替换第一次因PowerShell将null备份路径转换为空字符串而失败，未覆盖旧首页，备份保留。改用明确备份文件完成替换，启动器确认新PID43744双端口和HTTP就绪，随后独立核对75个class和HTTP读取的16个前端资源SHA全部一致，docs/apis正常、stderr为空。此错误发生于忽略目录的临时部署辅助脚本，不是产品源码；已修正该辅助脚本并记录闭环结果。
+
+使用原有MCP客户端配置中的既有凭据，在内存中直接通过官方SDK连接真实生产MCP进行只读验收，未输出或另存Token、未生成新Token或修改配置。实际发现54工具，分页得到72条且无重复，中文筛选/4类方法详情、关键字record_key、完整同版本JSON目录、与提交相同的技能Markdown及write_crawler_script提示词均通过。目录SHA256为847657d05e7f9521dc1c0025c4a4fd3819dff98cb881e43c6437b8b184dfcaa8。技能安装3文件按正式提交逐字节核对、quick_validate通过；YAML原工作副本LF与Git导出CRLF差异已按正式产物同步，不影响语义。
+
+部署前后任务全行摘要、业务绑定和脚本版本摘要一致，3605条任务、running仍0；MCP凭据数和写收据数一致。本轮未保存真实业务草稿、发布业务脚本、建立或重跑采集任务、调用手机命令、更新APK或伴生HOOK。备份、正式产物、测试日志、下载用crawler-script.zip与live-verification/deployment报告仅留backend/out/sdk-skill-20261022/。原15行事故记录及Task/Tasks/TaskChildren、wrapper和PNG等本地内容继续保留未提交。客户端若缓存旧52项目录，刷新MCP目录；技能可直接用$crawler-script，未显示时重启Codex。
