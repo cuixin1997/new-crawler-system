@@ -515,7 +515,7 @@ fun ConfigTab(padding: PaddingValues) {
                 scope.launch {
                     testing = true
                     msg = ""
-                    val result = withContext(Dispatchers.IO) { runCatching { CloudClient(serverUrl.trim().trimEnd('/')).login(username.trim(), password) } }
+                    val result = withContext(Dispatchers.IO) { runCatching { CloudClient(serverUrl.trim().trimEnd('/')).checkCredentials(username.trim(), password) } }
                     testing = false
                     messageError = result.isFailure
                     msg = result.fold({ "连接成功，账号密码正确" }, { "连接失败：${it.message}" })

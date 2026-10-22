@@ -605,9 +605,11 @@ public final class CollectionStore {
 
     private static void addSource(String key, long detailTaskId, Map<String, Object> source, long parentId, String word) {
         long id = number(source.get("id"));
+        // The dependency belongs to the first discovery of this source relation.
+        // Rediscovery must not replace an already satisfied round with a later failed round.
         Db.execute("INSERT INTO crawler_collection_source (source_key,resource_key,detail_task_id,source_task_id,source_run_count,source_level,"
                 + "source_biz_code,source_submitter,root_task_id,parent_task_id,source_word,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-                + " ON DUPLICATE KEY UPDATE detail_task_id=VALUES(detail_task_id),source_run_count=VALUES(source_run_count)",
+                + " ON DUPLICATE KEY UPDATE detail_task_id=VALUES(detail_task_id)",
                 hash(key, id, parentId, word), key, detailTaskId, id, number(source.get("run_count")), number(source.get("level")),
                 text(source.get("biz_code")), text(source.get("submitter")), rootId(source), parentId, word, now());
     }

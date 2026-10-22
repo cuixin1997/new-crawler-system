@@ -17,9 +17,12 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 极简 WebSocket 服务端（RFC 6455 子集，零依赖，风格对齐 MySql.java 的手写协议）。
@@ -66,24 +69,50 @@ public final class WsServer {
     private static final long IDLE_DROP_MS = 75_000;
     /** 保活巡检周期（秒） */
     private static final int IDLE_SWEEP_SEC = 15;
+    private static final long WRITE_TIMEOUT_MS = 5_000;
+    private static final long CLOSE_TIMEOUT_MS = 100;
+    /** Only closes sockets; never runs application callbacks under the deadline thread. */
+    private static final ScheduledThreadPoolExecutor WRITE_DEADLINES = writeDeadlines();
+
+    private static ScheduledThreadPoolExecutor writeDeadlines() {
+        ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "ws-write-deadline"); t.setDaemon(true); return t;
+        });
+        timer.setRemoveOnCancelPolicy(true);
+        return timer;
+    }
 
     private final ConcurrentHashMap<Long, Conn> conns = new ConcurrentHashMap<>();
     private final AtomicLong seq = new AtomicLong();
     private final AtomicBoolean stopped = new AtomicBoolean();
     private volatile ServerSocket serverSocket;
     private Handler handler;
+    private ScheduledExecutorService keepalive;
+    private boolean started;
 
     // ---------------- 启动 / 停机 ----------------
 
+    /** Reserve a port without accepting clients or invoking callbacks. */
+    public synchronized void bind(int port) throws IOException {
+        if (stopped.get()) throw new IOException("WebSocket 服务已停止");
+        if (serverSocket != null) {
+            if (port != 0 && serverSocket.getLocalPort() != port) throw new IOException("WebSocket 端口不匹配");
+            return;
+        }
+        serverSocket = new ServerSocket(port, 64);
+    }
+
     /** 绑定端口并开始服务（监听线程均为守护线程，JVM 退出自动结束） */
-    public void start(int port, Handler handler) throws IOException {
+    public synchronized void start(int port, Handler handler) throws IOException {
+        if (started) throw new IOException("WebSocket 服务已启动");
+        bind(port);
         this.handler = handler;
-        ServerSocket ss = new ServerSocket(port, 64);
-        serverSocket = ss;
+        ServerSocket ss = serverSocket;
+        started = true;
         Thread accept = new Thread(() -> acceptLoop(ss), "ws-accept");
         accept.setDaemon(true);
         accept.start();
-        ScheduledExecutorService keepalive = Executors.newSingleThreadScheduledExecutor(r -> {
+        keepalive = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "ws-keepalive");
             t.setDaemon(true);
             return t;
@@ -95,6 +124,7 @@ public final class WsServer {
     /** 停机：关监听端口并向全部在线连接发送 Close 帧 */
     public void stop() {
         stopped.set(true);
+        if (keepalive != null) keepalive.shutdownNow();
         try {
             if (serverSocket != null) serverSocket.close(); // 解除 accept 阻塞，端口立即释放
         } catch (IOException ignored) {
@@ -113,6 +143,7 @@ public final class WsServer {
         m.put("pingAfterIdleSec", IDLE_PING_MS / 1000);
         m.put("dropAfterSilentSec", IDLE_DROP_MS / 1000);
         m.put("maxMessageKB", MAX_MESSAGE / 1024);
+        m.put("writeTimeoutMs", WRITE_TIMEOUT_MS);
         return m;
     }
 
@@ -129,7 +160,7 @@ public final class WsServer {
         }
     }
 
-    /** 主动断开指定连接（先发 Close 帧） */
+    /** 主动断开；写锁繁忙时直接关闭 socket，不等待阻塞中的发送。 */
     public void close(long connId, String reason) {
         Conn c = conns.get(connId);
         if (c != null) closeConn(c, true, reason);
@@ -329,30 +360,49 @@ public final class WsServer {
 
     /** 服务端 → 客户端帧不掩码；写操作加锁（保活线程与读线程共用连接） */
     private void writeFrame(Conn c, int opcode, byte[] payload) throws IOException {
-        synchronized (c.writeLock) {
-            OutputStream out = c.out;
-            out.write(0x80 | opcode);
-            int n = payload.length;
-            if (n < 126) {
-                out.write(n);
-            } else if (n < 65536) {
-                out.write(126);
-                out.write(n >>> 8);
-                out.write(n & 0xFF);
-            } else {
-                out.write(127);
-                for (int i = 7; i >= 0; i--) out.write((int) (((long) n >>> (8 * i)) & 0xFF));
-            }
-            out.write(payload);
-            out.flush();
+        ScheduledFuture<?> deadline = WRITE_DEADLINES.schedule(() -> closeSocket(c), WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        boolean locked = false;
+        try {
+            locked = c.writeLock.tryLock(WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (!locked || c.closed.get()) throw new IOException("WebSocket 发送已超时或连接已关闭");
+            writeFrameLocked(c, opcode, payload);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("WebSocket 发送被中断", e);
+        } finally {
+            deadline.cancel(false);
+            if (locked) c.writeLock.unlock();
         }
+    }
+
+    private void writeFrameLocked(Conn c, int opcode, byte[] payload) throws IOException {
+        OutputStream out = c.out;
+        out.write(0x80 | opcode);
+        int n = payload.length;
+        if (n < 126) {
+            out.write(n);
+        } else if (n < 65536) {
+            out.write(126); out.write(n >>> 8); out.write(n & 0xFF);
+        } else {
+            out.write(127);
+            for (int i = 7; i >= 0; i--) out.write((int) (((long) n >>> (8 * i)) & 0xFF));
+        }
+        out.write(payload);
+        out.flush();
+    }
+
+    private static void closeSocket(Conn c) {
+        try { c.socket.close(); } catch (IOException ignored) { }
     }
 
     /** 唯一的连接关闭出口：保证 Close 帧只发一次、onClose 只回调一次 */
     private void closeConn(Conn c, boolean sendClose, String reason) {
         if (!c.closed.compareAndSet(false, true)) return;
         conns.remove(c.id);
-        if (sendClose) {
+        // Never wait for another sender's lock. Closing its socket releases a blocked write.
+        if (sendClose && c.writeLock.tryLock()) {
+            ScheduledFuture<?> deadline = WRITE_DEADLINES.schedule(() -> closeSocket(c), CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            try {
             byte[] r = (reason == null ? "" : reason).getBytes(StandardCharsets.UTF_8);
             if (r.length > 100) {
                 byte[] t = new byte[100];
@@ -364,14 +414,16 @@ public final class WsServer {
             payload[1] = (byte) 0xE8; // 1000 正常关闭
             System.arraycopy(r, 0, payload, 2, r.length);
             try {
-                writeFrame(c, 0x8, payload);
+                writeFrameLocked(c, 0x8, payload);
             } catch (IOException ignored) {
             }
+            } finally {
+                deadline.cancel(false);
+                closeSocket(c);
+                c.writeLock.unlock();
+            }
         }
-        try {
-            c.socket.close();
-        } catch (IOException ignored) {
-        }
+        closeSocket(c);
         try {
             handler.onClose(c.id);
         } catch (Exception e) {
@@ -407,7 +459,7 @@ public final class WsServer {
         final Socket socket;
         final InputStream in;
         final OutputStream out;
-        final Object writeLock = new Object();
+        final ReentrantLock writeLock = new ReentrantLock();
         /** 分片消息聚合缓冲（仅文本帧使用） */
         ByteArrayOutputStream msgBuf;
         volatile long lastReadAt;

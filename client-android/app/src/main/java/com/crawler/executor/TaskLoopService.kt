@@ -318,15 +318,18 @@ class TaskLoopService : Service() {
                     afterAt = sync.optLong("afterAt")
                     afterId = sync.optLong("afterId")
                     if (PyRunner.isBusy()) continue
-                    var didWork = false
                     val ids = sync.getJSONArray("taskIds")
-                    for (i in 0 until ids.length()) {
-                        if (!loopFlag.get() || PyRunner.isBusy()) break
-                        didWork = pullCandidate(client, device, ids.getLong(i)) || didWork
+                    val candidates = TaskCandidates.run(ids.length(), { ids.getLong(it) },
+                        { loopFlag.get() && !PyRunner.isBusy() },
+                        { pullCandidate(client, device, it) }) { id, failure ->
+                        if (failure is java.io.IOException || (failure is CloudApiException && failure.code == 401)) throw failure
+                        ExecutorState.log("任务 $id 暂不可执行：${failure.message?.take(250)}；继续检查其他任务")
+                        ExecutorState.update { it.copy(status = "任务 $id 暂不可执行，继续检查其他任务") }
                     }
+                    val didWork = candidates.didWork
                     if (sync.getJSONArray("bizCodes").length() == 0)
                         ExecutorState.update { it.copy(status = "未绑定业务，等待云端绑定") }
-                    else if (!didWork && gateLogKeys.isEmpty() && capabilityWaits.isEmpty())
+                    else if (!didWork && candidates.failures == 0 && gateLogKeys.isEmpty() && capabilityWaits.isEmpty())
                         ExecutorState.update { it.copy(status = "已连接，等待绑定业务的到期任务") }
                     failStreak = 0
                     if (loopFlag.get()) Thread.sleep(if (didWork || sync.optBoolean("hasMore")) 200L else cfg.pollSeconds * 1000L)

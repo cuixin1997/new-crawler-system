@@ -30,6 +30,15 @@ SOURCE = upload_limits.SOURCE.split('        String json=')[0] + r'''
         String form="username=post-fixture&password="+java.net.URLEncoder.encode(dummy,StandardCharsets.UTF_8);
         var login=call("/?s=Auth.Login",new ByteArrayInputStream(form.getBytes(StandardCharsets.UTF_8)));
         check(((Number)login.get("ret")).intValue()==200&&"post-fixture".equals(((Map<?,?>)login.get("data")).get("username")),"POST login failed");
+        String retainedToken=String.valueOf(((Map<?,?>)login.get("data")).get("token"));
+        var verifyExchange=new Exchange("/?s=Auth.CheckCredentials",new ByteArrayInputStream(form.getBytes(StandardCharsets.UTF_8)));
+        verifyExchange.request.remove("token"); // This validation endpoint must work before login.
+        handle.invoke(server,verifyExchange);
+        var verified=Json.readMap(verifyExchange.result.toString(StandardCharsets.UTF_8));
+        check(((Number)verified.get("ret")).intValue()==200&&verified.get("data").equals(Map.of("ok",true,"username","post-fixture")),"POST credential check response");
+        check(AuthManager.session(retainedToken)!=null,"credential check revoked active executor token");
+        var badCheck=call("/?s=Auth.CheckCredentials&username=post-fixture&password=synthetic",InputStream.nullInputStream());
+        check(((Number)badCheck.get("ret")).intValue()==400,"credential check accepted URL password");
         McpEndpoint.init(server);
         var field=McpEndpoint.class.getDeclaredField("SESSION_TOKENS");field.setAccessible(true);
         ((Map<String,String>)field.get(null)).put("fixture-sid",session.token);

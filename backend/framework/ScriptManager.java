@@ -118,37 +118,39 @@ public final class ScriptManager {
         String e = normPath(blank(entry) ? "app.py" : entry);
         String caps = normCaps(capabilities);
         if (!NAME_PAT.matcher(n).matches()) throw new ApiException("脚本包标识需为 2-64 位字母/数字/下划线/横线");
-        requireBizExists(biz);
-        checkUnique(n, biz, scriptId);
         if (!blank(filesJson) && !blank(zipB64)) throw new ApiException("filesJson 与 zipB64 只能二选一");
         List<String[]> files = !blank(zipB64) ? parseZip(zipB64) : parseFilesJson(filesJson);
         List<Map<String, Object>> snapshot = new ArrayList<>();
         for (String[] f : files) snapshot.add(Map.of("path", f[0], "content", f[1]));
         filesJson = Json.write(snapshot);
-        if (scriptId > 0) {
-            Map<String, Object> s = requireScript(scriptId);
-            if (asLong(s.get("latest_version")) != baseVersion) {
-                throw new ApiException("已发布版本发生变化，请重新载入后再编辑草稿");
+        synchronized (Db.class) {
+            requireBizExists(biz);
+            checkUnique(n, biz, scriptId);
+            if (scriptId > 0) {
+                Map<String, Object> s = requireScript(scriptId);
+                if (asLong(s.get("latest_version")) != baseVersion) {
+                    throw new ApiException("已发布版本发生变化，请重新载入后再编辑草稿");
+                }
+            } else if (baseVersion != 0) {
+                throw new ApiException("新项目的基础版本必须为 0");
             }
-        } else if (baseVersion != 0) {
-            throw new ApiException("新项目的基础版本必须为 0");
+            if (draftId > 0) {
+                Map<String, Object> old = requireDraft(draftId);
+                if (asLong(old.get("script_id")) != scriptId) throw new ApiException("草稿所属项目不可更改");
+                Db.execute("UPDATE crawler_script_draft SET name=?, biz_code=?, entry=?, capabilities=?,"
+                        + " descr=?, files_json=?, updated_by=?, updated_at=? WHERE id=?",
+                        n, biz, e, caps, cut(descr, 255), filesJson, cut(username, 32), now(), draftId);
+                return draftId;
+            }
+            if (scriptId > 0 && !Db.query("SELECT id FROM crawler_script_draft WHERE script_id = ?", scriptId).isEmpty()) {
+                throw new ApiException("该项目已有草稿，请打开现有草稿");
+            }
+            Map<String, Object> created = Db.execute("INSERT INTO crawler_script_draft"
+                    + " (script_id,base_version,name,biz_code,entry,capabilities,descr,files_json,updated_by,updated_at)"
+                    + " VALUES (?,?,?,?,?,?,?,?,?,?)", scriptId, baseVersion, n, biz, e, caps,
+                    cut(descr, 255), filesJson, cut(username, 32), now());
+            return asLong(created.get("insertId"));
         }
-        if (draftId > 0) {
-            Map<String, Object> old = requireDraft(draftId);
-            if (asLong(old.get("script_id")) != scriptId) throw new ApiException("草稿所属项目不可更改");
-            Db.execute("UPDATE crawler_script_draft SET name=?, biz_code=?, entry=?, capabilities=?,"
-                    + " descr=?, files_json=?, updated_by=?, updated_at=? WHERE id=?",
-                    n, biz, e, caps, cut(descr, 255), filesJson, cut(username, 32), now(), draftId);
-            return draftId;
-        }
-        if (scriptId > 0 && !Db.query("SELECT id FROM crawler_script_draft WHERE script_id = ?", scriptId).isEmpty()) {
-            throw new ApiException("该项目已有草稿，请打开现有草稿");
-        }
-        Map<String, Object> created = Db.execute("INSERT INTO crawler_script_draft"
-                + " (script_id,base_version,name,biz_code,entry,capabilities,descr,files_json,updated_by,updated_at)"
-                + " VALUES (?,?,?,?,?,?,?,?,?,?)", scriptId, baseVersion, n, biz, e, caps,
-                cut(descr, 255), filesJson, cut(username, 32), now());
-        return asLong(created.get("insertId"));
     }
 
     public static long draftPublish(String username, long draftId, String remark) {
@@ -236,6 +238,12 @@ public final class ScriptManager {
 
     /** 脚本包详情：meta + 指定版本（0=最新）的文件清单（不含内容） */
     public static Map<String, Object> scriptInfo(long id, long version) {
+        synchronized (Db.class) {
+            return scriptInfoLocked(id, version);
+        }
+    }
+
+    private static Map<String, Object> scriptInfoLocked(long id, long version) {
         Map<String, Object> s = requireScript(id);
         Map<String, Object> m = scriptRow(s, false);
         long ver = version > 0 ? version : asLong(s.get("latest_version"));
@@ -281,6 +289,12 @@ public final class ScriptManager {
 
     /** 读单个文件内容（在线查看/编辑用） */
     public static Map<String, Object> scriptFile(long id, long version, String path) {
+        synchronized (Db.class) {
+            return scriptFileLocked(id, version, path);
+        }
+    }
+
+    private static Map<String, Object> scriptFileLocked(long id, long version, String path) {
         Map<String, Object> s = requireScript(id);
         long ver = version > 0 ? version : asLong(s.get("latest_version"));
         String p = normPath(path);
@@ -395,41 +409,62 @@ public final class ScriptManager {
 
     /** 启用/停用脚本包（停用后 Script.Pull 拒绝下发，已领任务的设备不受影响） */
     public static void scriptEnable(long id, boolean enabled) {
-        requireScript(id);
-        Db.execute("UPDATE crawler_script SET enabled = ?, updated_at = ? WHERE id = ?", enabled ? 1 : 0, now(), id);
+        synchronized (Db.class) {
+            requireScript(id);
+            Db.execute("UPDATE crawler_script SET enabled = ?, updated_at = ? WHERE id = ?", enabled ? 1 : 0, now(), id);
+        }
     }
 
     /** 版本切换：可选任一保留的历史版本（包括回滚后重新切回较新的版本）。 */
     public static void scriptRollback(long id, long version) {
-        Map<String, Object> s = requireScript(id);
-        long latest = asLong(s.get("latest_version"));
-        if (version <= 0) throw new ApiException("版本号必须大于 0");
-        if (version == latest) throw new ApiException("已是当前版本，无需回滚");
-        Object ok = Db.cell("SELECT COUNT(*) FROM crawler_script_version WHERE script_id = ? AND version = ?", id, version);
-        if (asLong(ok) == 0) throw new ApiException("版本不存在：v" + version);
-        List<Map<String, Object>> meta = Db.query("SELECT m.language, m.entry, m.capabilities"
-                + " FROM crawler_script_version_meta m JOIN crawler_script_version v ON v.id = m.version_id"
-                + " WHERE v.script_id = ? AND v.version = ?", id, version);
-        if (meta.isEmpty()) {
-            Db.execute("UPDATE crawler_script SET latest_version = ?, updated_at = ? WHERE id = ?", version, now(), id);
-        } else {
-            Map<String, Object> vm = meta.get(0);
-            Db.execute("UPDATE crawler_script SET latest_version = ?, language = ?, entry = ?,"
-                    + " capabilities = ?, updated_at = ? WHERE id = ?", version,
-                    str(vm.get("language")), str(vm.get("entry")), str(vm.get("capabilities")), now(), id);
+        // Keep the existence check, version metadata and current pointer atomic with publication/pruning.
+        synchronized (Db.class) {
+            Db.txBegin();
+            try {
+                Map<String, Object> s = requireScript(id);
+                long latest = asLong(s.get("latest_version"));
+                if (version <= 0) throw new ApiException("版本号必须大于 0");
+                if (version == latest) throw new ApiException("已是当前版本，无需回滚");
+                Object ok = Db.cell("SELECT COUNT(*) FROM crawler_script_version WHERE script_id = ? AND version = ?", id, version);
+                if (asLong(ok) == 0) throw new ApiException("版本不存在：v" + version);
+                List<Map<String, Object>> meta = Db.query("SELECT m.language, m.entry, m.capabilities"
+                        + " FROM crawler_script_version_meta m JOIN crawler_script_version v ON v.id = m.version_id"
+                        + " WHERE v.script_id = ? AND v.version = ?", id, version);
+                if (meta.isEmpty()) {
+                    Db.execute("UPDATE crawler_script SET latest_version = ?, updated_at = ? WHERE id = ?", version, now(), id);
+                } else {
+                    Map<String, Object> vm = meta.get(0);
+                    Db.execute("UPDATE crawler_script SET latest_version = ?, language = ?, entry = ?,"
+                            + " capabilities = ?, updated_at = ? WHERE id = ?", version,
+                            str(vm.get("language")), str(vm.get("entry")), str(vm.get("capabilities")), now(), id);
+                }
+                Db.txCommit();
+            } catch (RuntimeException | Error failure) {
+                try { Db.txRollback(); } catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+                throw failure;
+            }
         }
     }
 
     /** 删除脚本包（连同全部版本与文件） */
     public static void scriptDelete(long id) {
-        requireScript(id);
-        Db.execute("DELETE FROM crawler_script_draft WHERE script_id = ?", id);
-        Db.execute("DELETE FROM crawler_script_version_meta WHERE version_id IN"
-                + " (SELECT id FROM crawler_script_version WHERE script_id = ?)", id);
-        Db.execute("DELETE FROM crawler_script_file WHERE version_id IN"
-                + " (SELECT id FROM crawler_script_version WHERE script_id = ?)", id);
-        Db.execute("DELETE FROM crawler_script_version WHERE script_id = ?", id);
-        Db.execute("DELETE FROM crawler_script WHERE id = ?", id);
+        synchronized (Db.class) {
+            Db.txBegin();
+            try {
+                requireScript(id);
+                Db.execute("DELETE FROM crawler_script_draft WHERE script_id = ?", id);
+                Db.execute("DELETE FROM crawler_script_version_meta WHERE version_id IN"
+                        + " (SELECT id FROM crawler_script_version WHERE script_id = ?)", id);
+                Db.execute("DELETE FROM crawler_script_file WHERE version_id IN"
+                        + " (SELECT id FROM crawler_script_version WHERE script_id = ?)", id);
+                Db.execute("DELETE FROM crawler_script_version WHERE script_id = ?", id);
+                Db.execute("DELETE FROM crawler_script WHERE id = ?", id);
+                Db.txCommit();
+            } catch (RuntimeException | Error failure) {
+                try { Db.txRollback(); } catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+                throw failure;
+            }
+        }
     }
 
     /**
@@ -439,6 +474,13 @@ public final class ScriptManager {
      * 无新版返回 {updated:false, version:latest}；未配置/已停用直接报错（执行器据此把任务判失败）。
      */
     public static Map<String, Object> scriptPull(String bizCode, long clientVersion, long clientScriptId) {
+        // The package pointer and all files must come from the same publication/deletion state.
+        synchronized (Db.class) {
+            return scriptPullLocked(bizCode, clientVersion, clientScriptId);
+        }
+    }
+
+    private static Map<String, Object> scriptPullLocked(String bizCode, long clientVersion, long clientScriptId) {
         bizCode = cut(bizCode, 64).trim();
         List<Map<String, Object>> rows = Db.query("SELECT * FROM crawler_script WHERE biz_code = ?", bizCode);
         if (rows.isEmpty()) throw new ApiException("业务「" + bizCode + "」没有配置脚本包");

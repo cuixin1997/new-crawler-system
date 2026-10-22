@@ -29,13 +29,26 @@ public class App {
                 System.out.println("[提示] WebSocket 端口参数非法：" + args[1] + "，改用默认端口 " + WS_PORT);
             }
         }
+        ApiServer http = new ApiServer(port);
+        framework.ServerInstance instance = null;
+        Thread shutdown = null;
+        boolean started = false;
         try {
+            if (port < 1 || port > 65535 || wsPort < 1 || wsPort > 65535 || port == wsPort)
+                throw new IllegalArgumentException("HTTP 与 WebSocket 端口须为不同的 1~65535 整数");
+            instance = framework.ServerInstance.acquire(java.nio.file.Path.of("data"));
+            // Own both ports before loading schemas or changing task/device state.
+            http.bind();
+            framework.TaskManager.prepare(wsPort);
             framework.AuthManager.load();  // 加载用户/权限配置（首次自动初始化 admin 账号）
             api.CollectionStore.ensure(); // Install collection policies before either execution protocol can claim.
-            framework.TaskManager.start(wsPort); // 爬虫任务引擎：建表 + 执行器 WS + 调度循环
             framework.ScriptManager.start(); // 脚本仓库：建包、版本、文件、版本元信息和草稿表（幂等）
-            Runtime.getRuntime().addShutdownHook(new Thread(framework.TaskManager::shutdown));
-            new ApiServer(port).start();
+            framework.ServerInstance held = instance;
+            shutdown = new Thread(() -> stop(http, held), "backend-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdown);
+            framework.TaskManager.start(wsPort); // Start dispatch only after all schemas/policies are ready.
+            http.start();
+            started = true;
         } catch (java.net.BindException e) {
             System.out.println("[错误] 端口已被占用：可能已经有一个服务在运行（HTTP " + port + " / WS " + wsPort + "）。");
             System.out.println("       解决办法（任选其一）：");
@@ -45,6 +58,24 @@ public class App {
         } catch (RuntimeException e) {
             // 各模块启动失败（如 WS 端口被占、数据库不可用）已自带中文说明，直接展示不打印裸堆栈
             System.out.println(e.getMessage() == null ? String.valueOf(e) : e.getMessage());
+        } catch (java.io.IOException e) {
+            System.out.println("[错误] 后端启动失败：" + e.getMessage());
+        } finally {
+            if (!started) {
+                if (shutdown != null) Runtime.getRuntime().removeShutdownHook(shutdown);
+                stop(http, instance);
+            }
+        }
+    }
+
+    private static void stop(ApiServer http, framework.ServerInstance instance) {
+        try { http.stop(); }
+        finally {
+            try { framework.TaskManager.shutdown(); }
+            finally {
+                framework.Db.close();
+                if (instance != null) try { instance.close(); } catch (java.io.IOException ignored) { }
+            }
         }
     }
 }

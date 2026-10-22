@@ -80,6 +80,11 @@ adb -s DEVICE_SERIAL exec-out run-as com.crawler.executor cat files/native-contr
 这些命令均在 `client-android/` 执行；JVM 测试直接编译生产代码，使用独立桩、临时目录，
 HOOK 通道还使用本机真实回环 socket。它们不连接手机或真实账号，不模拟 Vector 注入。
 
+`run_task_cloud.py` 也覆盖候选逐项异常隔离：缺脚本任务连续重现时后续健康任务仍被检查，取消、中断及账号级错误不被吞掉；
+连接测试固定调用 `Auth.CheckCredentials`，成功、口令错误和旧后端不支持均不调用 `Auth.Login`，也不清理执行器现有 token。
+`run_hook_channel.py` 核对指定 APP 的 `buffered`/`dropped` 与读取、清理使用相同范围，其他 APP 的镜像或丢弃不会污染本任务的完整性统计；
+未指定目标的旧脚本仍取得全局统计。
+
 在 `client-android` 目录运行 `python -X utf8 app/tests/run_startup.py`。
 需要 JDK 17，以及当前 Android 工程已缓存的 Kotlin 编译器和编译器依赖；脚本不联网下载、不修改 Gradle 配置，也不连接设备。
 

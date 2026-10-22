@@ -38,6 +38,7 @@ object HookReceiver {
     private var bufferedBytes = 0
     private val seenIds = linkedSetOf<String>()
     private val dropped = AtomicLong()
+    private val droppedByApp = mutableMapOf<String, Long>()
     private val incomingBytes = AtomicLong()
 
     @Volatile
@@ -177,8 +178,11 @@ object HookReceiver {
                                     bufferedBytes += contentLength
                                     while (seenIds.size > 2048) seenIds.remove(seenIds.first())
                                     while (buffer.size > MAX_BUFFER || bufferedBytes > MAX_BUFFER_BYTES) {
-                                        bufferedBytes -= buffer.removeFirst().bytes
+                                        val removed = buffer.removeFirst()
+                                        bufferedBytes -= removed.bytes
                                         dropped.incrementAndGet()
+                                        val removedApp = removed.json.optString("app")
+                                        droppedByApp[removedApp] = (droppedByApp[removedApp] ?: 0L) + 1L
                                     }
                                 }
                             }
@@ -259,8 +263,12 @@ object HookReceiver {
         }
     }
 
-    fun bufferedCount(): Int = synchronized(buffer) { buffer.size }
-    fun droppedCount(): Long = dropped.get()
+    fun bufferedCount(app: String? = null): Int = synchronized(buffer) {
+        if (app == null) buffer.size else buffer.count { it.json.optString("app") == app }
+    }
+    fun droppedCount(app: String? = null): Long = synchronized(buffer) {
+        if (app == null) dropped.get() else droppedByApp[app] ?: 0L
+    }
 }
 
 /**
@@ -329,13 +337,13 @@ class HookBridge @JvmOverloads constructor(
         requireActive()
         return JSONObject().apply {
         put("started", HookReceiver.started)
-        put("buffered", HookReceiver.bufferedCount())
+        put("buffered", HookReceiver.bufferedCount(targetApp))
         put("lastApp", HookReceiver.lastApp)
         put("lastPingAt", HookReceiver.lastPingAt)
         put("targetApp", targetApp ?: JSONObject.NULL)
         put("targetReady", targetApp?.let { HookRegistry.ready(it) } ?: false)
         put("targets", HookRegistry.stats())
-        put("dropped", HookReceiver.droppedCount())
+        put("dropped", HookReceiver.droppedCount(targetApp))
         }.toString()
     }
 

@@ -39,6 +39,7 @@ public class BugRegressions {
   Db.execute("CREATE TABLE auth_group(name TEXT PRIMARY KEY,descr TEXT)");
   Db.execute("CREATE TABLE auth_group_apis(group_name TEXT,api TEXT)");
   Db.execute("CREATE TABLE auth_setting(k TEXT PRIMARY KEY,v TEXT)");
+  Db.execute("CREATE TABLE auth_deleted_user(principal TEXT PRIMARY KEY,username TEXT,deleted_at INTEGER)");
   AuthManager.save();
   CollectionStore.ensure();
   Db.execute("INSERT INTO crawler_business(code,name) VALUES('plain','plain'),('detailbiz','detailbiz')");

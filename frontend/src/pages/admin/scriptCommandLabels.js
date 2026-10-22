@@ -1,5 +1,5 @@
 const labels = {
-  log: '记录日志', sleep: '等待秒数', timeout_reached: '任务已超时', remaining_seconds: '剩余秒数', spawn_child: '创建子任务',
+  log: '记录日志', sleep: '等待秒数', timeout_reached: '任务已超时', remaining_seconds: '剩余秒数', progress: '上报业务进度', spawn_child: '创建子任务',
   params: '任务参数字典', task_id: '任务编号', run_count: '执行轮次', level: '任务级别', parent_task_id: '父任务编号', biz_code: '业务编码',
   timeout_seconds: '超时秒数', name: '任务名称', ui: '无障碍对象', hook: 'HOOK 对象', app: '应用对象', vision: '识别对象', tasks: '任务接口对象',
   open: '打开应用', stop: '停止应用', restart: '重启应用', open_url: '打开链接', is_installed: '是否已安装', foreground_package: '前台应用包名', wait_foreground: '等待应用前台', info: '查询应用信息',
@@ -20,10 +20,12 @@ export function defaultCode(parameter) {
   if (name === 'package_name') return '"com.example.app"';
   if (name === 'url') return '"https://example.com/"';
   if (name === 'record_key') return '"record-001"';
+  if (name === 'stage') return '"search"';
   return '""';
 }
 
 export const parameterLabels = { text: '文本', msg: '日志内容', seconds: '秒数', package_name: '应用包名', selector: '控件选择器', value: '输入内容',
+  stage: '业务阶段', scrolls: '累计滑动次数', records: '累计记录数',
   timeout: '超时秒数', timeoutSeconds: '超时秒数', index: '匹配序号', contains: '包含匹配', jitter_px: '点击扰动像素',
   x: '横坐标', y: '纵坐标', x1: '起点横坐标', y1: '起点纵坐标', x2: '终点横坐标', y2: '终点纵坐标', duration_ms: '持续毫秒数',
   data: '上传数据', capture: '镜像事件', record_key: '幂等标识', source_word: '来源关键词', source_url: '来源链接', resource_id: '资源 ID',

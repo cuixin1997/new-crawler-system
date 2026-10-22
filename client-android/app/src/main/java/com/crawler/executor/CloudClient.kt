@@ -63,7 +63,8 @@ class CloudClient(private val baseUrl: String) {
         if (token == expected) token = ""
     }
 
-    private fun call(service: String, params: Map<String, String> = emptyMap(), post: Boolean = false): JSONObject {
+    private fun call(service: String, params: Map<String, String> = emptyMap(), post: Boolean = false,
+                     withSession: Boolean = true): JSONObject {
         val qs = StringBuilder("s=").append(URLEncoder.encode(service, "UTF-8"))
         var body: ByteArray? = null
         if (post) {
@@ -79,7 +80,7 @@ class CloudClient(private val baseUrl: String) {
             }
         }
         val conn = URL("$baseUrl/?$qs").openConnection() as HttpURLConnection
-        val sessionToken = token
+        val sessionToken = if (withSession) token else ""
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
@@ -96,7 +97,7 @@ class CloudClient(private val baseUrl: String) {
             val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
             val j = JSONObject(text)
             if (j.optInt("ret") != 200) {
-                if (j.optInt("ret") == 401) resetToken(sessionToken)
+                if (withSession && j.optInt("ret") == 401) resetToken(sessionToken)
                 throw CloudApiException(j.optInt("ret"), j.optString("msg", "接口调用失败"))
             }
             return j
@@ -250,6 +251,11 @@ class CloudClient(private val baseUrl: String) {
         token = data.getString("token")
         return token
     }
+
+    /** Validates credentials without replacing the account's active executor session. */
+    fun checkCredentials(username: String, password: String): JSONObject =
+        call("Auth.CheckCredentials", mapOf("username" to username, "password" to password), post = true, withSession = false)
+            .getJSONObject("data")
 
     /** 按编号认领任务：claimed=true 时 data.task 为完整任务 */
     fun pull(taskId: Long, device: String): JSONObject =

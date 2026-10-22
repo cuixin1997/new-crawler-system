@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 
 /**
  * π 风格接口服务器（零依赖，只用 JDK 自带 HttpServer）。
@@ -41,6 +42,9 @@ public class ApiServer {
     private static final int MAX_UPLOAD_BODY_BYTES = 64 * 1024 * 1024;
 
     private final int port;
+    private HttpServer server;
+    private ExecutorService workers;
+    private volatile boolean ready;
     /** 接口类名 -> 类（TreeMap 保证文档顺序稳定） */
     private final Map<String, Class<? extends Api>> apiClasses = new TreeMap<>();
 
@@ -48,14 +52,28 @@ public class ApiServer {
         this.port = port;
     }
 
-    public void start() throws IOException {
+    /** Reserve HTTP before database writes; until start completes, only return 503. */
+    public synchronized void bind() throws IOException {
+        if (server != null) return;
+        server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.createContext("/", ex -> {
+            if (!ready) {
+                try { send(ex, 503, "application/json; charset=utf-8", ApiResult.fail(503, "服务正在启动").toJson()); }
+                finally { ex.close(); }
+            } else handle(ex);
+        });
+        workers = Executors.newFixedThreadPool(32);
+        server.setExecutor(workers);
+        // JDK HttpServer.stop does not release an unstarted bound listener.
+        server.start();
+    }
+
+    public synchronized void start() throws IOException {
+        bind();
         discoverApis();
         McpEndpoint.init(this);
 
-        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
-        server.createContext("/", this::handle);
-        server.setExecutor(Executors.newFixedThreadPool(32));
-        server.start();
+        ready = true;
 
         System.out.println("=======================================================");
         System.out.println("  π 风格接口服务已启动（零依赖，只需 JDK）");
@@ -64,6 +82,12 @@ public class ApiServer {
         System.out.println("  已发现接口类 : " + String.join(", ", apiClasses.keySet()));
         System.out.println("  按 Ctrl+C 停止服务");
         System.out.println("=======================================================");
+    }
+
+    public synchronized void stop() {
+        ready = false;
+        if (server != null) { server.stop(0); server = null; }
+        if (workers != null) { workers.shutdownNow(); workers = null; }
     }
 
     /** 扫描源码 api 目录自动发现接口类：新增/删除接口类后重启即生效，无需改动框架 */

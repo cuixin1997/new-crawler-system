@@ -197,6 +197,9 @@ public final class AuthManager {
                 + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限组勾选的接口授权（类.方法 / 类.* / *）'");
         Db.execute("CREATE TABLE IF NOT EXISTS auth_setting (k VARCHAR(32) PRIMARY KEY,"
                 + " v VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='配置项（如 tokenExpireHours）'");
+        Db.execute("CREATE TABLE IF NOT EXISTS auth_deleted_user (principal VARCHAR(32) PRIMARY KEY,"
+                + " username VARCHAR(32) NOT NULL, deleted_at BIGINT NOT NULL)"
+                + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='已删除账号的历史归属映射'");
         Db.execute("DROP TABLE IF EXISTS auth_api_group");
         Db.execute("DROP TABLE IF EXISTS auth_api_group_apis");
         Db.execute("DROP TABLE IF EXISTS auth_rule");
@@ -340,7 +343,7 @@ public final class AuthManager {
         String svc = service == null ? "" : service.trim();
         String low = svc.toLowerCase();
         // 内置固定权限
-        if (low.equals("auth.login") || low.equals("auth.logout")) {
+        if (low.equals("auth.login") || low.equals("auth.logout") || low.equals("auth.checkcredentials")) {
             return eff("public", List.of(), "内置（登录接口公开）");
         }
         if (low.equals("auth.me") || low.equals("auth.changepassword")) {
@@ -423,8 +426,12 @@ public final class AuthManager {
         return f != null && f.lockUntil > System.currentTimeMillis();
     }
 
-    /** 校验用户名密码，成功创建会话并返回；失败抛 ApiException（ret=401）。连续失败过多临时锁定 */
-    public static synchronized Session login(String username, String password) {
+    /** Verify credentials using the same lockout as login, without creating or replacing a session. */
+    public static synchronized String checkCredentials(String username, String password) {
+        return verifiedUser(username, password).username;
+    }
+
+    private static User verifiedUser(String username, String password) {
         User u = findUser(username);
         if (u == null) {
             throw new ApiException(401, "用户名或密码错误");
@@ -438,6 +445,12 @@ public final class AuthManager {
             throw new ApiException(401, "用户名或密码错误");
         }
         LOGIN_FAILS.remove(u.username);
+        return u;
+    }
+
+    /** 校验用户名密码并创建会话；失败计数与不创建会话的连接测试共用。 */
+    public static synchronized Session login(String username, String password) {
+        User u = verifiedUser(username, password);
         // 同一用户重复登录：踢掉旧会话，保持一处在线（可按需放开为多端并存）
         sessions.values().removeIf(s -> s.username.equals(u.username));
         byte[] b = new byte[32];
@@ -550,9 +563,22 @@ public final class AuthManager {
         if (ADMIN_USER.equals(username)) throw new ApiException("内置管理员 admin 不可删除");
         User u = mutableUser(username);
         if (u == null) throw new ApiException("用户不存在：" + username);
-        // 执行器授权按用户名存储；删除账号时一并撤销，避免同名新账号继承旧授权。
+        // Historical ownership must not be rebound when this username is registered again.
+        // The ! prefix cannot be registered, and the mapping preserves the original display name.
+        byte[] archiveBytes = new byte[11];
+        RANDOM.nextBytes(archiveBytes);
+        StringBuilder archive = new StringBuilder("!deleted:");
+        for (byte value : archiveBytes) archive.append(String.format("%02x", value));
+        String principal = archive.toString();
         persistChange(() -> {
+            Db.execute("INSERT INTO auth_deleted_user (principal, username, deleted_at) VALUES (?, ?, ?)",
+                    principal, u.username, System.currentTimeMillis() / 1000);
             Db.execute("DELETE FROM crawler_task_executor WHERE username = ?", u.username);
+            Db.execute("DELETE FROM crawler_business_device WHERE device_id IN"
+                    + " (SELECT id FROM crawler_device WHERE username = ?)", u.username);
+            Db.execute("UPDATE crawler_device SET username = ?, enabled = 0, online = 0 WHERE username = ?", principal, u.username);
+            Db.execute("UPDATE crawler_task SET submitter = ? WHERE submitter = ?", principal, u.username);
+            Db.execute("UPDATE crawler_collection_source SET source_submitter = ? WHERE source_submitter = ?", principal, u.username);
             users.remove(u);
             sessions.values().removeIf(s -> s.username.equals(u.username));
             LOGIN_FAILS.remove(u.username);

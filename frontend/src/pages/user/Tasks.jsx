@@ -143,6 +143,8 @@ export default function Tasks() {
   const [grantErr, setGrantErr] = useState('');
   const [grantLoading, setGrantLoading] = useState(false);
   const [grantSaving, setGrantSaving] = useState(false);
+  const grantRequest = useRef(null);
+  useEffect(() => () => { grantRequest.current = null; }, []);
 
   // 日志弹窗
   const [logFor, setLogFor] = useState(null);
@@ -375,33 +377,48 @@ export default function Tasks() {
     finally { resettingRef.current = false; setResettingId(null); }
   };
 
+  const closeGrant = () => {
+    grantRequest.current = null;
+    setGrantFor(null);
+    setGrantLoading(false);
+    setGrantSaving(false);
+  };
+
   const openGrant = async (row) => {
+    const request = { id: row.id, loaded: false };
+    grantRequest.current = request;
     setGrantFor(row);
     setGrantUsers('');
     setGrantErr('');
+    setGrantSaving(false);
     setGrantLoading(true);
     try {
       const users = await api('Task.ExecutorList', { id: row.id });
+      if (grantRequest.current !== request) return;
+      request.loaded = true;
       setGrantUsers(users.join(', '));
     } catch (e) {
-      setGrantErr(e.message);
+      if (grantRequest.current === request) setGrantErr(e.message);
     } finally {
-      setGrantLoading(false);
+      if (grantRequest.current === request) setGrantLoading(false);
     }
   };
 
   const saveGrant = async () => {
+    const request = grantRequest.current;
+    if (!request?.loaded || request.id !== grantFor?.id || grantLoading || grantSaving) return;
     setGrantSaving(true);
     setGrantErr('');
     try {
-      await api('Task.SetExecutors', { id: grantFor.id, usernames: grantUsers }, { post: true });
-      setGrantFor(null);
+      await api('Task.SetExecutors', { id: request.id, usernames: grantUsers }, { post: true });
+      if (grantRequest.current !== request) return;
+      closeGrant();
       toast('执行器授权已保存');
       setTick((t) => t + 1);
     } catch (e) {
-      setGrantErr(e.message);
+      if (grantRequest.current === request) setGrantErr(e.message);
     } finally {
-      setGrantSaving(false);
+      if (grantRequest.current === request) setGrantSaving(false);
     }
   };
 
@@ -739,19 +756,19 @@ export default function Tasks() {
         </Dialog>
       )}
 
-      <Dialog open={!!grantFor} onClose={() => setGrantFor(null)} maxWidth="sm" fullWidth>
+      <Dialog open={!!grantFor} onClose={closeGrant} maxWidth="sm" fullWidth>
         <DialogTitle>执行器授权：#{grantFor?.id} {grantFor?.name}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
           <Typography variant="body2" color="text.secondary">
             输入执行器登录账号，用逗号分隔。授权覆盖此任务及其下级任务；任务提交人和 admin 无需授权。留空可撤销此任务的直接授权。
           </Typography>
           {grantErr && <Alert severity="error">{grantErr}</Alert>}
-          <TextField label="执行器账号" value={grantUsers} disabled={grantLoading}
+          <TextField label="执行器账号" value={grantUsers} disabled={grantLoading || grantSaving}
             placeholder="worker1, worker2" onChange={(e) => setGrantUsers(e.target.value)} />
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setGrantFor(null)}>取消</Button>
-          <Button variant="contained" disabled={grantLoading || grantSaving} onClick={saveGrant}>保存授权</Button>
+          <Button onClick={closeGrant}>取消</Button>
+          <Button variant="contained" disabled={grantLoading || grantSaving || !grantRequest.current?.loaded} onClick={saveGrant}>保存授权</Button>
         </DialogActions>
       </Dialog>
 

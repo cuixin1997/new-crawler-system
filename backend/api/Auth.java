@@ -15,7 +15,7 @@ import java.util.Map;
 
 /**
  * 登录与账号接口。框架对全部接口做登录/权限拦截（规则见 /admin 管理页），
- * 本类的访问级别由框架内置：Login/Logout 公开，Me/ChangePassword 需登录。
+ * 本类的访问级别由框架内置：Login/Logout/CheckCredentials 公开，Me/ChangePassword 需登录。
  */
 @Title("登录鉴权")
 @Desc("登录获取 token 后，请求任意接口时携带 token（Header token / Authorization Bearer / 参数 token）即处于登录状态")
@@ -28,6 +28,7 @@ public class Auth extends Api {
                 new ApiParam("username").require(true).min(2).max(32).desc("用户名"),
                 new ApiParam("password").require(true).min(1).max(64).desc("密码")
         ));
+        rules.put("checkcredentials", rules.get("login"));
         rules.put("changepassword", List.of(
                 new ApiParam("oldPassword").require(true).max(64).desc("旧密码"),
                 new ApiParam("newPassword").require(true).min(6).max(64).desc("新密码，至少 6 位")
@@ -48,6 +49,14 @@ public class Auth extends Api {
         data.put("loginAt", s.loginAt);
         data.put("expireAt", s.expireAt);
         return data;
+    }
+
+    @Title("验证连接账号")
+    @Desc("校验账号密码并沿用登录失败锁定；不创建或撤销登录会话，密码必须通过POST请求体提交")
+    @ReturnNote("ok 验证成功; username 用户名")
+    public Object checkCredentials() {
+        String username = AuthManager.checkCredentials(getString("username"), getString("password"));
+        return Map.of("ok", true, "username", username);
     }
 
     @Title("登出")

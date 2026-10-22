@@ -64,6 +64,22 @@ object TaskCloudRegression {
             val client = CloudClient("http://127.0.0.1:${server.address.port}")
             handlers["Auth.Login"] = { exchange, _ -> reply(exchange, """{"ret":200,"data":{"token":"fixture-session"},"msg":""}""") }
             client.login("fixture", "not-a-live-password")
+            handlers["Auth.CheckCredentials"] = { exchange, input ->
+                verify(exchange.requestMethod == "POST", "connection check posts credentials")
+                verify(exchange.requestURI.rawQuery?.contains("password") != true, "credential check keeps password out of URL")
+                verify(exchange.requestHeaders.getFirst("token") == null, "credential check does not reuse a task token")
+                verify(input["username"] == "fixture", "credential check carries username")
+                reply(exchange, if (input["password"] == "correct-fixture")
+                    """{"ret":200,"data":{"ok":true,"username":"fixture"},"msg":""}"""
+                    else """{"ret":401,"data":null,"msg":"synthetic invalid credentials"}""")
+            }
+            verify(client.checkCredentials("fixture", "correct-fixture").getBoolean("ok"), "successful connection check")
+            verify(client.token == "fixture-session", "successful credential check preserves current token")
+            fails<CloudApiException> { client.checkCredentials("fixture", "invalid-fixture") }
+            verify(client.token == "fixture-session", "invalid credentials do not erase the active client session")
+            handlers["Auth.CheckCredentials"] = { exchange, _ -> reply(exchange, """{"ret":404,"msg":"old server"}""") }
+            fails<CloudApiException> { client.checkCredentials("fixture", "correct-fixture") }
+            verify(counts["Auth.Login"]!!.get() == 1, "old backend never falls back to session-replacing login")
             handlers["Task.ChildrenPage"] = { exchange, input ->
                 verify(input["parentTaskId"] == "9" && input["includeAncestors"] == "1", "child parent/traversal missing")
                 verify(input["limit"] == "100", "children page size missing")

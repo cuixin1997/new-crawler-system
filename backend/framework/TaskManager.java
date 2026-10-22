@@ -109,9 +109,24 @@ public final class TaskManager {
 
     // ---------------- 启动 / 停机 ----------------
 
-    /** App 启动时调用（须在 AuthManager.load 之后）：建表 → 置离线 → 起 WS → 起调度 */
-    public static synchronized void start(int wsPort) {
+    /** Reserve WS before startup touches any shared database state. No clients are accepted yet. */
+    public static synchronized void prepare(int wsPort) throws java.io.IOException {
+        if (ws != null) {
+            if (activeWsPort != wsPort) throw new IllegalStateException("任务端口已准备，不能更换端口");
+            return;
+        }
+        WsServer candidate = new WsServer();
+        candidate.bind(wsPort);
+        ws = candidate;
         activeWsPort = wsPort;
+    }
+
+    /** App 启动时调用（须在 AuthManager.load 之后）：端口独占 → 建表 → 清理旧状态 → 开始服务 */
+    public static synchronized void start(int wsPort) {
+        if (ticker != null) throw new IllegalStateException("任务引擎已启动");
+        try { prepare(wsPort); }
+        catch (java.io.IOException e) { throw new RuntimeException("WebSocket 端口准备失败：" + e.getMessage(), e); }
+        try {
         ensureTables();
         Db.execute("UPDATE crawler_device SET online = 0"); // 重启后连接不复存在，等执行器重连
         // 上一进程派出的执行中任务已无处回报：统一判失败（间隔任务按间隔重排），不能等超时清扫报"执行超时"误导排查
@@ -130,7 +145,6 @@ public final class TaskManager {
             }
         }
         if (interrupted > 0) System.out.println("[任务] 服务重启：" + interrupted + " 个执行中任务已判定中断");
-        ws = new WsServer();
         try {
             ws.start(wsPort, new WsServer.Handler() {
                 @Override
@@ -169,12 +183,21 @@ public final class TaskManager {
         });
         ticker.scheduleWithFixedDelay(TaskManager::tick, TICK_SECONDS, TICK_SECONDS, TimeUnit.SECONDS);
         TaskProgressMonitor.start(ws);
+        } catch (RuntimeException | Error failure) {
+            shutdown();
+            throw failure;
+        }
     }
 
     public static synchronized void shutdown() {
         TaskProgressMonitor.stop();
         if (ticker != null) ticker.shutdownNow();
         if (ws != null) ws.stop();
+        ticker = null;
+        ws = null;
+        devices.clear();
+        helloDeadline.clear();
+        connIp.clear();
     }
 
     /** 建业务表（幂等，风格同 AuthManager.ensureTables） */
@@ -447,7 +470,8 @@ public final class TaskManager {
         // a child after another request has removed its parent. Keep auth before DB.
         synchronized (AuthManager.class) {
             synchronized (Db.class) {
-                requireAssignedTask(username, deviceName, parentId, runCount);
+                Map<String, Object> assigned = requireAssignedTask(username, deviceName, parentId, runCount);
+                requireActiveAssignment(assigned, username, deviceName);
                 return spawnChildLocked(username, deviceName, parentId, name, bizCode, paramsVal, intervalSeconds);
             }
         }
@@ -1111,9 +1135,8 @@ public final class TaskManager {
         synchronized (AuthManager.class) { synchronized (Db.class) {
         String device = pullDevice(deviceParam, username);
         Map<String,Object> assigned = requireAssignedTask(username, device, taskId, runCount);
-        if ("success".equals(status) && "running".equals(assigned.get("status"))
-                && TaskProgressMonitor.managed(assigned) && !TaskProgressMonitor.deadlineValid(assigned))
-            throw new ApiException(409, "任务进度租期已失效，不能回报成功");
+        if ("success".equals(status) && "running".equals(assigned.get("status")))
+            requireActiveAssignment(assigned, username, device);
         settleTask(device, taskId, status, message, runCount);
         } }
     }
@@ -1557,6 +1580,14 @@ public final class TaskManager {
             throw new ApiException(403, "任务未分配给当前账号的设备");
         }
         return task;
+    }
+
+    /** Pause only stops future claims; an enabled device may finish its current valid run. */
+    private static void requireActiveAssignment(Map<String, Object> task, String username, String deviceName) {
+        if (!"running".equals(str(task.get("status")))) throw new ApiException(409, "任务已停止");
+        Object enabled = Db.cell("SELECT enabled FROM crawler_device WHERE name = ? AND username = ?", deviceName, username);
+        if (asLong(enabled) != 1) throw new ApiException(403, "设备已停用");
+        if (!TaskProgressMonitor.deadlineValid(task)) throw new ApiException(409, "当前任务轮次已超时");
     }
 
     private static Map<String, Object> requireBiz(long id) {

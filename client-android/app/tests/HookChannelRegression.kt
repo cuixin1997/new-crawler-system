@@ -120,6 +120,9 @@ fun main(args: Array<String>) {
                 verify(bridge.poll(path = "/absent", timeout_seconds = 0) == null, "poll leaves unmatched traffic buffered")
                 verify(bridge.latest(path = "/other") != null, "latest remains compatible and does not consume")
                 verify(bridge.poll(path = "/other", timeout_seconds = 0) != null, "matching traffic remains consumable after latest")
+                verify(JSONObject(bridge.stats()).getInt("buffered") == 0, "target stats exclude another app's remaining mirror")
+                verify(JSONObject(HookBridge("com.another.app").stats()).getInt("buffered") == 1, "other app retains its own buffer count")
+                verify(JSONObject(HookBridge().stats()).getInt("buffered") == 1, "legacy unscoped stats retain total buffer count")
                 verify(HookReceiver.take("", "", "com.another.app") != null, "poll preserves another package's traffic")
                 val start = System.nanoTime()
                 verify(bridge.poll(timeout_seconds = 1) == null, "normal poll timeout returns null")
@@ -201,6 +204,13 @@ fun main(args: Array<String>) {
                 }
                 verify(HookReceiver.bufferedCount() == 2 && HookReceiver.droppedCount() == before + 1,
                     "96 MiB byte budget keeps two 40 MiB mirrors and evicts oldest")
+                verify(JSONObject(HookBridge(app).stats()).getLong("dropped") == 1L,
+                    "target stats count its own evicted mirror")
+                verify(JSONObject(HookBridge("com.unrelated.app").stats()).getLong("dropped") == 0L,
+                    "another target's eviction cannot invalidate this app's capture window")
+                HookBridge("com.unrelated.app").clear()
+                verify(JSONObject(HookBridge(app).stats()).getLong("dropped") == 1L,
+                    "clearing buffers cannot erase loss history")
                 val first = HookReceiver.take("", "", app)!!
                 verify(first.getString("id") == "large-1" && first.getJSONObject("response").getString("body") == raw,
                     "large escaped mirror is preserved byte for byte after HTTP decode")
