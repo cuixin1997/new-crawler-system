@@ -13,6 +13,7 @@ import TuneIcon from '@mui/icons-material/Tune';
 import LogoutIcon from '@mui/icons-material/Logout';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import SwitchAccountIcon from '@mui/icons-material/SwitchAccount';
+import CableIcon from '@mui/icons-material/Cable';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api, clearLogin, getLoginUser } from '../api.js';
 import ChangePasswordButton from '../ChangePassword.jsx';
@@ -28,6 +29,7 @@ const NAV = [
   { to: '/admin/collector', label: '采集调度', icon: <TuneIcon /> },
   { to: '/admin/users', label: '用户管理', icon: <PeopleIcon /> },
   { to: '/admin/groups', label: '权限组', icon: <GroupWorkIcon /> },
+  { to: '/admin/mcp', label: 'MCP 接入', icon: <CableIcon /> },
 ];
 
 /** 管理后台布局：仅 admin 组（App 路由守卫保证） */

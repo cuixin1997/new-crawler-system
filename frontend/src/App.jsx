@@ -15,6 +15,7 @@ import AdminCollector from './pages/admin/Collector.jsx';
 import UserDashboard from './pages/user/Dashboard.jsx';
 import UserDataList from './pages/user/DataList.jsx';
 import UserTasks from './pages/user/Tasks.jsx';
+import McpAccess from './pages/user/McpAccess.jsx';
 
 /** 登录后按权限组返回入口路径：admin 组进管理后台，其他进用户门户 */
 export function homePath() {
@@ -71,6 +72,7 @@ export default function App() {
         <Route path="bizs" element={<AdminBizs />} />
         <Route path="scripts" element={<AdminScripts />} />
         <Route path="collector" element={<AdminCollector />} />
+        <Route path="mcp" element={<McpAccess />} />
       </Route>
 
       <Route
@@ -85,6 +87,7 @@ export default function App() {
         <Route path="dashboard" element={<UserDashboard />} />
         <Route path="data" element={<UserDataList />} />
         <Route path="tasks" element={<UserTasks />} />
+        <Route path="mcp" element={<McpAccess />} />
       </Route>
 
       <Route path="*" element={<NotFound />} />

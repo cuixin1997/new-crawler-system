@@ -54,7 +54,7 @@ backend/
 │   ├── AuthManager.java  登录与权限引擎（用户/权限组（含接口勾选授权）/会话，持久化到 MySQL auth_* 表）
 │   ├── TaskManager.java  爬虫任务引擎（设备注册/业务目录/任务表/调度循环/下级任务派生，持久化到 MySQL crawler_* 表）
 │   ├── WsServer.java     极简 WebSocket 服务端（RFC 6455 子集，纯 JDK 手写，执行器接入端口 8081）
-│   ├── McpEndpoint.java  /mcp 端点（MCP Streamable HTTP：接口动态映射为 AI 可调用的 tools）
+│   ├── McpEndpoint.java  /mcp 端点（版本适配、账号通讯Token、显式业务工具、资源与提示词）
 │   ├── Json.java        极简 JSON 序列化 + 解析
 │   ├── MySql.java       零依赖 MySQL 客户端（纯 JDK 实现 41 号协议：认证/COM_STMT 预处理/参数绑定）
 │   ├── Db.java          数据库访问门面（Db.query/execute/cell，单连接复用+自动重连，配置读 data/db.json）
@@ -210,7 +210,7 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 - **权限数据（用户/组/规则/配置项）全部存于 MySQL 的 auth_\* 六张表**，启动时自动建表并加载；
   旧 data/auth.json 首次启动自动迁移并备份为 auth.json.bak；**数据库不可用时服务启动失败**（绝不静默降级成默认账号）
 - token 有效期默认 7 天（`Admin.TokenExpireSet&hours=N` 可调），**服务重启后全部失效需重新登录**（会话按设计只存内存）
-- **防在线爆破：同一账号连续 5 次密码错误临时锁定 10 分钟**（锁定期间正确密码也拒绝；管理员重置密码可立即解除；MCP 的 pi_login 同样受限）
+- **防在线爆破：同一账号连续 5 次密码错误临时锁定 10 分钟**（锁定期间正确密码也拒绝；管理员重置密码可立即解除；登录与连接凭据验证共用）
 - 改用户权限组、删用户、重置密码均**立即生效**（无需重新登录）
 - 仅检查连接时使用 `POST Auth.CheckCredentials`，请求体传 `username` / `password`，返回 `ok` / `username`，不创建或撤销会话，沿用登录失败锁定规则。不要用重复登录代替连接检查。
 - 删除用户会事务化撤销执行授权和业务设备绑定，停用原设备，把任务/来源/设备历史归属转为不可注册的归档标识；`auth_deleted_user` 保留原用户名映射。同名新账号不会继承历史任务或设备，需使用新的设备名并重新绑定业务。
@@ -303,7 +303,7 @@ java -cp out SampleWorker worker1 worker123
 > `Task.ExecutorList/Task.SetExecutors` 仅 admin 组，用于按任务授权独立执行器账号；
 > `Biz.Save/Biz.Del/Device.SetEnabled/Device.Del` 仅 admin 组；
 > `Script.*` 同为登录可用，其中 Save/Enable/Rollback/Del 仅 admin 组。
-> 通过 `/mcp` 接入的 AI 同样能提交/管理任务（Task_submit 等 tool 自动出现）。
+> 通过 `/mcp` 接入的 AI 使用账号通讯Token调用 `task_create` 等显式工具提交或管理任务，权限继承该账号。
 
 ### 脚本仓库（云端下发脚本包，脚本热更新）
 
@@ -451,44 +451,28 @@ npm run build        # 生产构建 → frontend/dist
 - 未构建时访问 /ui/ 会显示构建提示页
 - 爬虫业务接口就绪后在 `frontend/src/pages/user/DataList.jsx` 的 `SOURCES` 数组里加一个数据源即可接入新表
 
-## MCP 接入（让 AI 直接调用全部接口）
+## MCP 接入（账号通讯 Token）
 
-服务内置 **MCP 端点**（Model Context Protocol，Streamable HTTP 传输）：把 `/apis` 里的全部接口
-**动态映射为 MCP tools**，其他同事在自己电脑的 MCP 客户端（ZCode / Claude Code / Cursor 等）里
-配置一个 URL，就能让 AI 直接调用本系统接口进行开发调试——**新增接口重启后自动出现，无需改任何配置**。
+每个账号使用一枚独立的 **MCP 通讯 Token**，通过 `Authorization: Bearer` 直接通讯，操作权限继承账号当前权限，无需额外选择权限范围。网页登录后进入侧栏“MCP 接入”生成或重新生成 Token；明文仅生成时显示一次。重新生成、撤销、改密或删除账号后旧 Token 失效，网页登录和安卓登录不受生成操作影响。
 
-### 同事接入（一次配置）
-
-在 MCP 客户端配置（以 ZCode / Claude Code 的 `mcpServers` 为例，把 IP 换成服务器实际地址）：
+在支持 Streamable HTTP 和自定义请求头的 MCP 客户端中配置：
 
 ```json
 {
   "mcpServers": {
     "crawler-api": {
-      "url": "http://172.16.26.50:8080/mcp"
+      "url": "http://<服务器地址>:8080/mcp",
+      "headers": {"Authorization": "Bearer <本账号MCP通讯Token>"}
     }
   }
 }
 ```
 
-配置后对 AI 说「用 crawler-api 调一下 Demo.echo」即可。AI 会先拿到全部工具清单（含参数说明与
-JSON Schema），直接生成参数调用，无需查文档。
+工具使用稳定的业务名称，例如 `task_list`、`task_get`、`task_logs`、`script_draft_save`。目录显式注册，新增 HTTP API 不自动成为 AI 工具；数据库 SQL、会话凭据和执行器领任务/上报/上传接口不进入普通工具目录。任务参数和脚本文件支持原生对象/数组，返回结构化结果及输出 Schema。
 
-### 登录态怎么处理
+支持 `2026-07-28` 的逐请求协议与 `server/discover`，同时适配 `2025-11-25`、`2025-06-18`、`2025-03-26` 的初始化与会话。受控请求始终携带账号 Bearer Token；原 `pi_login`/`pi_logout` 已移除。当前单 JSON 响应，GET 返回405，不宣告未实现的推流/订阅/Tasks扩展。具体客户端的版本支持以实测矩阵为准。
 
-- 每个工具的描述里都标注了权限要求（公开 / 需登录 / 需某权限组），AI 能看到
-- 受控接口：让 AI 先调内置工具 `pi_login`（参数 username/password），登录态**自动绑定到 MCP 会话**，
-  本会话后续调用全部自动携带 token；token 过期或服务重启后 AI 会收到 401 提示，重新 `pi_login` 即可
-- 客户端重连（重新 initialize）时登录态自动继承，不用重复登录
-- 内置工具共 2 个：`pi_login` / `pi_logout`；系统接口按 `类名_方法名` 命名（如 `Demo_echo`、`Admin_userAdd`）
-
-### 协议与安全说明
-
-- 端点：`POST /mcp`（JSON-RPC 2.0，支持 initialize / notifications/initialized / ping / tools/list / tools/call），
-  `DELETE /mcp` 结束会话，`GET` 返回 405（不提供 SSE 推流）——兼容主流 MCP 客户端的 Streamable HTTP 模式
-- MCP 会话登录态仅存服务器内存，重启即清空
-- 权限拦截与 HTTP 调用完全一致：AI 未登录调受控接口得到 401、权限组不符得到 403，
-  账号该有的权限它才有（给同事的账号按需分权即可）
+写请求要求幂等键；发布、删除、批量重置和配置变更先预览，再使用绑定参数及对象状态的短期确认句柄执行。持久收据在服务重启后继续防重复，结果不确定的请求不会自动重执行。任务入队不表示采集完成，暂停只停止后续调度。详见 [MCP接入与能力说明](docs/MCP接入与能力说明.md)，含接口、工具流程、Origin配置、HTTP示例和验证范围。
 
 ## 常见问题
 
@@ -520,6 +504,6 @@ JSON Schema），直接生成参数调用，无需查文档。
 
 HTTP Pull 与 WS run 均返回 `runCount`；Report/AddLog/Spawn 和 WS status/log/spawn 必须原样回传。缺少轮次或迟到旧轮次拒绝，不推断当前轮次。升级后端时须同步升级执行器。日志 HTTP 的 lines 字段最多8000字符，应按JSON编码后长度拆批。暂停仅停止后续调度，已分配轮次可继续上传与收尾。多来源详情可由任一已成功来源释放，HTTP/WS共用资源复用检查。
 
-认证与修改口令使用 POST 表单，不把口令放URL；Admin.SessionKick 的目标参数为 `sessionToken`，认证token放Header。MCP普通请求10MiB，Task_uploadData传输预算128MiB，业务JSON仍限UTF-8 20MiB。
+认证与修改口令使用 POST 表单，不把口令放URL；Admin.SessionKick 的目标参数为 `sessionToken`，认证token放Header。MCP请求限10MiB；执行器Task.UploadData继续走原HTTP上传，传输预算128MiB，业务JSON仍限UTF-8 20MiB。
 
 安全回归（仓库根执行，均为临时目录/影子数据库/本机夹具，不接触真实MySQL或设备）：`python -B -X utf8 backend/tests/bug_regressions.py`、`python -B -X utf8 backend/tests/transport_regressions.py`；前端 `npm.cmd run test:task-safety`；安卓 `python -B -X utf8 client-android/app/tests/run_task_cloud.py`（从仓库根运行）。

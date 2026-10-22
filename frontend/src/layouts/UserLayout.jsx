@@ -8,6 +8,7 @@ import AssignmentIcon from '@mui/icons-material/Assignment';
 import LogoutIcon from '@mui/icons-material/Logout';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
+import CableIcon from '@mui/icons-material/Cable';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api, clearLogin, getLoginUser } from '../api.js';
 import ChangePasswordButton from '../ChangePassword.jsx';
@@ -18,6 +19,7 @@ const NAV = [
   { to: '/user/dashboard', label: '数据概览', icon: <DashboardIcon /> },
   { to: '/user/tasks', label: '任务管理', icon: <AssignmentIcon /> },
   { to: '/user/data', label: '数据展示', icon: <TableChartIcon /> },
+  { to: '/user/mcp', label: 'MCP 接入', icon: <CableIcon /> },
 ];
 
 /** 用户门户布局：任何登录用户；admin 组用户多一个「管理后台」入口 */

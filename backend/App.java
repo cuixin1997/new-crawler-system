@@ -41,6 +41,8 @@ public class App {
             http.bind();
             framework.TaskManager.prepare(wsPort);
             framework.AuthManager.load();  // 加载用户/权限配置（首次自动初始化 admin 账号）
+            framework.McpAccess.ensure(); // Only hashed, independently revocable MCP credentials.
+            framework.McpLedger.ensure(); // Durable write receipts survive process restarts.
             api.CollectionStore.ensure(); // Install collection policies before either execution protocol can claim.
             framework.ScriptManager.start(); // 脚本仓库：建包、版本、文件、版本元信息和草稿表（幂等）
             framework.ServerInstance held = instance;

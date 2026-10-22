@@ -117,6 +117,11 @@ public class ApiServer {
 
     private void handle(HttpExchange ex) throws IOException {
         try {
+            // MCP owns its Origin/CORS policy, including preflight requests.
+            if ("/mcp".equals(ex.getRequestURI().getPath())) {
+                McpEndpoint.handle(ex);
+                return;
+            }
             if ("OPTIONS".equals(ex.getRequestMethod())) {
                 ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
                 ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, token, Authorization, Mcp-Session-Id, MCP-Protocol-Version");
@@ -133,11 +138,6 @@ public class ApiServer {
             if ("/admin".equals(path) || "/admin/".equals(path)) {
                 ex.getResponseHeaders().set("Location", "/ui/");
                 ex.sendResponseHeaders(302, -1);
-                return;
-            }
-            // MCP（Streamable HTTP）：POST=JSON-RPC，GET/DELETE=会话管理
-            if ("/mcp".equals(path)) {
-                McpEndpoint.handle(ex);
                 return;
             }
             // 前端静态资源（frontend 构建产物）：/ui/ 或 /ui/index.html
@@ -194,6 +194,14 @@ public class ApiServer {
             raw.remove("s"); raw.remove("service");
             if (service == null || service.isEmpty()) service = defaultService();
             service = service.trim();
+            if (service.toLowerCase(java.util.Locale.ROOT).startsWith("mcp.")) {
+                ex.getResponseHeaders().set("Cache-Control", "no-store");
+                if (("Mcp.Create".equalsIgnoreCase(service) || "Mcp.Revoke".equalsIgnoreCase(service))
+                        && !"POST".equals(ex.getRequestMethod())) {
+                    send(ex, 200, "application/json; charset=utf-8", ApiResult.fail(400, "MCP凭据变更必须使用POST").toJson());
+                    return;
+                }
+            }
             // Form fields may override the URL route. A large upload envelope
             // must never grant the larger body allowance to another endpoint.
             if (bodyLength > MAX_REQUEST_BODY_BYTES && !isUploadService(service)) {

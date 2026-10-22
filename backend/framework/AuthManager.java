@@ -346,7 +346,7 @@ public final class AuthManager {
         if (low.equals("auth.login") || low.equals("auth.logout") || low.equals("auth.checkcredentials")) {
             return eff("public", List.of(), "内置（登录接口公开）");
         }
-        if (low.equals("auth.me") || low.equals("auth.changepassword")) {
+        if (low.equals("auth.me") || low.equals("auth.changepassword") || low.startsWith("mcp.")) {
             return eff("login", List.of(), "内置（登录用户可用）");
         }
         if (low.startsWith("admin.")) {
@@ -476,7 +476,9 @@ public final class AuthManager {
     public static synchronized Session session(String token) {
         if (token == null || token.isEmpty()) return null;
         Session s = sessions.get(token);
-        if (s == null) return null;
+        // Delegation exists only on the authenticated MCP request thread. It never
+        // joins the ordinary login session map or changes single-login behavior.
+        if (s == null) return McpAccess.delegatedSession(token);
         if (System.currentTimeMillis() / 1000 >= s.expireAt || findUser(s.username) == null) {
             sessions.remove(s.token);
             return null;
