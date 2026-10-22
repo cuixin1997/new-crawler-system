@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Alert, Box, Button, Drawer, IconButton, MenuItem, TextField, Typography } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import { COMMAND_GROUPS, COMMANDS } from './scriptCommands.js';
+import { COMMAND_GROUPS, COMMANDS, parameterKindLabel } from './scriptCommands.js';
 
 export default function ScriptCommandDocs({ open, docked, onClose }) {
   const [query, setQuery] = useState('');
@@ -13,6 +13,7 @@ export default function ScriptCommandDocs({ open, docked, onClose }) {
     return COMMANDS.filter((command) => (group === 'all' || command.group === group)
       && words.every((word) => [command.signature, command.description, command.notes, command.returns,
         COMMAND_GROUPS.find((item) => item.id === command.group).title,
+        ...Object.entries(command.returnFields || {}).map(([name, description]) => `${name} ${description}`),
         ...command.parameters.map((parameter) => `${parameter.label} ${parameter.description}`)]
         .join(' ').toLowerCase().includes(word)));
   }, [group, query]);
@@ -58,7 +59,7 @@ export default function ScriptCommandDocs({ open, docked, onClose }) {
             根目录 init.py 可定义 HOOK = {'{'}"package": "com.example.app", "rules": [
             {'{'}"host": "api.example.com", "path": "/api/items", "maxBodyBytes": 20971520{'}'}]{'}'}。
             路径精确匹配，不含查询参数；正文上限 1~20971520 字节。声明规则时须勾选 hook。
-            HOOK = None 兼容旧版全流量模式，rules=[] 关闭该目标采集。initialize(ctx) 是可选初始化入口。
+            HOOK = None 走旧包兼容流程，不能视为关闭采集；rules=[] 仅表示本包不声明接口，同目标其他业务规则仍会合并。initialize(ctx) 是可选初始化入口。
           </Typography>}
           {items.map((command) => <Box component="details" key={command.id} data-command-id={command.id}
             sx={{ border: 1, borderColor: 'divider', borderRadius: 1, mb: 1, '&[open]': { borderColor: 'primary.main' } }}>
@@ -72,9 +73,13 @@ export default function ScriptCommandDocs({ open, docked, onClose }) {
                 bgcolor: 'action.hover', borderRadius: 1 }}>{command.signature}</Box>
               {command.parameters.map((parameter) => <Box key={parameter.label} sx={{ mb: 0.7 }}>
                 <Typography variant="caption" component="code" sx={{ fontWeight: 700 }}>{parameter.label}</Typography>
+                <Typography variant="caption" color="text.secondary">（{parameterKindLabel(parameter)}）</Typography>
                 <Typography variant="caption" component="div">{parameter.description}</Typography>
               </Box>)}
               <Typography variant="caption" component="p">返回：{command.returns}</Typography>
+              {Object.entries(command.returnFields || {}).map(([name, description]) => <Typography key={name} variant="caption" component="p">
+                <code>{name}</code>：{description}
+              </Typography>)}
               {command.notes && <Typography variant="caption" component="p" color="text.secondary">{command.notes}</Typography>}
               <Button size="small" startIcon={<ContentCopyIcon />} onClick={() => copyExample(command)}>复制示例</Button>
               <Box component="pre" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12, m: 0, mt: 0.5,

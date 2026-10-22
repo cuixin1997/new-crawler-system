@@ -99,6 +99,10 @@ async def exercise(url, secret):
                     assert not command.is_error
                     sdk_version = command.structured_content["data"]["catalogVersion"]
                     assert len(sdk_version) == 64 and command.structured_content["data"]["command"]["parameters"]
+                    positional = await session.call_tool("script_command_get", {"id": "ui.click_text"})
+                    assert all(p["kind"] == "positional_only" for p in positional.structured_content["data"]["command"]["parameters"])
+                    app_open = await session.call_tool("script_command_get", {"id": "app.open"})
+                    assert "hookReady" in app_open.structured_content["data"]["command"]["returnFields"]
                     snapshot = await session.call_tool("device_snapshot", {"deviceId": 1})
                     assert not snapshot.is_error
                     assert snapshot.structured_content["data"]["status"] == "succeeded"
@@ -113,6 +117,11 @@ async def exercise(url, secret):
                     assert sdk_document["catalogVersion"] == sdk_version and len(sdk_document["commands"]) == 72
                     skill = await session.read_resource("crawler://skills/crawler-script")
                     assert "script_commands_list" in skill.contents[0].text
+                    for name in ("authoring", "draft-workflow", "device-debug", "validation"):
+                        uri = "crawler://skills/crawler-script/" + name
+                        assert uri in {str(item.uri) for item in resources.resources}
+                        reference = await session.read_resource(uri)
+                        assert reference.contents[0].text.strip()
                     templates = await session.list_resource_templates()
                     assert templates.resource_templates == []
                     prompts = await session.list_prompts()

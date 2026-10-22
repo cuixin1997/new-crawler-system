@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:script-sdk": "python ../tools/generate_script_sdk.py --check && node --test tests/scriptCommands.test.mjs",
+    "test:crawler-skill": "python -B -X utf8 ../backend/tests/crawler_skill.py",
     "test:visual": "node --test tests/visualPython.test.mjs",
     "test:commands": "node --test tests/scriptCommandList.test.mjs",
     "test:task-safety": "node --test tests/taskSafety.test.mjs"

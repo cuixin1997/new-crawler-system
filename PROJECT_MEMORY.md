@@ -768,3 +768,16 @@ skills/crawler-script提供可显式调用及自动发现的Codex技能，含最
 使用原有MCP客户端配置中的既有凭据，在内存中直接通过官方SDK连接真实生产MCP进行只读验收，未输出或另存Token、未生成新Token或修改配置。实际发现54工具，分页得到72条且无重复，中文筛选/4类方法详情、关键字record_key、完整同版本JSON目录、与提交相同的技能Markdown及write_crawler_script提示词均通过。目录SHA256为847657d05e7f9521dc1c0025c4a4fd3819dff98cb881e43c6437b8b184dfcaa8。技能安装3文件按正式提交逐字节核对、quick_validate通过；YAML原工作副本LF与Git导出CRLF差异已按正式产物同步，不影响语义。
 
 部署前后任务全行摘要、业务绑定和脚本版本摘要一致，3605条任务、running仍0；MCP凭据数和写收据数一致。本轮未保存真实业务草稿、发布业务脚本、建立或重跑采集任务、调用手机命令、更新APK或伴生HOOK。备份、正式产物、测试日志、下载用crawler-script.zip与live-verification/deployment报告仅留backend/out/sdk-skill-20261022/。原15行事故记录及Task/Tasks/TaskChildren、wrapper和PNG等本地内容继续保留未提交。客户端若缓存旧52项目录，刷新MCP目录；技能可直接用$crawler-script，未显示时重启Codex。
+
+
+## 2026-10-22 crawler-script 大型技能完善
+
+用户批准修复审查发现并完善可调用技能。SDK目录修正app.open的hookReady字段，补充打开/重启/深链与上传回执字段；全部参数显式标明positional_only/positional_or_keyword/keyword_only。13个UI/HOOK直通方法及init.log共14项标注仅位置参数，签名使用/；Python包装的合法关键字和上传record_key的keyword_only保持。编辑器提示与文档显示同源参数/返回字段；未改Android运行库或业务采集流程。
+
+技能主入口按需加载authoring/draft-workflow/device-debug/validation四份说明，MCP同名资源可独立获取，目录共10项资源。旧客户端缺新命令工具时使用资源或随包参考，仍可使用既有草稿工具。修改脚本先读取现有完整草稿，无草稿则固定具体发布version读取全包；snapshot/baseVersion冲突需要比较合并，文件级diff不代替逐行审阅。纯本地候选不要求访问服务/设备。
+
+附带零依赖Python3.12离线AST校验器scripts/validate_package.py与assets/package-template。校验器不导入或执行业务，检查文件/入口/可确定SDK参数与能力、运行库遮蔽，未知依赖/动态行为作警告，拒绝symlink/junction；退出码0无静态错误、1候选错误、2无法校验。模板提供重新定位UI、完整HOOK正文与固定key/数据的有限上传重试；默认入口明确未实现，不自动发布或采集。校验器不是完整Python类型分析或真机验收。
+
+验证：Python3.12和宿主Python的28项隔离回归分别通过；独立review7个误报/调用案例及2个重试取消模拟通过。冷启动技能实际使用生成本地候选，11项mock通过，未调用真实平台或设备。前端SDK10/命令列表6/图形Python14项通过，MCP459项与143组输出Schema通过，官方SDK双协议回环54工具/72命令及10资源通过。未运行task_clear_children_mysql.py，未保存真实业务草稿、发布业务脚本、建立任务、操作设备、更新APK或修改凭据。
+
+上线前只读检查发现真实任务运行中，构建与安装可独立进行，服务端资源待空闲后安全切换；实际部署结果另行记录。保持原Task/Tasks/TaskChildren/事故测试、15行事故记录、wrapper与PNG等未提交修改，不混入本轮提交或正式构建。

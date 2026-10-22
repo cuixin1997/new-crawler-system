@@ -297,6 +297,12 @@ public final class McpProtocolTest {
   var fullTap=map(data(call(registry,reader,"script_command_get",Map.of("id","self.ui.tap"))).get("command"));
   check(Json.write(tap).equals(Json.write(fullTap))&&"self.ui.tap".equals(tap.get("fullName")),"SDK exact ID and full Python name resolve to same documentation");
   check(rows(tap.get("parameters")).stream().anyMatch(parameter->"jitter_px".equals(parameter.get("name"))&&"3".equals(parameter.get("defaultExpression"))&&Boolean.FALSE.equals(parameter.get("required"))),"SDK parameters preserve Python default expression");
+  var clickText=map(data(call(registry,reader,"script_command_get",Map.of("id","ui.click_text"))).get("command"));
+  check(String.valueOf(clickText.get("signature")).endsWith(", /)")&&rows(clickText.get("parameters")).stream().allMatch(p->"positional_only".equals(p.get("kind"))),"JVM parameters expose positional-only contract");
+  var uploadContract=map(data(call(registry,reader,"script_command_get",Map.of("id","tasks.upload"))).get("command"));
+  check(rows(uploadContract.get("parameters")).stream().anyMatch(p->"record_key".equals(p.get("name"))&&"keyword_only".equals(p.get("kind"))),"Python upload retains keyword-only contract");
+  var openContract=map(data(call(registry,reader,"script_command_get",Map.of("id","app.open"))).get("command"));
+  check(map(openContract.get("returnFields")).containsKey("hookReady")&&!Json.write(openContract).contains("hookConfirmed"),"App result exposes actual hookReady field");
   for(String id:sdkIds) {
    var detail=map(data(call(registry,reader,"script_command_get",Map.of("id",id))).get("command"));
    check(detail.keySet().containsAll(List.of("parameters","returns","notes","example","capability")),"SDK complete documentation for "+id);
@@ -382,12 +388,18 @@ public final class McpProtocolTest {
   check(Db.receipts.values().stream().anyMatch(row->row.get("state").equals("pending")),"uncertain receipt retained for reconciliation");
   var resources=registry.handle("resources/list",Map.of(),authenticate(reader));check(!rows(resources.get("resources")).isEmpty(),"resources discoverable");
   var firstResource=rows(resources.get("resources")).get(0);var resource=registry.handle("resources/read",Map.of("uri",firstResource.get("uri")),authenticate(reader));check(!rows(resource.get("contents")).isEmpty(),"resource content available");
-  check(rows(resources.get("resources")).size()==6,"existing four resources plus SDK and skill resources");
+  check(rows(resources.get("resources")).size()==10,"existing resources plus four skill scenario references");
   var sdkResource=registry.handle("resources/read",Map.of("uri","crawler://sdk/commands"),authenticate(reader));
   var sdkResourceRow=rows(sdkResource.get("contents")).get(0);var sdkResourceJson=Json.readMap(String.valueOf(sdkResourceRow.get("text")));
   check("application/json".equals(sdkResourceRow.get("mimeType"))&&sdkPage.get("catalogVersion").equals(sdkResourceJson.get("catalogVersion"))&&rows(sdkResourceJson.get("commands")).size()==72,"SDK resource exposes complete same-version catalog");
   var skillResource=rows(registry.handle("resources/read",Map.of("uri","crawler://skills/crawler-script"),authenticate(reader)).get("contents")).get(0);
   check("text/markdown".equals(skillResource.get("mimeType"))&&String.valueOf(skillResource.get("text")).contains("script_commands_list"),"skill resource provides compiled script workflow");
+  for(String name:List.of("authoring","draft-workflow","device-debug","validation")) {
+   String uri="crawler://skills/crawler-script/"+name;
+   check(rows(resources.get("resources")).stream().anyMatch(r->uri.equals(r.get("uri"))),"scenario reference discoverable: "+name);
+   var reference=rows(registry.handle("resources/read",Map.of("uri",uri),authenticate(reader)).get("contents")).get(0);
+   check("text/markdown".equals(reference.get("mimeType"))&&String.valueOf(reference.get("text")).equals(ScriptSdkData.REFERENCES.get(name)),"scenario reference compiled and complete: "+name);
+  }
   var prompts=registry.handle("prompts/list",Map.of(),authenticate(reader));check(!rows(prompts.get("prompts")).isEmpty(),"workflows discoverable");
   check(rows(prompts.get("prompts")).stream().anyMatch(row->"write_crawler_script".equals(row.get("name"))),"script-writing workflow discoverable");
   var writePrompt=registry.handle("prompts/get",Map.of("name","write_crawler_script","arguments",Map.of("goal","读取测试页面并保存草稿")),authenticate(reader));

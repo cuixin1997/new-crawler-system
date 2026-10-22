@@ -1,0 +1,1845 @@
+{
+  "groups": [
+    {
+      "id": "task",
+      "title": "基础任务",
+      "receiver": "self",
+      "capability": "任务有效期内可用"
+    },
+    {
+      "id": "app",
+      "title": "应用操作",
+      "receiver": "self.app",
+      "capability": "停止 / 重启需要 ROOT"
+    },
+    {
+      "id": "ui",
+      "title": "无障碍",
+      "receiver": "self.ui",
+      "capability": "需要 accessibility 能力及已连接的无障碍服务"
+    },
+    {
+      "id": "hook",
+      "title": "HOOK 镜像",
+      "receiver": "self.hook",
+      "capability": "需要 hook 能力及目标 APP 注入、规则确认"
+    },
+    {
+      "id": "vision",
+      "title": "识图 / OCR",
+      "receiver": "self.vision",
+      "capability": "自动截屏、点击需要 accessibility；识别已有图片无需此能力"
+    },
+    {
+      "id": "tasks",
+      "title": "任务与上传",
+      "receiver": "self.tasks",
+      "capability": "使用当前执行器身份和任务权限"
+    },
+    {
+      "id": "init",
+      "title": "启动初始化",
+      "receiver": "ctx",
+      "capability": "仅 init.py 的 initialize(ctx)；没有任务和界面操作能力"
+    }
+  ],
+  "commands": [
+    {
+      "id": "task.log",
+      "group": "task",
+      "name": "log",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "msg",
+          "name": "msg",
+          "description": "日志内容，会转为字符串。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "None",
+      "description": "写入执行器日志及当前任务日志。",
+      "notes": "",
+      "signature": "self.log(msg)",
+      "snippet": "log(\"${1:消息}\")",
+      "example": "self.log(\"消息\")"
+    },
+    {
+      "id": "task.sleep",
+      "group": "task",
+      "name": "sleep",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "seconds",
+          "name": "seconds",
+          "description": "0~3600 的秒数，可以是小数。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "None",
+      "description": "分段等待；取消或超时会中断等待。",
+      "notes": "",
+      "signature": "self.sleep(seconds)",
+      "snippet": "sleep(${1:1})",
+      "example": "self.sleep(1)"
+    },
+    {
+      "id": "task.timeout_reached",
+      "group": "task",
+      "name": "timeout_reached",
+      "kind": "method",
+      "parameters": [],
+      "returns": "bool",
+      "description": "检查任务是否取消或已经超时。",
+      "notes": "",
+      "signature": "self.timeout_reached()",
+      "snippet": "timeout_reached()",
+      "example": "self.timeout_reached()"
+    },
+    {
+      "id": "task.remaining_seconds",
+      "group": "task",
+      "name": "remaining_seconds",
+      "kind": "method",
+      "parameters": [],
+      "returns": "int",
+      "description": "取得任务剩余秒数。",
+      "notes": "",
+      "signature": "self.remaining_seconds()",
+      "snippet": "remaining_seconds()",
+      "example": "self.remaining_seconds()"
+    },
+    {
+      "id": "task.progress",
+      "group": "task",
+      "name": "progress",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "stage",
+          "name": "stage",
+          "description": "当前阶段：preparing / search / note / user / parsing / uploading / details / cooldown / finishing。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "scrolls=0",
+          "name": "scrolls",
+          "description": "本轮累计真实滑动次数，0~1000000000。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "records=0",
+          "name": "records",
+          "description": "本轮累计采集记录数，0~1000000000。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "None",
+      "description": "上报真实业务进度。",
+      "notes": "计数按本轮累计最大值记录；相同计数、阶段变化、日志或心跳不会延长租期。旧运行上下文未提供 reportProgress 时不执行上报。",
+      "signature": "self.progress(stage, scrolls=0, records=0)",
+      "snippet": "progress(\"${1:search}\", scrolls=${2:0}, records=${3:0})",
+      "example": "self.progress(\"search\", scrolls=0, records=0)"
+    },
+    {
+      "id": "task.spawn_child",
+      "group": "task",
+      "name": "spawn_child",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "name=\"\"",
+          "name": "name",
+          "description": "子任务名称。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "params=None",
+          "name": "params",
+          "description": "子任务参数 dict；None 使用空对象。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "biz_code=\"\"",
+          "name": "biz_code",
+          "description": "业务编码；空字符串的默认含义见命令说明。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "interval_seconds=0",
+          "name": "interval_seconds",
+          "description": "重复执行间隔秒数；0 为一次性任务。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "int：新任务 ID",
+      "description": "申报相邻下一级任务，最多到二级。",
+      "notes": "通用派生接口；不会自动添加“来源任务成功后才可执行”的依赖。需要资源去重与来源成功依赖时使用 tasks.create_detail。",
+      "signature": "self.spawn_child(name=\"\", params=None, biz_code=\"\", interval_seconds=0)",
+      "snippet": "spawn_child(name=\"${1:子任务}\", params={\"action\": \"${2:detail}\"})",
+      "example": "self.spawn_child(name=\"子任务\", params={\"action\": \"detail\"})"
+    },
+    {
+      "id": "task.setup",
+      "group": "task",
+      "name": "setup",
+      "kind": "method",
+      "parameters": [],
+      "returns": "None",
+      "description": "可选：重写此方法，完成每次任务的准备。",
+      "notes": "由运行器在 run 前调用；进程 / 包版本初始化写在 init.py。",
+      "signature": "self.setup()",
+      "snippet": "setup()",
+      "example": "self.setup()"
+    },
+    {
+      "id": "task.run",
+      "group": "task",
+      "name": "run",
+      "kind": "method",
+      "parameters": [],
+      "returns": "任意可序列化的任务结果",
+      "description": "任务主体，业务类必须重写。",
+      "notes": "结束返回值会转为结果摘要；原生上报只保留有限长度，不用于上传完整采集数据。",
+      "signature": "self.run()",
+      "snippet": "run()",
+      "example": "self.run()"
+    },
+    {
+      "id": "task.teardown",
+      "group": "task",
+      "name": "teardown",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "error=None",
+          "name": "error",
+          "description": "兼容保留参数；当前运行器调用 teardown()，不会自动传入异常。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "None",
+      "description": "可选：重写此方法，清理单次任务。",
+      "notes": "setup / run 抛错也会进入 teardown。",
+      "signature": "self.teardown(error=None)",
+      "snippet": "teardown()",
+      "example": "self.teardown()"
+    },
+    {
+      "id": "task.params",
+      "group": "task",
+      "name": "params",
+      "kind": "property",
+      "parameters": [],
+      "returns": "dict",
+      "description": "当前任务参数。",
+      "notes": "",
+      "signature": "self.params",
+      "snippet": "params",
+      "example": "keyword = self.params.get(\"keyword\", \"\")"
+    },
+    {
+      "id": "task.task_id",
+      "group": "task",
+      "name": "task_id",
+      "kind": "property",
+      "parameters": [],
+      "returns": "int",
+      "description": "当前任务编号。",
+      "notes": "",
+      "signature": "self.task_id",
+      "snippet": "task_id",
+      "example": "self.task_id"
+    },
+    {
+      "id": "task.run_count",
+      "group": "task",
+      "name": "run_count",
+      "kind": "property",
+      "parameters": [],
+      "returns": "int",
+      "description": "当前执行轮次；缺失或为 0 时上传与详情创建会被拒绝。",
+      "notes": "",
+      "signature": "self.run_count",
+      "snippet": "run_count",
+      "example": "self.run_count"
+    },
+    {
+      "id": "task.level",
+      "group": "task",
+      "name": "level",
+      "kind": "property",
+      "parameters": [],
+      "returns": "int",
+      "description": "0 跟任务、1 一级、2 二级；未知为 -1。",
+      "notes": "",
+      "signature": "self.level",
+      "snippet": "level",
+      "example": "self.level"
+    },
+    {
+      "id": "task.parent_task_id",
+      "group": "task",
+      "name": "parent_task_id",
+      "kind": "property",
+      "parameters": [],
+      "returns": "int",
+      "description": "上级任务编号；跟任务为 0。",
+      "notes": "",
+      "signature": "self.parent_task_id",
+      "snippet": "parent_task_id",
+      "example": "self.parent_task_id"
+    },
+    {
+      "id": "task.biz_code",
+      "group": "task",
+      "name": "biz_code",
+      "kind": "property",
+      "parameters": [],
+      "returns": "str",
+      "description": "当前业务编码。",
+      "notes": "",
+      "signature": "self.biz_code",
+      "snippet": "biz_code",
+      "example": "self.biz_code"
+    },
+    {
+      "id": "task.timeout_seconds",
+      "group": "task",
+      "name": "timeout_seconds",
+      "kind": "property",
+      "parameters": [],
+      "returns": "int",
+      "description": "本次任务超时秒数。",
+      "notes": "",
+      "signature": "self.timeout_seconds",
+      "snippet": "timeout_seconds",
+      "example": "self.timeout_seconds"
+    },
+    {
+      "id": "task.name",
+      "group": "task",
+      "name": "name",
+      "kind": "property",
+      "parameters": [],
+      "returns": "str",
+      "description": "业务任务类的名称，可在子类中覆盖。",
+      "notes": "",
+      "signature": "self.name",
+      "snippet": "name",
+      "example": "self.name"
+    },
+    {
+      "id": "task.ctx",
+      "group": "task",
+      "name": "ctx",
+      "kind": "property",
+      "parameters": [],
+      "returns": "RunContext",
+      "description": "底层运行上下文；日常脚本优先使用 BaseTask 和各能力门面。",
+      "notes": "",
+      "signature": "self.ctx",
+      "snippet": "ctx",
+      "example": "self.ctx"
+    },
+    {
+      "id": "task.ui",
+      "group": "task",
+      "name": "ui",
+      "kind": "property",
+      "parameters": [],
+      "returns": "能力对象",
+      "description": "需要 accessibility 能力及已连接的无障碍服务",
+      "notes": "",
+      "signature": "self.ui",
+      "snippet": "ui",
+      "example": "self.ui"
+    },
+    {
+      "id": "task.hook",
+      "group": "task",
+      "name": "hook",
+      "kind": "property",
+      "parameters": [],
+      "returns": "能力对象",
+      "description": "需要 hook 能力及目标 APP 注入、规则确认",
+      "notes": "",
+      "signature": "self.hook",
+      "snippet": "hook",
+      "example": "self.hook"
+    },
+    {
+      "id": "task.app",
+      "group": "task",
+      "name": "app",
+      "kind": "property",
+      "parameters": [],
+      "returns": "能力对象",
+      "description": "停止 / 重启需要 ROOT",
+      "notes": "",
+      "signature": "self.app",
+      "snippet": "app",
+      "example": "self.app"
+    },
+    {
+      "id": "task.vision",
+      "group": "task",
+      "name": "vision",
+      "kind": "property",
+      "parameters": [],
+      "returns": "能力对象",
+      "description": "自动截屏、点击需要 accessibility；识别已有图片无需此能力",
+      "notes": "",
+      "signature": "self.vision",
+      "snippet": "vision",
+      "example": "self.vision"
+    },
+    {
+      "id": "task.tasks",
+      "group": "task",
+      "name": "tasks",
+      "kind": "property",
+      "parameters": [],
+      "returns": "能力对象",
+      "description": "使用当前执行器身份和任务权限",
+      "notes": "",
+      "signature": "self.tasks",
+      "snippet": "tasks",
+      "example": "self.tasks"
+    },
+    {
+      "id": "app.open",
+      "group": "app",
+      "name": "open",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "timeout=15",
+          "name": "timeout",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict",
+      "description": "请求打开应用并返回前台 / HOOK 确认状态。",
+      "notes": "检查 foregroundConfirmed 和 hookReady 等返回字段；请求被接受不等于业务页就绪。失败抛 RuntimeError。 hookReady 为 True 表示目标 HOOK 已确认，None 表示本次未检查；原生 False 属于失败结果，Python 门面会抛 RuntimeError。",
+      "signature": "self.app.open(package_name, timeout=15)",
+      "snippet": "open(\"${1:com.example.app}\")",
+      "example": "self.app.open(\"com.example.app\")",
+      "returnFields": {
+        "ok": "bool：Python 门面成功返回时为 True；原生失败结果会转为 RuntimeError。",
+        "code": "str：原生命令结果码，例如 OPENED 或 REQUESTED；失败码由 RuntimeError 报告。",
+        "message": "str：原生命令的结果说明。",
+        "package": "str：本次请求的目标应用包名。",
+        "requestAccepted": "bool：启动或深链请求已发出，不表示目标业务页面已经就绪。",
+        "foregroundConfirmed": "bool：True 表示已确认目标应用在前台；False 表示未确认，不表示业务页面状态。",
+        "hookReady": "bool | None：True 表示目标 HOOK 已确认；False 是原生未就绪的失败结果，Python 门面会抛 RuntimeError；None 表示本次未检查目标 HOOK，不能当作已就绪。"
+      }
+    },
+    {
+      "id": "app.stop",
+      "group": "app",
+      "name": "stop",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "timeout=10",
+          "name": "timeout",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict",
+      "description": "通过 ROOT 强停应用，检查系统强停标志，不清除应用数据。",
+      "notes": "",
+      "signature": "self.app.stop(package_name, timeout=10)",
+      "snippet": "stop(\"${1:com.example.app}\")",
+      "example": "self.app.stop(\"com.example.app\")"
+    },
+    {
+      "id": "app.restart",
+      "group": "app",
+      "name": "restart",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "timeout=20",
+          "name": "timeout",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict",
+      "description": "在同一次总超时内强停再打开应用。",
+      "notes": "hookReady 为 True 表示目标 HOOK 已确认，None 表示本次未检查；原生 False 属于失败结果，Python 门面会抛 RuntimeError。",
+      "signature": "self.app.restart(package_name, timeout=20)",
+      "snippet": "restart(\"${1:com.example.app}\")",
+      "example": "self.app.restart(\"com.example.app\")",
+      "returnFields": {
+        "ok": "bool：Python 门面成功返回时为 True；原生失败结果会转为 RuntimeError。",
+        "code": "str：原生命令结果码，例如 OPENED 或 REQUESTED；失败码由 RuntimeError 报告。",
+        "message": "str：原生命令的结果说明。",
+        "package": "str：本次请求的目标应用包名。",
+        "requestAccepted": "bool：启动或深链请求已发出，不表示目标业务页面已经就绪。",
+        "foregroundConfirmed": "bool：True 表示已确认目标应用在前台；False 表示未确认，不表示业务页面状态。",
+        "hookReady": "bool | None：True 表示目标 HOOK 已确认；False 是原生未就绪的失败结果，Python 门面会抛 RuntimeError；None 表示本次未检查目标 HOOK，不能当作已就绪。",
+        "stoppedConfirmed": "bool：成功重启结果为 True，已在打开应用前确认系统强停标志。",
+        "stopEvidence": "str：成功重启的停止证据为 packageStoppedFlag。"
+      }
+    },
+    {
+      "id": "app.open_url",
+      "group": "app",
+      "name": "open_url",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "url",
+          "name": "url",
+          "description": "交给指定应用处理的链接。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "timeout=15",
+          "name": "timeout",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict",
+      "description": "通过指定应用打开链接。",
+      "notes": "仍须自行判断是否进入目标业务页面。 hookReady 为 True 表示目标 HOOK 已确认，None 表示本次未检查；原生 False 属于失败结果，Python 门面会抛 RuntimeError。",
+      "signature": "self.app.open_url(package_name, url, timeout=15)",
+      "snippet": "open_url(\"${1:com.example.app}\", \"${2:scheme://path}\")",
+      "example": "self.app.open_url(\"com.example.app\", \"scheme://path\")",
+      "returnFields": {
+        "ok": "bool：Python 门面成功返回时为 True；原生失败结果会转为 RuntimeError。",
+        "code": "str：原生命令结果码，例如 OPENED 或 REQUESTED；失败码由 RuntimeError 报告。",
+        "message": "str：原生命令的结果说明。",
+        "package": "str：本次请求的目标应用包名。",
+        "requestAccepted": "bool：启动或深链请求已发出，不表示目标业务页面已经就绪。",
+        "foregroundConfirmed": "bool：True 表示已确认目标应用在前台；False 表示未确认，不表示业务页面状态。",
+        "hookReady": "bool | None：True 表示目标 HOOK 已确认；False 是原生未就绪的失败结果，Python 门面会抛 RuntimeError；None 表示本次未检查目标 HOOK，不能当作已就绪。",
+        "businessPageConfirmed": "bool：固定为 False；启动和前台确认不证明已经进入目标业务页面。"
+      }
+    },
+    {
+      "id": "app.is_installed",
+      "group": "app",
+      "name": "is_installed",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "查询当前 Android 用户是否安装应用。",
+      "notes": "",
+      "signature": "self.app.is_installed(package_name)",
+      "snippet": "is_installed(\"${1:com.example.app}\")",
+      "example": "self.app.is_installed(\"com.example.app\")"
+    },
+    {
+      "id": "app.foreground_package",
+      "group": "app",
+      "name": "foreground_package",
+      "kind": "method",
+      "parameters": [],
+      "returns": "str",
+      "description": "读取无障碍活动窗口包名，无法确认或未连接时为空字符串。",
+      "notes": "",
+      "signature": "self.app.foreground_package()",
+      "snippet": "foreground_package()",
+      "example": "self.app.foreground_package()"
+    },
+    {
+      "id": "app.wait_foreground",
+      "group": "app",
+      "name": "wait_foreground",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "timeout=15",
+          "name": "timeout",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "等待指定应用成为无障碍活动窗口；超时返回 False。",
+      "notes": "",
+      "signature": "self.app.wait_foreground(package_name, timeout=15)",
+      "snippet": "wait_foreground(\"${1:com.example.app}\")",
+      "example": "self.app.wait_foreground(\"com.example.app\")"
+    },
+    {
+      "id": "app.info",
+      "group": "app",
+      "name": "info",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict",
+      "description": "查询应用信息，未安装时 installed=False。",
+      "notes": "",
+      "signature": "self.app.info(package_name)",
+      "snippet": "info(\"${1:com.example.app}\")",
+      "example": "self.app.info(\"com.example.app\")"
+    },
+    {
+      "id": "ui.find_all",
+      "group": "ui",
+      "name": "find_all",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "selector",
+          "name": "selector",
+          "description": "控件选择器 dict，可组合 text / text_contains / id / desc / desc_contains / class_name，以及 editable / enabled / selected / clickable / visible 布尔条件。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "list[dict]",
+      "description": "返回匹配控件列表。",
+      "notes": "",
+      "signature": "self.ui.find_all(selector)",
+      "snippet": "find_all({\"text\": \"${1:文本}\"})",
+      "example": "self.ui.find_all({\"text\": \"文本\"})"
+    },
+    {
+      "id": "ui.wait_for",
+      "group": "ui",
+      "name": "wait_for",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "selector",
+          "name": "selector",
+          "description": "控件选择器 dict，可组合 text / text_contains / id / desc / desc_contains / class_name，以及 editable / enabled / selected / clickable / visible 布尔条件。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "timeout=10",
+          "name": "timeout",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict | None",
+      "description": "等待匹配控件；超时返回 None。",
+      "notes": "",
+      "signature": "self.ui.wait_for(selector, timeout=10)",
+      "snippet": "wait_for({\"text\": \"${1:文本}\"}, timeout=${2:10})",
+      "example": "self.ui.wait_for({\"text\": \"文本\"}, timeout=10)"
+    },
+    {
+      "id": "ui.set_text",
+      "group": "ui",
+      "name": "set_text",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "selector",
+          "name": "selector",
+          "description": "控件选择器 dict，可组合 text / text_contains / id / desc / desc_contains / class_name，以及 editable / enabled / selected / clickable / visible 布尔条件。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "value",
+          "name": "value",
+          "description": "输入内容，转成字符串。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "给匹配的可编辑控件输入文本。",
+      "notes": "",
+      "signature": "self.ui.set_text(selector, value, index=0)",
+      "snippet": "set_text({\"editable\": True}, \"${1:内容}\")",
+      "example": "self.ui.set_text({\"editable\": True}, \"内容\")"
+    },
+    {
+      "id": "ui.click_center",
+      "group": "ui",
+      "name": "click_center",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "selector",
+          "name": "selector",
+          "description": "控件选择器 dict，可组合 text / text_contains / id / desc / desc_contains / class_name，以及 editable / enabled / selected / clickable / visible 布尔条件。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "在匹配控件中心附近执行真实触屏点击。",
+      "notes": "任务取消、超时、账号变化或额度限制可能阻止动作并抛错；动作返回成功不代表业务页面已加载或采集已到底。",
+      "signature": "self.ui.click_center(selector, index=0, jitter_px=3)",
+      "snippet": "click_center({\"text\": \"${1:文本}\"})",
+      "example": "self.ui.click_center({\"text\": \"文本\"})"
+    },
+    {
+      "id": "ui.tap",
+      "group": "ui",
+      "name": "tap",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "x",
+          "name": "x",
+          "description": "屏幕像素横坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "y",
+          "name": "y",
+          "description": "屏幕像素纵坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "按屏幕像素坐标点击。",
+      "notes": "任务取消、超时、账号变化或额度限制可能阻止动作并抛错；动作返回成功不代表业务页面已加载或采集已到底。",
+      "signature": "self.ui.tap(x, y, jitter_px=3)",
+      "snippet": "tap(${1:100}, ${2:200})",
+      "example": "self.ui.tap(100, 200)"
+    },
+    {
+      "id": "ui.swipe",
+      "group": "ui",
+      "name": "swipe",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "x1",
+          "name": "x1",
+          "description": "起点横坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "y1",
+          "name": "y1",
+          "description": "起点纵坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "x2",
+          "name": "x2",
+          "description": "终点横坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "y2",
+          "name": "y2",
+          "description": "终点纵坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "duration_ms=300",
+          "name": "duration_ms",
+          "description": "手势持续毫秒数。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "执行真实滑动并等待手势完成。",
+      "notes": "任务取消、超时、账号变化或额度限制可能阻止动作并抛错；动作返回成功不代表业务页面已加载或采集已到底。",
+      "signature": "self.ui.swipe(x1, y1, x2, y2, duration_ms=300, jitter_px=3)",
+      "snippet": "swipe(${1:500}, ${2:1500}, ${3:500}, ${4:500})",
+      "example": "self.ui.swipe(500, 1500, 500, 500)"
+    },
+    {
+      "id": "ui.long_press",
+      "group": "ui",
+      "name": "long_press",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "x",
+          "name": "x",
+          "description": "屏幕像素横坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "y",
+          "name": "y",
+          "description": "屏幕像素纵坐标。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "duration_ms=600",
+          "name": "duration_ms",
+          "description": "长按毫秒数。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "执行真实触屏长按。",
+      "notes": "",
+      "signature": "self.ui.long_press(x, y, duration_ms=600, jitter_px=3)",
+      "snippet": "long_press(${1:100}, ${2:200})",
+      "example": "self.ui.long_press(100, 200)"
+    },
+    {
+      "id": "ui.click_text",
+      "group": "ui",
+      "name": "click_text",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "text",
+          "name": "text",
+          "description": "待匹配或输入的字符串。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "contains=False",
+          "name": "contains",
+          "description": "True 表示包含匹配，False 表示精确匹配。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "按控件文本点击。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.click_text(text, contains=False, index=0, jitter_px=3, /)",
+      "snippet": "click_text(\"${1:文本}\")",
+      "example": "self.ui.click_text(\"文本\")"
+    },
+    {
+      "id": "ui.click_id",
+      "group": "ui",
+      "name": "click_id",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "viewId",
+          "name": "viewId",
+          "description": "完整资源 ID，如 com.example.app:id/search。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "按资源 ID 点击控件。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.click_id(viewId, index=0, jitter_px=3, /)",
+      "snippet": "click_id(\"${1:com.example.app:id/search}\")",
+      "example": "self.ui.click_id(\"com.example.app:id/search\")"
+    },
+    {
+      "id": "ui.click_desc",
+      "group": "ui",
+      "name": "click_desc",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "desc",
+          "name": "desc",
+          "description": "控件内容描述。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "contains=False",
+          "name": "contains",
+          "description": "True 表示包含匹配，False 表示精确匹配。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "按内容描述点击。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.click_desc(desc, contains=False, index=0, jitter_px=3, /)",
+      "snippet": "click_desc(\"${1:描述}\")",
+      "example": "self.ui.click_desc(\"描述\")"
+    },
+    {
+      "id": "ui.set_text_by_id",
+      "group": "ui",
+      "name": "set_text_by_id",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "viewId",
+          "name": "viewId",
+          "description": "控件的完整资源 ID。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "value",
+          "name": "value",
+          "description": "待输入文本。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "按资源 ID 输入。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.set_text_by_id(viewId, value, index=0, /)",
+      "snippet": "set_text_by_id(\"${1:com.example.app:id/input}\", \"${2:内容}\")",
+      "example": "self.ui.set_text_by_id(\"com.example.app:id/input\", \"内容\")"
+    },
+    {
+      "id": "ui.set_text_by_text",
+      "group": "ui",
+      "name": "set_text_by_text",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "text",
+          "name": "text",
+          "description": "待匹配或输入的字符串。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "value",
+          "name": "value",
+          "description": "待输入文本。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "contains=False",
+          "name": "contains",
+          "description": "True 表示包含匹配，False 表示精确匹配。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "按原有文本定位后输入。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.set_text_by_text(text, value, contains=False, index=0, /)",
+      "snippet": "set_text_by_text(\"${1:提示文本}\", \"${2:内容}\")",
+      "example": "self.ui.set_text_by_text(\"提示文本\", \"内容\")"
+    },
+    {
+      "id": "ui.wait_text",
+      "group": "ui",
+      "name": "wait_text",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "text",
+          "name": "text",
+          "description": "待匹配或输入的字符串。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "timeoutSeconds=10",
+          "name": "timeoutSeconds",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "等待包含指定文本的控件出现；超时返回 False。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.wait_text(text, timeoutSeconds=10, /)",
+      "snippet": "wait_text(\"${1:文本}\", ${2:10})",
+      "example": "self.ui.wait_text(\"文本\", 10)"
+    },
+    {
+      "id": "ui.wait_gone_text",
+      "group": "ui",
+      "name": "wait_gone_text",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "text",
+          "name": "text",
+          "description": "待匹配或输入的字符串。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "timeoutSeconds=10",
+          "name": "timeoutSeconds",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "等待包含指定文本的控件消失；超时返回 False。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.wait_gone_text(text, timeoutSeconds=10, /)",
+      "snippet": "wait_gone_text(\"${1:加载中}\", ${2:10})",
+      "example": "self.ui.wait_gone_text(\"加载中\", 10)"
+    },
+    {
+      "id": "ui.scroll_down",
+      "group": "ui",
+      "name": "scroll_down",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "在可见纵向容器内向下滑动；无法定位容器时使用屏幕中部。",
+      "notes": "返回 False 或界面不变都不能单独作为“采集到底”的证明。",
+      "signature": "self.ui.scroll_down(jitter_px=3)",
+      "snippet": "scroll_down()",
+      "example": "self.ui.scroll_down()"
+    },
+    {
+      "id": "ui.scroll_up",
+      "group": "ui",
+      "name": "scroll_up",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "在可见纵向容器内向上滑动。",
+      "notes": "",
+      "signature": "self.ui.scroll_up(jitter_px=3)",
+      "snippet": "scroll_up()",
+      "example": "self.ui.scroll_up()"
+    },
+    {
+      "id": "ui.back",
+      "group": "ui",
+      "name": "back",
+      "kind": "method",
+      "parameters": [],
+      "returns": "None",
+      "description": "执行系统返回键。",
+      "notes": "",
+      "signature": "self.ui.back()",
+      "snippet": "back()",
+      "example": "self.ui.back()"
+    },
+    {
+      "id": "ui.home",
+      "group": "ui",
+      "name": "home",
+      "kind": "method",
+      "parameters": [],
+      "returns": "None",
+      "description": "回到桌面。",
+      "notes": "",
+      "signature": "self.ui.home()",
+      "snippet": "home()",
+      "example": "self.ui.home()"
+    },
+    {
+      "id": "ui.dump",
+      "group": "ui",
+      "name": "dump",
+      "kind": "method",
+      "parameters": [],
+      "returns": "str：JSON 数组",
+      "description": "导出可见节点，需要 json.loads 转换后遍历。",
+      "notes": "例如 nodes = json.loads(self.ui.dump())；文件顶部需 import json。",
+      "signature": "self.ui.dump()",
+      "snippet": "dump()",
+      "example": "self.ui.dump()"
+    },
+    {
+      "id": "ui.screenshot",
+      "group": "ui",
+      "name": "screenshot",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "name=\"\"",
+          "name": "name",
+          "description": "可选截图名称；空字符串自动生成。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "str：图片路径",
+      "description": "将 PNG 截图保存到应用私有目录并返回路径。",
+      "notes": "需要 Android 11+；系统截图频率限制会在 5 秒预算内重试。 此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.screenshot(name=\"\", /)",
+      "snippet": "screenshot()",
+      "example": "self.ui.screenshot()"
+    },
+    {
+      "id": "ui.launch_app",
+      "group": "ui",
+      "name": "launch_app",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "package_name",
+          "name": "package_name",
+          "description": "已安装应用的完整包名，如 com.example.app。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "兼容接口：打开应用的桌面入口。",
+      "notes": "新脚本也可以使用 self.app.open 取得更详细的状态。 此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.launch_app(package_name, /)",
+      "snippet": "launch_app(\"${1:com.example.app}\")",
+      "example": "self.ui.launch_app(\"com.example.app\")"
+    },
+    {
+      "id": "ui.open_xhs_deeplink",
+      "group": "ui",
+      "name": "open_xhs_deeplink",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "url",
+          "name": "url",
+          "description": "仅支持 xhsdiscover://item/<id> 或 xhsdiscover://user/<id>。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool",
+      "description": "兼容接口：交给小红书打开笔记或用户页。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.ui.open_xhs_deeplink(url, /)",
+      "snippet": "open_xhs_deeplink(\"xhsdiscover://item/${1:笔记ID}\")",
+      "example": "self.ui.open_xhs_deeplink(\"xhsdiscover://item/笔记ID\")"
+    },
+    {
+      "id": "ui.foreground_package",
+      "group": "ui",
+      "name": "foreground_package",
+      "kind": "method",
+      "parameters": [],
+      "returns": "str",
+      "description": "获取当前无障碍活动窗口包名；切换期间可能为空。",
+      "notes": "",
+      "signature": "self.ui.foreground_package()",
+      "snippet": "foreground_package()",
+      "example": "self.ui.foreground_package()"
+    },
+    {
+      "id": "hook.poll",
+      "group": "hook",
+      "name": "poll",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "host=\"\"",
+          "name": "host",
+          "description": "主机过滤；空字符串不限。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "path=\"\"",
+          "name": "path",
+          "description": "接口路径过滤；空字符串不限。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "timeout=3",
+          "name": "timeout",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict | None",
+      "description": "消费一条匹配镜像；正常等待超时返回 None。",
+      "notes": "",
+      "signature": "self.hook.poll(host=\"\", path=\"\", timeout=3)",
+      "snippet": "poll(\"${1:}\", \"${2:/api/items}\", timeout=${3:3})",
+      "example": "self.hook.poll(\"\", \"/api/items\", timeout=3)"
+    },
+    {
+      "id": "hook.wait",
+      "group": "hook",
+      "name": "wait",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "host=\"\"",
+          "name": "host",
+          "description": "主机过滤；空字符串不限。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "path=\"\"",
+          "name": "path",
+          "description": "路径过滤；空字符串不限。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "timeout_seconds=15",
+          "name": "timeout_seconds",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "str：JSON",
+      "description": "消费一条镜像并返回 JSON 字符串；超时抛错。",
+      "notes": "需要 json.loads 转换；通常优先使用 poll 直接取得 dict。 此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.hook.wait(host=\"\", path=\"\", timeout_seconds=15, /)",
+      "snippet": "wait(\"${1:}\", \"${2:/api/items}\", ${3:15})",
+      "example": "self.hook.wait(\"\", \"/api/items\", 15)"
+    },
+    {
+      "id": "hook.latest",
+      "group": "hook",
+      "name": "latest",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "host=\"\"",
+          "name": "host",
+          "description": "主机过滤。",
+          "kind": "positional_only"
+        },
+        {
+          "label": "path=\"\"",
+          "name": "path",
+          "description": "路径过滤。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "str：JSON | None",
+      "description": "查看最新一条镜像，不消费。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.hook.latest(host=\"\", path=\"\", /)",
+      "snippet": "latest()",
+      "example": "self.hook.latest()"
+    },
+    {
+      "id": "hook.clear",
+      "group": "hook",
+      "name": "clear",
+      "kind": "method",
+      "parameters": [],
+      "returns": "None",
+      "description": "清空当前目标 APP 的旧镜像缓冲。",
+      "notes": "",
+      "signature": "self.hook.clear()",
+      "snippet": "clear()",
+      "example": "self.hook.clear()"
+    },
+    {
+      "id": "hook.stats",
+      "group": "hook",
+      "name": "stats",
+      "kind": "method",
+      "parameters": [],
+      "returns": "str：JSON",
+      "description": "查看接收、规则就绪、缓冲及丢弃计数。",
+      "notes": "可用 json.loads 转换；接收通道启动不代表真实采集成功。",
+      "signature": "self.hook.stats()",
+      "snippet": "stats()",
+      "example": "self.hook.stats()"
+    },
+    {
+      "id": "hook.await_ready",
+      "group": "hook",
+      "name": "await_ready",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "timeout_seconds=15",
+          "name": "timeout_seconds",
+          "description": "等待秒数；同时受当前任务剩余时间限制。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "bool：成功为 True",
+      "description": "等待目标 APP 确认当前 HOOK 规则；未就绪超时会抛错。",
+      "notes": "此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "self.hook.await_ready(timeout_seconds=15, /)",
+      "snippet": "await_ready(${1:15})",
+      "example": "self.hook.await_ready(15)"
+    },
+    {
+      "id": "vision.find_image",
+      "group": "vision",
+      "name": "find_image",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "template",
+          "name": "template",
+          "description": "模板图片路径，也支持含 image_base64 的 PNG 模板 JSON；相对当前脚本版本目录。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "threshold=0.9",
+          "name": "threshold",
+          "description": "模板匹配阈值，0~1；要求相同像素尺寸，不自动缩放。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "region=None",
+          "name": "region",
+          "description": "可选截图像素区域 dict：left / top / right / bottom；right、bottom 为排他边界。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "screenshot_path=None",
+          "name": "screenshot_path",
+          "description": "已有图片路径；None 自动截屏。相对路径以当前脚本版本目录为基准。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict | None",
+      "description": "按模板在图片中查找，返回 bounds / x / y / score；未找到返回 None。",
+      "notes": "",
+      "signature": "self.vision.find_image(template, threshold=0.9, region=None, screenshot_path=None)",
+      "snippet": "find_image(\"${1:images/button.png}\", threshold=${2:0.9})",
+      "example": "self.vision.find_image(\"images/button.png\", threshold=0.9)"
+    },
+    {
+      "id": "vision.click_image",
+      "group": "vision",
+      "name": "click_image",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "template",
+          "name": "template",
+          "description": "模板图片路径，也支持含 image_base64 的 PNG 模板 JSON；相对当前脚本版本目录。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "threshold=0.9",
+          "name": "threshold",
+          "description": "模板匹配阈值，0~1；要求相同像素尺寸，不自动缩放。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "region=None",
+          "name": "region",
+          "description": "可选截图像素区域 dict：left / top / right / bottom；right、bottom 为排他边界。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "在当前屏幕找图并点击匹配区域，未找到返回 False。",
+      "notes": "",
+      "signature": "self.vision.click_image(template, threshold=0.9, region=None, jitter_px=3)",
+      "snippet": "click_image(\"${1:images/button.png}\", threshold=${2:0.9})",
+      "example": "self.vision.click_image(\"images/button.png\", threshold=0.9)"
+    },
+    {
+      "id": "vision.ocr",
+      "group": "vision",
+      "name": "ocr",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "screenshot_path=None",
+          "name": "screenshot_path",
+          "description": "已有图片路径；None 自动截屏。相对路径以当前脚本版本目录为基准。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "region=None",
+          "name": "region",
+          "description": "可选截图像素区域 dict：left / top / right / bottom；right、bottom 为排他边界。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict",
+      "description": "本地识别中文和拉丁文字，返回 text / blocks / width / height 等信息。",
+      "notes": "",
+      "signature": "self.vision.ocr(screenshot_path=None, region=None)",
+      "snippet": "ocr()",
+      "example": "self.vision.ocr()"
+    },
+    {
+      "id": "vision.find_text",
+      "group": "vision",
+      "name": "find_text",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "text",
+          "name": "text",
+          "description": "待匹配或输入的字符串。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "contains=False",
+          "name": "contains",
+          "description": "True 表示包含匹配，False 表示精确匹配。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "region=None",
+          "name": "region",
+          "description": "可选截图像素区域 dict：left / top / right / bottom；right、bottom 为排他边界。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "screenshot_path=None",
+          "name": "screenshot_path",
+          "description": "已有图片路径；None 自动截屏。相对路径以当前脚本版本目录为基准。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict | None",
+      "description": "通过 OCR 查找文字及像素位置，未找到返回 None。",
+      "notes": "",
+      "signature": "self.vision.find_text(text, contains=False, index=0, region=None, screenshot_path=None)",
+      "snippet": "find_text(\"${1:文本}\", contains=${2:False})",
+      "example": "self.vision.find_text(\"文本\", contains=False)"
+    },
+    {
+      "id": "vision.click_text",
+      "group": "vision",
+      "name": "click_text",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "text",
+          "name": "text",
+          "description": "待匹配或输入的字符串。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "contains=False",
+          "name": "contains",
+          "description": "True 表示包含匹配，False 表示精确匹配。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "index=0",
+          "name": "index",
+          "description": "同类匹配的序号，从 0 开始。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "region=None",
+          "name": "region",
+          "description": "可选截图像素区域 dict：left / top / right / bottom；right、bottom 为排他边界。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "jitter_px=3",
+          "name": "jitter_px",
+          "description": "点击 / 手势的像素扰动半径，0 关闭；无障碍手势范围为 0~64。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "bool",
+      "description": "在当前屏幕 OCR 找到文字后点击；未找到返回 False。",
+      "notes": "",
+      "signature": "self.vision.click_text(text, contains=False, index=0, region=None, jitter_px=3)",
+      "snippet": "click_text(\"${1:文本}\", contains=${2:False})",
+      "example": "self.vision.click_text(\"文本\", contains=False)"
+    },
+    {
+      "id": "tasks.list",
+      "group": "tasks",
+      "name": "list",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "biz_code=\"\"",
+          "name": "biz_code",
+          "description": "业务编码；空字符串的默认含义见命令说明。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "level=None",
+          "name": "level",
+          "description": "None 表示全部级别；0 跟任务、1 一级、2 二级。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "status=\"\"",
+          "name": "status",
+          "description": "pending / running / success / fail；空字符串不限状态。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "cursor=0",
+          "name": "cursor",
+          "description": "上一页返回的 nextCursor，首次从 0 开始。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "limit=100",
+          "name": "limit",
+          "description": "每页数量，1~100。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict：items / nextCursor / hasMore",
+      "description": "查询一页授权任务；空业务编码使用当前业务。",
+      "notes": "",
+      "signature": "self.tasks.list(biz_code=\"\", level=None, status=\"\", cursor=0, limit=100)",
+      "snippet": "list(biz_code=\"${1:}\", level=${2:None})",
+      "example": "self.tasks.list(biz_code=\"\", level=None)"
+    },
+    {
+      "id": "tasks.iter",
+      "group": "tasks",
+      "name": "iter",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "biz_code=\"\"",
+          "name": "biz_code",
+          "description": "业务编码；空字符串的默认含义见命令说明。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "level=None",
+          "name": "level",
+          "description": "None 表示全部级别；0 跟任务、1 一级、2 二级。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "status=\"\"",
+          "name": "status",
+          "description": "pending / running / success / fail；空字符串不限状态。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "cursor=0",
+          "name": "cursor",
+          "description": "上一页返回的 nextCursor，首次从 0 开始。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "limit=100",
+          "name": "limit",
+          "description": "每页数量，1~100。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "任务 dict 的迭代器",
+      "description": "逐页遍历匹配任务，自动检查游标是否前进。",
+      "notes": "",
+      "signature": "self.tasks.iter(biz_code=\"\", level=None, status=\"\", cursor=0, limit=100)",
+      "snippet": "iter(biz_code=\"${1:}\", level=${2:None})",
+      "example": "self.tasks.iter(biz_code=\"\", level=None)"
+    },
+    {
+      "id": "tasks.create_detail",
+      "group": "tasks",
+      "name": "create_detail",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "detail_id",
+          "name": "detail_id",
+          "description": "必填详情资源 ID，最长 256 字。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "parent_id=None",
+          "name": "parent_id",
+          "description": "默认以当前任务为父；跟任务创建一级，一级创建二级。兼容跟任务指定其已启用一级子任务创建二级。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "biz_code=\"\"",
+          "name": "biz_code",
+          "description": "业务编码；空字符串的默认含义见命令说明。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "name=\"\"",
+          "name": "name",
+          "description": "任务名称，最长 128 字。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "params=None",
+          "name": "params",
+          "description": "详情任务参数 dict，序列化后最长 4000 字（包含后端调度字段）。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "source_word=\"\"",
+          "name": "source_word",
+          "description": "来源关键词，最长 256 字；由业务脚本明确提供。",
+          "kind": "positional_or_keyword"
+        }
+      ],
+      "returns": "dict：taskId / created / duplicate / collected / level / requestedLevel / parentTaskId",
+      "description": "创建相邻下一级详情任务；新任务等待来源任务成功。",
+      "notes": "每次调用处理一个 ID；批量需在脚本中循环。资源去重可复用原任务的实际层级，不重置已采资源。空业务编码使用父任务业务。",
+      "signature": "self.tasks.create_detail(detail_id, parent_id=None, biz_code=\"\", name=\"\", params=None, source_word=\"\")",
+      "snippet": "create_detail(\"${1:详情ID}\", params={\"action\": \"${2:detail}\"}, source_word=\"${3:}\")",
+      "example": "self.tasks.create_detail(\"详情ID\", params={\"action\": \"detail\"}, source_word=\"\")"
+    },
+    {
+      "id": "tasks.upload",
+      "group": "tasks",
+      "name": "upload",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "data",
+          "name": "data",
+          "description": "JSON 对象 dict 或数组 list。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "record_key",
+          "name": "record_key",
+          "description": "必填的稳定幂等标识，最长 128 字；同一次任务轮次重试须保持原标识和原数据。",
+          "kind": "keyword_only"
+        },
+        {
+          "label": "resource_id=\"\"",
+          "name": "resource_id",
+          "description": "资源 ID，最长 256 字；资源去重按后台业务配置执行。",
+          "kind": "keyword_only"
+        },
+        {
+          "label": "source_word=\"\"",
+          "name": "source_word",
+          "description": "来源关键词，最长 256 字；由业务脚本明确提供。",
+          "kind": "keyword_only"
+        },
+        {
+          "label": "source_url=\"\"",
+          "name": "source_url",
+          "description": "来源 HTTP(S) URL，不含登录凭据；用于接口队列路由。完整 HOOK 事件可自动取 request.url，显式覆盖须为同端点。",
+          "kind": "keyword_only"
+        }
+      ],
+      "returns": "dict：confirmed / duplicate / skipped / messageId 等",
+      "description": "上传一份 JSON 到后端消息队列。",
+      "notes": "一次调用提交一份 JSON（对象或数组），不会自动逐元素拆分或合并多次响应。UTF-8 正文最多 20 MiB；需要 MQ 明确确认或后端确认资源已采才接受结果。内置命令不自动重试，重试、批次和调用时机由脚本决定。",
+      "signature": "self.tasks.upload(data, *, record_key, resource_id=\"\", source_word=\"\", source_url=\"\")",
+      "snippet": "upload(${1:data}, record_key=\"${2:record-001}\", source_url=\"${3:https://api.example.com/items}\")",
+      "example": "self.tasks.upload(data, record_key=\"record-001\", source_url=\"https://api.example.com/items\")",
+      "returnFields": {
+        "confirmed": "bool：消息队列已确认；同 record_key 的已确认投递重放仍为 True。",
+        "duplicate": "bool：可能是同键投递重放，也可能是资源已采跳过；不能仅凭此字段判断失败或新增。",
+        "skipped": "bool：True 且 reason=already_collected 表示资源已采，本次没有新上传。",
+        "reason": "str：资源已采跳过时为 already_collected，其余成功结果为空字符串。",
+        "published": "bool：本次新投递且获得确认时为 True；已确认重放与资源跳过为 False。",
+        "messageId": "str：投递标识。按同一逻辑批次和 record_key 计数一次，重试回执不能重复累加。"
+      }
+    },
+    {
+      "id": "tasks.upload_capture",
+      "group": "tasks",
+      "name": "upload_capture",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "capture",
+          "name": "capture",
+          "description": "同一条完整 HOOK 事件 dict，包含 request.url 与 response.body。",
+          "kind": "positional_or_keyword"
+        },
+        {
+          "label": "record_key",
+          "name": "record_key",
+          "description": "必填的稳定幂等标识，最长 128 字；同一次任务轮次重试须保持原标识和原数据。",
+          "kind": "keyword_only"
+        },
+        {
+          "label": "resource_id=\"\"",
+          "name": "resource_id",
+          "description": "资源 ID，最长 256 字；资源去重按后台业务配置执行。",
+          "kind": "keyword_only"
+        },
+        {
+          "label": "source_word=\"\"",
+          "name": "source_word",
+          "description": "来源关键词，最长 256 字；由业务脚本明确提供。",
+          "kind": "keyword_only"
+        },
+        {
+          "label": "source_url=\"\"",
+          "name": "source_url",
+          "description": "来源 HTTP(S) URL，不含登录凭据；用于接口队列路由。完整 HOOK 事件可自动取 request.url，显式覆盖须为同端点。",
+          "kind": "keyword_only"
+        }
+      ],
+      "returns": "dict：confirmed / duplicate / skipped / messageId 等",
+      "description": "上传 HOOK 事件的完整 JSON 响应体，不上传请求头和响应头。",
+      "notes": "一次调用提交一份 JSON（对象或数组），不会自动逐元素拆分或合并多次响应。UTF-8 正文最多 20 MiB；需要 MQ 明确确认或后端确认资源已采才接受结果。内置命令不自动重试，重试、批次和调用时机由脚本决定。 已截断、省略或非 JSON 的正文会被拒绝。",
+      "signature": "self.tasks.upload_capture(capture, *, record_key, resource_id=\"\", source_word=\"\", source_url=\"\")",
+      "snippet": "upload_capture(${1:capture}, record_key=\"${2:record-001}\", resource_id=\"${3:资源ID}\")",
+      "example": "self.tasks.upload_capture(capture, record_key=\"record-001\", resource_id=\"资源ID\")",
+      "returnFields": {
+        "confirmed": "bool：消息队列已确认；同 record_key 的已确认投递重放仍为 True。",
+        "duplicate": "bool：可能是同键投递重放，也可能是资源已采跳过；不能仅凭此字段判断失败或新增。",
+        "skipped": "bool：True 且 reason=already_collected 表示资源已采，本次没有新上传。",
+        "reason": "str：资源已采跳过时为 already_collected，其余成功结果为空字符串。",
+        "published": "bool：本次新投递且获得确认时为 True；已确认重放与资源跳过为 False。",
+        "messageId": "str：投递标识。按同一逻辑批次和 record_key 计数一次，重试回执不能重复累加。"
+      }
+    },
+    {
+      "id": "init.getBizCode",
+      "group": "init",
+      "name": "getBizCode",
+      "kind": "method",
+      "parameters": [],
+      "returns": "str",
+      "description": "取得正在初始化的业务编码。",
+      "notes": "",
+      "signature": "ctx.getBizCode()",
+      "snippet": "getBizCode()",
+      "example": "ctx.getBizCode()"
+    },
+    {
+      "id": "init.log",
+      "group": "init",
+      "name": "log",
+      "kind": "method",
+      "parameters": [
+        {
+          "label": "line",
+          "name": "line",
+          "description": "初始化日志内容。",
+          "kind": "positional_only"
+        }
+      ],
+      "returns": "None",
+      "description": "写入执行器启动日志。",
+      "notes": "initialize(ctx) 不能执行采集循环；超过 15 秒会阻止继续执行任务，等待初始化线程退出。 此方法直接调用 JVM，仅支持按顺序传入位置参数，不接受关键字参数。",
+      "signature": "ctx.log(line, /)",
+      "snippet": "log(\"${1:初始化完成}\")",
+      "example": "ctx.log(\"初始化完成\")"
+    }
+  ],
+  "catalogVersion": "60b09dd41d13b91f60dc90265b316e09c18b1b586c3aac7291f40bfd2d2317ab"
+}
