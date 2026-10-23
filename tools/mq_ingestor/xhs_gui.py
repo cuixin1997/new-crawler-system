@@ -1,0 +1,832 @@
+"""Small, explicit XHS import workflow. Opening this window never consumes MQ."""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import queue
+import re
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from typing import Callable
+
+from core import RabbitClient, parse_message
+from gui import IngestorApp, settings_path
+from xhs_parser import build_xhs_plan, normalize_xhs_config
+from xhs_store import XhsStore, XhsWorker
+
+
+TABLES = ("xhs_user", "xhs_note", "xhs_note_detail", "xhs_note_comment",
+          "xhs_note_sub_comment", "xhs_user_detail", "xhs_note_source")
+DEFAULT_RABBIT = {"host": "", "port": 5672, "username": "", "password": "",
+                  "virtualHost": "/", "tls": False, "managementPort": 15672,
+                  "managementTls": False}
+DEFAULT_MYSQL = {"host": "", "port": 3306, "user": "", "password": "", "database": ""}
+DEFAULT_CONFIG = {"source_id": "crawler_v2", "timezone": "+08:00",
+                  "image_urls_format": "preserve", "business_rules": []}
+DEMO_CONFIG = {**DEFAULT_CONFIG, "business_rules": [
+    {"biz_code": "demo_xhs", "search_category": "DEMO", "demand_category": "演示", "node_id": 0}]}
+DEMO_MESSAGE = {
+    "schemaVersion": 1, "messageId": "demo-xhs-search-1", "taskId": 42,
+    "runCount": 1, "level": 0, "bizCode": "demo_xhs", "targetApp": "com.xingin.xhs",
+    "resourceType": "xhs", "createdAt": 1792742400,
+    "sourceEndpoint": "so.xiaohongshu.com/api/sns/v10/search/notes",
+    "sources": [{"sourceTaskId": 42, "sourceBizCode": "demo_xhs", "sourceWord": "沙发", "level": 0}],
+    "sourcesTruncated": False,
+    "data": {"code": 0, "success": True, "data": {"items": [
+        {"model_type": "note", "note": {"id": "demo-note-1", "title": "合成沙发笔记",
+         "desc": "用于离线解析预览", "liked_count": 3,
+         "user": {"user_id": "demo-user-1", "nickname": "合成用户"}}}
+    ]}},
+}
+
+_PRIVATE_KEY = re.compile(r"token|password|passwd|secret|authorization|cookie|raw[_-]?(?:json|body)|headers", re.I)
+_QUERY_SECRET = re.compile(r"([?&](?:[^=&#\s]*(?:token|password|secret|auth|cookie)[^=&#\s]*)=)[^&#\s]*", re.I)
+_NAMED_SECRET = re.compile(r"([\"']?(?:[\w.-]*(?:token|password|passwd|secret|authorization|cookie)[\w.-]*)[\"']?\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;}&]+)", re.I)
+
+
+def safe_text(value, secrets=(), limit=500) -> str:
+    """Do not send credential or signed URL fragments to Tk widgets/logs."""
+    text = str(value)
+    for secret in secrets:
+        if secret:
+            text = text.replace(str(secret), "[已隐藏]")
+    text = _QUERY_SECRET.sub(r"\1[已隐藏]", text)
+    text = _NAMED_SECRET.sub(r"\1[已隐藏]", text)
+    return text[:limit]
+
+
+def preview_safe(value, secrets=()):
+    if isinstance(value, dict):
+        return {safe_text(k, secrets, 100): preview_safe(v, secrets)
+                for k, v in value.items() if not _PRIVATE_KEY.search(str(k))}
+    if isinstance(value, list):
+        return [preview_safe(v, secrets) for v in value[:20]]
+    if isinstance(value, str):
+        # JSON stored inside another field can contain opaque auth data. Never render it.
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                return preview_safe(json.loads(value), secrets)
+            except (ValueError, TypeError):
+                return "[嵌套原文已隐藏]"
+        return safe_text(value, secrets, 2000)
+    return value
+
+
+def public_settings(rabbit: dict, mysql: dict, xhs: dict) -> dict:
+    """Export only supported settings; supplied or nested credential keys are ignored."""
+    return {"version": 2, "mode": "xhs",
+            "rabbit": {k: rabbit[k] for k in ("host", "port", "username", "virtualHost", "tls", "managementPort", "managementTls") if k in rabbit},
+            "mysql": {k: mysql[k] for k in ("host", "port", "user", "database") if k in mysql},
+            "xhs": normalize_xhs_config(copy.deepcopy(xhs))}
+
+
+class XhsIngestorApp(tk.Tk):
+    _style = IngestorApp._style
+    _config = IngestorApp._config
+    _tree = staticmethod(IngestorApp._tree)
+
+    def __init__(self, demo=False):
+        super().__init__()
+        self.demo = bool(demo)
+        self.title("小红书数据入库 · MQ → MySQL" + (" · 离线演示" if demo else ""))
+        self.geometry("1260x850")
+        self.minsize(1050, 720)
+        self.configure(bg="#F6F8FB")
+        self.events = queue.Queue()
+        self.worker = None
+        self.job_running = False
+        self.closing = False
+        self.generation = 0
+        self.preflight_generation = None
+        self.preview_generation = None
+        self.sample = None
+        self.sample_origin = None
+        self.plan = None
+        self.queue_rows = []
+        self.inbox_rows = []
+        self.inbox_offset = 0
+        self.business_rules = []
+        self._secrets = []
+        self._suspend_changes = True
+        self._locked_widgets = []
+        self._after_id = None
+        self._stats = {"imported": 0, "duplicate": 0, "failed": 0, "rows": 0}
+        self._style()
+        self._variables()
+        self._build()
+        for variables in (self.rabbit_vars, self.mysql_vars, self.xhs_vars):
+            for variable in variables.values():
+                variable.trace_add("write", self._connection_changed)
+        self._suspend_changes = False
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self._after_id = self.after(80, self._drain)
+        if demo:
+            self.load_demo()
+
+    def _variables(self):
+        def variables(values):
+            return {k: tk.BooleanVar(value=v) if isinstance(v, bool) else tk.StringVar(value=str(v)) for k, v in values.items()}
+        self.rabbit_vars = variables(DEFAULT_RABBIT)
+        self.mysql_vars = variables(DEFAULT_MYSQL)
+        self.xhs_vars = variables({k: v for k, v in DEFAULT_CONFIG.items() if k != "business_rules"})
+        self.rule_vars = variables({"biz_code": "", "search_category": "", "demand_category": "", "node_id": 0})
+        self.status = tk.StringVar(value="离线演示：不会连接 MQ 或 MySQL" if self.demo else "尚未连接。先检查连接、配置业务映射并解析样本。")
+        self.run_status = tk.StringVar(value="已停止")
+        self.run_stats = tk.StringVar(value="成功 0 · 重复 0 · 失败 0 · 写入 0 行")
+        self.queue_summary = tk.StringVar(value="尚未读取队列")
+        self.preflight_status = tk.StringVar(value="尚未预检")
+        self.preview_status = tk.StringVar(value="尚未载入消息样本")
+        self.inbox_status = tk.StringVar(value="失败")
+        self.inbox_query = tk.StringVar()
+        self.inbox_page = tk.StringVar(value="第 1 页")
+
+    def _lockable(self, widget, state="normal"):
+        self._locked_widgets.append((widget, state))
+        return widget
+
+    def _button(self, parent, text, command, lock=True, **options):
+        button = ttk.Button(parent, text=text, command=command, **options)
+        if lock:
+            self._lockable(button)
+        return button
+
+    def _build(self):
+        header = ttk.Frame(self, padding=(24, 18, 24, 8))
+        header.pack(fill="x")
+        ttk.Label(header, text="小红书数据入库", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="  MQ → 目标 MySQL · 七张业务表", style="Sub.TLabel").pack(side="left", pady=(7, 0))
+        self._button(header, "保存设置", self.save_settings).pack(side="right", padx=(6, 0))
+        self._button(header, "载入设置", self.load_settings).pack(side="right")
+        ttk.Label(self, text="按消息业务码配置分类，再预览和预检；只有手动开始才会消费。密码不保存。", style="Sub.TLabel", padding=(24, 0, 24, 12)).pack(anchor="w")
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill="both", expand=True, padx=22, pady=(0, 10))
+        for name, title in (("connection", "连接与预检"), ("rules", "业务分类映射"), ("queues", "队列与运行"), ("preview", "七表解析预览"), ("inbox", "收据与重试"), ("log", "运行日志")):
+            frame = ttk.Frame(self.tabs, padding=16)
+            setattr(self, name + "_tab", frame)
+            self.tabs.add(frame, text=title)
+        self._connections()
+        self._rules()
+        self._queues()
+        self._preview()
+        self._inbox()
+        self.log_text = self._text(self.log_tab)
+        ttk.Label(self, textvariable=self.status, style="Sub.TLabel", padding=(24, 0, 24, 10)).pack(fill="x")
+
+    def _fields(self, frame, specs, variables):
+        frame.columnconfigure(1, weight=1)
+        for i, (key, label) in enumerate(specs):
+            ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", padx=(0, 16), pady=8)
+            if isinstance(variables[key], tk.BooleanVar):
+                widget = ttk.Checkbutton(frame, text="启用", variable=variables[key])
+            else:
+                widget = ttk.Entry(frame, textvariable=variables[key], show="●" if key == "password" else "")
+            widget.grid(row=i, column=1, sticky="ew", pady=8)
+            self._lockable(widget)
+
+    def _connections(self):
+        f = self.connection_tab
+        f.columnconfigure((0, 1), weight=1)
+        rabbit = ttk.LabelFrame(f, text="RabbitMQ", padding=16)
+        rabbit.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        mysql = ttk.LabelFrame(f, text="目标 MySQL · 已有业务库", padding=16)
+        mysql.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+        self._fields(rabbit, [("host", "主机"), ("port", "AMQP 端口"), ("username", "用户名"), ("password", "密码"), ("virtualHost", "虚拟主机"), ("tls", "AMQP TLS"), ("managementPort", "管理端口"), ("managementTls", "管理 HTTPS")], self.rabbit_vars)
+        self._fields(mysql, [("host", "主机"), ("port", "端口"), ("user", "用户名"), ("password", "密码"), ("database", "数据库名")], self.mysql_vars)
+        ttk.Label(mysql, text="业务表必须已经存在。\n初始化只创建工具的收据表和版本状态表。\n不会创建或修改七张业务表的结构。\n密码只在本次窗口会话中使用。", style="Sub.TLabel", justify="left").grid(row=5, column=0, columnspan=2, sticky="w", pady=(18, 0))
+        bar = ttk.Frame(f)
+        bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(18, 10))
+        for text, command in (("测试 MQ", self.test_rabbit), ("测试 MySQL", self.test_mysql), ("只读预检", self.preflight), ("初始化工具表…", self.initialize_store)):
+            self._button(bar, text, command).pack(side="left", padx=(0, 8))
+        self._button(bar, "离线合成样本", self.load_demo).pack(side="right")
+        ttk.Label(f, textvariable=self.preflight_status, style="Sub.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.preflight_text = self._text(f, height=5, grid=True)
+
+    def _rules(self):
+        f = self.rules_tab
+        options = ttk.LabelFrame(f, text="入库约定", padding=12)
+        options.pack(fill="x")
+        for i, (key, label) in enumerate((("source_id", "来源标识"), ("timezone", "时间偏移"), ("image_urls_format", "图片地址格式"))):
+            ttk.Label(options, text=label).grid(row=0, column=i * 2, padx=(0, 8))
+            if key == "image_urls_format":
+                field = ttk.Combobox(options, textvariable=self.xhs_vars[key], values=("preserve", "json", "newline"), state="readonly", width=16)
+                self._lockable(field, "readonly")
+            else:
+                field = ttk.Entry(options, textvariable=self.xhs_vars[key], width=20)
+                self._lockable(field)
+            field.grid(row=0, column=i * 2 + 1, sticky="ew", padx=(0, 18))
+            options.columnconfigure(i * 2 + 1, weight=1)
+        ttk.Label(f, text="消息 bizCode 必须显式对应旧库的分类。历史 xhs_sofa 不会自动套用任一分类。", style="Sub.TLabel").pack(anchor="w", pady=(16, 8))
+        frame, self.rules_tree = self._tree(f, ("biz_code", "search_category", "demand_category", "node_id"), ("消息业务码 bizCode", "搜索分类 search_category", "需求类别 demand_category", "节点编号 node_id"), [250, 240, 260, 160], height=8)
+        frame.pack(fill="both", expand=True)
+        self.rules_tree.bind("<<TreeviewSelect>>", self._rule_selected)
+        editor = ttk.LabelFrame(f, text="添加或更新一条业务映射", padding=12)
+        editor.pack(fill="x", pady=(14, 0))
+        for i, (key, label) in enumerate((("biz_code", "业务码"), ("search_category", "搜索分类"), ("demand_category", "需求类别"), ("node_id", "节点编号"))):
+            ttk.Label(editor, text=label).grid(row=0, column=i, sticky="w", pady=(0, 5))
+            field = ttk.Entry(editor, textvariable=self.rule_vars[key])
+            field.grid(row=1, column=i, sticky="ew", padx=(0, 10))
+            editor.columnconfigure(i, weight=1)
+            self._lockable(field)
+        self._button(editor, "添加 / 更新", self.apply_rule).grid(row=1, column=4, padx=(4, 6))
+        self._button(editor, "删除所选", self.delete_rule).grid(row=1, column=5)
+        ttk.Label(f, text="preserve 保留原始列格式；json 保存 JSON 数组；newline 每行一张图片。修改连接或规则后需重新载入样本并预检。", style="Sub.TLabel").pack(anchor="w", pady=(12, 2))
+
+    def _queues(self):
+        f = self.queues_tab
+        ttk.Label(f, textvariable=self.queue_summary, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(0, 14))
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(0, 10))
+        self._button(bar, "刷新队列统计", self.refresh_queues).pack(side="left")
+        self._button(bar, "取一条并回队…", self.sample_queue).pack(side="left", padx=8)
+        self._button(bar, "读取本地 JSON 样本", self.open_sample).pack(side="left")
+        frame, self.queues_tree = self._tree(f, ("name", "ready", "unacked", "consumers"), ("队列名称 · Ctrl / Shift 多选", "待消费", "未确认", "消费者"), [650, 100, 100, 90], height=10, selectmode="extended")
+        frame.pack(fill="both", expand=True)
+        self._lockable(self.queues_tree)
+        ttk.Label(f, text="刷新统计不会取消息。取样会先读取再回队，可能改变投递顺序；读取前会要求确认。", style="Sub.TLabel").pack(anchor="w", pady=10)
+        bottom = ttk.LabelFrame(f, text="手动消费", padding=14)
+        bottom.pack(fill="x", pady=(8, 0))
+        ttk.Label(bottom, textvariable=self.run_status, font=("Microsoft YaHei UI", 12, "bold")).pack(side="left")
+        self.stop_button = ttk.Button(bottom, text="停止消费", command=self.stop_worker, state="disabled")
+        self.stop_button.pack(side="right", padx=(8, 0))
+        self.start_button = self._button(bottom, "开始所选队列入库", self.start_worker, style="Accent.TButton")
+        self.start_button.pack(side="right")
+        ttk.Label(f, textvariable=self.run_stats, style="Sub.TLabel").pack(anchor="w", pady=(12, 2))
+
+    def _preview(self):
+        f = self.preview_tab
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(0, 10))
+        self._button(bar, "读取本地 JSON 样本", self.open_sample).pack(side="left")
+        self._button(bar, "重新解析预览", self.preview).pack(side="left", padx=8)
+        ttk.Label(f, textvariable=self.preview_status, style="Sub.TLabel", wraplength=1120).pack(anchor="w", pady=(0, 12))
+        pane = ttk.Panedwindow(f, orient="horizontal")
+        pane.pack(fill="both", expand=True)
+        left, self.tables_tree = self._tree(pane, ("table", "rows"), ("目标业务表", "计划行数"), [250, 90], height=10)
+        right = ttk.Frame(pane)
+        pane.add(left, weight=1)
+        pane.add(right, weight=3)
+        ttk.Label(right, text="所选表前 20 行 · 已移除令牌、请求头和原始 JSON 字段", style="Sub.TLabel").pack(anchor="w", padx=(12, 0), pady=(0, 8))
+        self.preview_text = self._text(right)
+        self.tables_tree.bind("<<TreeviewSelect>>", self._show_table)
+        self._render_tables()
+
+    def _inbox(self):
+        f = self.inbox_tab
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(0, 12))
+        ttk.Label(bar, text="状态").pack(side="left")
+        combo = ttk.Combobox(bar, textvariable=self.inbox_status, values=("失败", "成功", "全部"), state="readonly", width=10)
+        combo.pack(side="left", padx=8)
+        self._lockable(combo, "readonly")
+        field = ttk.Entry(bar, textvariable=self.inbox_query, width=32)
+        field.pack(side="left", padx=(0, 8))
+        self._lockable(field)
+        self._button(bar, "查询收据", lambda: self.refresh_inbox(True)).pack(side="left")
+        self._button(bar, "解析所选收据", self.inspect_inbox).pack(side="left", padx=8)
+        self._button(bar, "按当前规则重试…", self.retry_inbox).pack(side="left")
+        frame, self.inbox_tree = self._tree(f, ("message_id", "queue", "status", "rows", "error"), ("消息编号", "来源队列", "状态", "写入行数", "错误摘要"), [230, 250, 90, 90, 400], height=12)
+        frame.pack(fill="both", expand=True)
+        page = ttk.Frame(f)
+        page.pack(fill="x", pady=12)
+        self._button(page, "上一页", lambda: self.page_inbox(-1)).pack(side="left")
+        ttk.Label(page, textvariable=self.inbox_page).pack(side="left", padx=14)
+        self._button(page, "下一页", lambda: self.page_inbox(1)).pack(side="left")
+        ttk.Label(f, text="收据保存在目标库的工具表中，每页 50 条。失败消息可按当前业务规则重试；重复 messageId 会由工具去重。", style="Sub.TLabel").pack(anchor="w")
+
+    @staticmethod
+    def _text(parent, height=None, grid=False):
+        frame = ttk.Frame(parent)
+        options = {"height": height} if height else {}
+        widget = tk.Text(frame, wrap="word", state="disabled", bg="white", fg="#334155", relief="flat", padx=12, pady=10, **options)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
+        widget.configure(yscrollcommand=scroll.set)
+        widget.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        if grid:
+            frame.grid(row=3, column=0, columnspan=2, sticky="nsew")
+            parent.rowconfigure(3, weight=1)
+        else:
+            frame.pack(fill="both", expand=True)
+        return widget
+
+    @staticmethod
+    def _set_text(widget, text):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+
+    def _safe_error(self, error):
+        return safe_text(str(error) or type(error).__name__, self._secrets)
+
+    def _guard(self, function):
+        try:
+            return function()
+        except Exception as error:
+            self.status.set(self._safe_error(error))
+            return None
+
+    def _active(self):
+        return bool(self.worker and self.worker.is_alive())
+
+    def _idle(self):
+        if self._active():
+            raise ValueError("请先停止消费，等待当前消息事务结束")
+        if self.closing:
+            raise ValueError("窗口正在关闭")
+
+    def _offline(self):
+        if self.demo:
+            self.status.set("离线演示不会连接 MQ 或 MySQL，也不会消费、初始化或重试。")
+            return True
+        return False
+
+    def _configs(self):
+        rabbit, mysql = self._config(self.rabbit_vars), self._config(self.mysql_vars)
+        self._secrets = [rabbit.get("password", ""), mysql.get("password", "")]
+        return rabbit, mysql
+
+    def _xhs_config(self):
+        return normalize_xhs_config({**{k: v.get() for k, v in self.xhs_vars.items()}, "business_rules": copy.deepcopy(self.business_rules)})
+
+    def _connection_changed(self, *_):
+        self._secrets = [self.rabbit_vars["password"].get(), self.mysql_vars["password"].get()]
+        if not self._suspend_changes:
+            self._invalidate("连接或入库约定已改变，请重新载入样本并执行只读预检。", clear_queues=True)
+
+    def _invalidate(self, reason, clear_queues=False):
+        self.generation += 1
+        self.preflight_generation = self.preview_generation = None
+        self.sample = self.sample_origin = self.plan = None
+        self.preflight_status.set("配置已变化 · 预检已失效")
+        self.preview_status.set("配置已变化 · 旧样本和预览已清除")
+        self._set_text(self.preflight_text, "")
+        self._set_text(self.preview_text, "")
+        self._render_tables()
+        self.inbox_rows = []
+        self.inbox_offset = 0
+        self.inbox_tree.delete(*self.inbox_tree.get_children())
+        self.inbox_page.set("第 1 页")
+        if clear_queues:
+            self.queue_rows = []
+            self.queues_tree.delete(*self.queues_tree.get_children())
+            self.queue_summary.set("配置已变化 · 请重新刷新队列")
+        self.status.set(reason)
+
+    def _task(self, label: str, function: Callable, done: Callable | None = None):
+        if self.job_running or self.closing:
+            self.status.set("上一项操作仍在进行，请稍候。")
+            return
+        self.job_running = True
+        generation = self.generation
+        secrets = tuple(self._secrets)
+        self.status.set(label + "…")
+        def execute():
+            try:
+                event = ("done", generation, done, function(), label)
+            except Exception as error:
+                event = ("error", generation, safe_text(str(error) or type(error).__name__, secrets), label)
+            self.events.put(event)
+        threading.Thread(target=execute, daemon=True, name="xhs-ingestor-ui-job").start()
+
+    def _drain(self):
+        if self._after_id:
+            self.after_cancel(self._after_id)
+            self._after_id = None
+        for _ in range(100):
+            try:
+                event = self.events.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if isinstance(event, dict):
+                    self._worker_event(event)
+                else:
+                    self.job_running = False
+                    if event[1] != self.generation or self.closing:
+                        if not self.closing:
+                            self.status.set("配置已经改变，已忽略旧操作的返回结果。请重新操作。")
+                        continue
+                    if event[0] == "done":
+                        if event[2]:
+                            event[2](event[3])
+                        self.status.set(event[4] + "完成")
+                    else:
+                        self.status.set(event[3] + "失败：" + event[2])
+                        self._log(event[3] + "失败：" + event[2])
+            except Exception as error:
+                self.status.set(self._safe_error(error))
+        if self.winfo_exists():
+            self._after_id = self.after(80, self._drain)
+
+    def _log(self, text):
+        import time
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", time.strftime("%H:%M:%S ") + safe_text(text, self._secrets, 3000) + "\n")
+        lines = int(self.log_text.index("end-1c").split(".")[0])
+        if lines > 1200:
+            self.log_text.delete("1.0", f"{lines - 1000}.0")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def _store_call(self, mysql, xhs, method, *args, **kwargs):
+        if self.demo:
+            raise ValueError("离线演示禁止连接数据库")
+        store = XhsStore(mysql, xhs)
+        try:
+            return getattr(store, method)(*args, **kwargs)
+        finally:
+            store.close()
+
+    def _rabbit_call(self, rabbit, method, *args):
+        if self.demo:
+            raise ValueError("离线演示禁止连接 MQ")
+        client = RabbitClient(rabbit)
+        try:
+            return getattr(client, method)(*args)
+        finally:
+            client.close()
+
+    def test_rabbit(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            rabbit, _ = self._configs()
+            self._task("测试 MQ 连接", lambda: self._rabbit_call(rabbit, "test"))
+        self._guard(run)
+
+    def test_mysql(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            _, mysql = self._configs()
+            xhs = self._xhs_config()
+            self._task("测试 MySQL 连接", lambda: self._store_call(mysql, xhs, "test"))
+        self._guard(run)
+
+    def initialize_store(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            _, mysql = self._configs()
+            xhs = self._xhs_config()
+            if not messagebox.askyesno("初始化工具表", "将在当前目标库创建或检查 _xhs_ingest_inbox 收据表和 _xhs_ingest_state 版本状态表。\n不会创建七张业务表，也不会消费 MQ。\n确认在所填数据库执行？", parent=self):
+                return
+            self.preflight_generation = None
+            self.preflight_status.set("初始化后需重新预检")
+            self._task("初始化工具表", lambda: self._store_call(mysql, xhs, "initialize"), lambda _: self._log("工具表初始化完成，请执行只读预检"))
+        self._guard(run)
+
+    def preflight(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            self.preflight_generation = None
+            _, mysql = self._configs()
+            xhs = self._xhs_config()
+            self._task("只读预检目标库", lambda: self._store_call(mysql, xhs, "preflight"), self._preflight_loaded)
+        self._guard(run)
+
+    def _preflight_loaded(self, result):
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise ValueError("预检未通过，请检查业务表、工具表和字段类型")
+        self.preflight_generation = self.generation
+        self.preflight_status.set("只读预检通过 · 当前连接和规则有效")
+        self._set_text(self.preflight_text, json.dumps(preview_safe(result, self._secrets), ensure_ascii=False, indent=2))
+
+    def _render_rules(self):
+        self.rules_tree.delete(*self.rules_tree.get_children())
+        for i, rule in enumerate(self.business_rules):
+            self.rules_tree.insert("", "end", iid=str(i), values=tuple(rule.get(key, "") for key in ("biz_code", "search_category", "demand_category", "node_id")))
+
+    def _rule_selected(self, _=None):
+        selection = self.rules_tree.selection()
+        if selection and not self._active():
+            for key, variable in self.rule_vars.items():
+                variable.set(self.business_rules[int(selection[0])].get(key, ""))
+
+    def apply_rule(self):
+        def run():
+            self._idle()
+            rule = {key: variable.get().strip() for key, variable in self.rule_vars.items()}
+            normalized = normalize_xhs_config({**{k: v.get() for k, v in self.xhs_vars.items()}, "business_rules": [rule]})
+            rule = normalized["business_rules"][0]
+            self.business_rules = [r for r in self.business_rules if r["biz_code"] != rule["biz_code"]] + [rule]
+            self._render_rules()
+            self._invalidate("业务映射已更新，请重新载入样本并预检。")
+            return rule
+        return self._guard(run)
+
+    def delete_rule(self):
+        def run():
+            self._idle()
+            selection = self.rules_tree.selection()
+            if not selection: raise ValueError("请选择要删除的业务映射")
+            del self.business_rules[int(selection[0])]
+            self._render_rules()
+            self._invalidate("业务映射已删除，请重新载入样本并预检。")
+        self._guard(run)
+
+    def refresh_queues(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            rabbit, _ = self._configs()
+            self._task("刷新队列统计", lambda: self._rabbit_call(rabbit, "queues"), self._queues_loaded)
+        self._guard(run)
+
+    def _queues_loaded(self, rows):
+        self.queue_rows = rows
+        self.queues_tree.delete(*self.queues_tree.get_children())
+        for i, row in enumerate(rows):
+            self.queues_tree.insert("", "end", iid=str(i), values=(safe_text(row["name"], self._secrets, 255), row.get("ready", 0), row.get("unacknowledged", 0), row.get("consumers", 0)))
+        self.queue_summary.set(f"{len(rows)} 个队列 · 待消费 {sum(r.get('ready', 0) for r in rows)} · 未确认 {sum(r.get('unacknowledged', 0) for r in rows)} · 消费者 {sum(r.get('consumers', 0) for r in rows)}")
+
+    def _selected_queues(self):
+        return [self.queue_rows[int(index)]["name"] for index in self.queues_tree.selection()]
+
+    def sample_queue(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            selected = self._selected_queues()
+            if len(selected) != 1: raise ValueError("请选择一个队列读取样本")
+            rabbit, _ = self._configs()
+            name = selected[0]
+            if not messagebox.askyesno("读取一条并回队", "将从所选队列读取一条消息并立即回队，不确认删除、不入库。\n可能影响消息投递顺序。是否继续？", parent=self):
+                return
+            self._task("读取队列样本并回队", lambda: self._rabbit_call(rabbit, "sample", name), lambda message: self._sample_loaded(message, name))
+        self._guard(run)
+
+    def open_sample(self):
+        def run():
+            self._idle()
+            path = filedialog.askopenfilename(parent=self, title="选择小红书 MQ 消息信封 JSON", filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")])
+            if not path: return
+            file = Path(path)
+            if file.stat().st_size > 64 * 1024 * 1024: raise ValueError("样本超过 64 MiB")
+            self._sample_loaded(parse_message(file.read_bytes().removeprefix(b"\xef\xbb\xbf")), "本地文件")
+        self._guard(run)
+
+    def _sample_loaded(self, message, origin=None):
+        self.sample = self.plan = None
+        self.preview_generation = None
+        self._set_text(self.preview_text, "")
+        if not isinstance(message, dict):
+            self.preview_status.set("队列为空或消息信封格式不正确")
+            self._render_tables()
+            raise ValueError("没有读取到 JSON 对象消息，请确认队列和样本格式")
+        self.sample = copy.deepcopy(message)
+        self.sample_origin = origin
+        self.preview_status.set("已载入样本，等待解析")
+        self.tabs.select(self.preview_tab)
+        return self.preview()
+
+    def preview(self):
+        def run():
+            self._idle()
+            self.preview_generation = None
+            self.plan = None
+            self._render_tables()
+            self._set_text(self.preview_text, "")
+            if self.sample is None: raise ValueError("请先载入消息样本")
+            self.plan = build_xhs_plan(self.sample, self._xhs_config())
+            self.preview_generation = self.generation
+            counts = {table: len(rows) for table, rows in self.plan["rows"].items()}
+            total = sum(counts.values())
+            warnings = "；".join(safe_text(w, self._secrets, 180) for w in self.plan.get("warnings", []))
+            self.preview_status.set(f"来源 {safe_text(self.sample_origin or '本地样本', self._secrets, 120)} · 业务 {safe_text(self.plan.get('biz_code', ''), self._secrets, 80)} · 消息 {safe_text(self.plan.get('message_id', ''), self._secrets, 64)} · {safe_text(self.plan.get('kind', ''), self._secrets, 50)} · 计划 {total} 行" + (" · 合法空结果" if self.plan.get("empty") else "") + ("\n" + warnings if warnings else ""))
+            self._render_tables()
+            first = next((table for table in TABLES if counts.get(table)), TABLES[0])
+            self.tables_tree.selection_set(first)
+            self._show_table()
+            self.status.set("解析预览完成，尚未写入数据库或消费 MQ。")
+            return self.plan
+        result = self._guard(run)
+        if result is None:
+            self.preview_status.set("解析未通过 · " + self.status.get())
+        return result
+
+    def _render_tables(self):
+        self.tables_tree.delete(*self.tables_tree.get_children())
+        rows = self.plan.get("rows", {}) if self.plan else {}
+        for table in TABLES:
+            self.tables_tree.insert("", "end", iid=table, values=(table, len(rows.get(table, [])) if self.plan else "—"))
+
+    def _show_table(self, _=None):
+        selected = self.tables_tree.selection()
+        if not selected or not self.plan:
+            return
+        table = selected[0]
+        rows = self.plan["rows"].get(table, [])
+        safe_rows = [preview_safe(row, self._secrets) for row in rows[:20]]
+        text = f"{table} · 共 {len(rows)} 行 · 显示前 {len(safe_rows)} 行\n\n" + json.dumps(safe_rows, ensure_ascii=False, indent=2, default=str)
+        self._set_text(self.preview_text, text)
+
+    def _set_locked(self, locked):
+        for widget, state in self._locked_widgets:
+            if isinstance(widget, ttk.Treeview):
+                # Treeview does not support the state option, but the state flag blocks pointer selection.
+                widget.state(["disabled"] if locked else ["!disabled"])
+            else:
+                widget.configure(state="disabled" if locked else state)
+
+    def start_worker(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            if self.job_running: raise ValueError("请等待当前操作完成")
+            selected = self._selected_queues()
+            if not selected: raise ValueError("请先刷新并选择要消费的队列")
+            rabbit, mysql = self._configs()
+            xhs = self._xhs_config()
+            if not xhs["business_rules"]: raise ValueError("请先添加消息业务码的分类映射")
+            if self.preview_generation != self.generation or not self.plan:
+                raise ValueError("请先使用当前规则载入有效样本并完成七表解析预览")
+            if self.preflight_generation != self.generation:
+                raise ValueError("请先执行当前连接和规则的只读预检")
+            self._stats = {"imported": 0, "duplicate": 0, "failed": 0, "rows": 0}
+            self.worker = XhsWorker(rabbit, mysql, xhs, selected, self.events.put)
+            self.worker.start()
+            self._set_locked(True)
+            self.stop_button.configure(state="normal")
+            self.run_status.set("正在消费入库")
+            self._log(f"手动开始消费 {len(selected)} 个队列；来源 {xhs['source_id']}")
+        self._guard(run)
+
+    def stop_worker(self):
+        if self.worker:
+            self.worker.stop()
+            self.run_status.set("停止中 · 等待当前消息事务结束")
+            self.stop_button.configure(state="disabled")
+
+    def _worker_event(self, event):
+        kind = event.get("type", event.get("kind", ""))
+        if kind in self._stats and kind != "rows":
+            self._stats[kind] += 1
+        if kind == "imported":
+            self._stats["rows"] += int(event.get("rows", 0))
+        self.run_stats.set(f"成功 {self._stats['imported']} · 重复 {self._stats['duplicate']} · 失败 {self._stats['failed']} · 写入 {self._stats['rows']} 行")
+        labels = {"imported": "已入库", "duplicate": "重复消息", "failed": "失败", "retrying": "正在重试", "stopped": "消费已停止", "ready": "连接就绪"}
+        counts = event.get("table_counts", {})
+        detail = " · ".join(f"{table} {counts[table]}" for table in TABLES if table in counts)
+        text = labels.get(kind, "状态")
+        if event.get("queue"): text += " · " + safe_text(event["queue"], self._secrets, 120)
+        if event.get("message_id"): text += " · 消息 " + safe_text(event["message_id"], self._secrets, 64)
+        if detail: text += " · " + detail
+        if event.get("error"): text += " · " + safe_text(event["error"], self._secrets)
+        self._log(text)
+        if kind == "stopped":
+            self.run_status.set("已停止")
+            self._set_locked(False)
+            self.stop_button.configure(state="disabled")
+
+    def refresh_inbox(self, reset=False):
+        def run():
+            if self._offline(): return
+            self._idle()
+            if reset: self.inbox_offset = 0
+            _, mysql = self._configs()
+            xhs = self._xhs_config()
+            status = {"失败": "failed", "成功": "imported", "全部": ""}[self.inbox_status.get()]
+            query_text, offset = self.inbox_query.get().strip(), self.inbox_offset
+            self._task("查询收据", lambda: self._store_call(mysql, xhs, "list_messages", status=status, q=query_text, limit=50, offset=offset), self._inbox_loaded)
+        self._guard(run)
+
+    def _inbox_loaded(self, rows):
+        self.inbox_rows = rows
+        self.inbox_tree.delete(*self.inbox_tree.get_children())
+        for i, row in enumerate(rows):
+            values = (row.get("message_id", ""), row.get("queue_name", ""), row.get("status", ""), row.get("row_count", 0), row.get("error", ""))
+            self.inbox_tree.insert("", "end", iid=str(i), values=tuple(safe_text(value, self._secrets) for value in values))
+        self.inbox_page.set(f"第 {self.inbox_offset // 50 + 1} 页 · {len(rows)} 条")
+
+    def page_inbox(self, direction):
+        if self._offline(): return
+        if direction > 0 and len(self.inbox_rows) < 50:
+            self.status.set("已到最后一页")
+            return
+        if self.job_running:
+            self.status.set("请等待当前查询完成")
+            return
+        self.inbox_offset = max(0, self.inbox_offset + direction * 50)
+        self.refresh_inbox()
+
+    def _selected_inbox(self):
+        selected = self.inbox_tree.selection()
+        if not selected: raise ValueError("请先选择一条收据")
+        return self.inbox_rows[int(selected[0])]
+
+    def inspect_inbox(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            row = self._selected_inbox()
+            _, mysql = self._configs()
+            xhs = self._xhs_config()
+            self._task("读取收据消息", lambda: self._store_call(mysql, xhs, "get_message", row["message_id"]), lambda message: self._sample_loaded(message, row.get("queue_name", "收据")))
+        self._guard(run)
+
+    def retry_inbox(self):
+        def run():
+            if self._offline(): return
+            self._idle()
+            row = self._selected_inbox()
+            if row.get("status") != "failed": raise ValueError("仅失败收据支持手动重试")
+            if self.preflight_generation != self.generation: raise ValueError("请先执行当前连接和规则的只读预检")
+            _, mysql = self._configs()
+            xhs = self._xhs_config()
+            if not messagebox.askyesno("按当前规则重试", "将使用当前业务映射重新解析此失败消息并写入目标业务表。\n成功后，同一 messageId 的 MQ 重投递会被去重。是否继续？", parent=self):
+                return
+            def done(result):
+                self._log("重试完成 · " + safe_text(result.get("status", ""), self._secrets) + " · " + " · ".join(f"{key} {value}" for key, value in result.get("table_counts", {}).items() if key in TABLES))
+                self.inbox_rows = []
+                self.inbox_tree.delete(*self.inbox_tree.get_children())
+            self._task("按当前规则重试", lambda: self._store_call(mysql, xhs, "retry", row["message_id"]), done)
+        self._guard(run)
+
+    def load_demo(self):
+        def run():
+            self._idle()
+            self._suspend_changes = True
+            try:
+                for key, variable in self.xhs_vars.items(): variable.set(DEMO_CONFIG[key])
+                self.business_rules = copy.deepcopy(DEMO_CONFIG["business_rules"])
+            finally:
+                self._suspend_changes = False
+            self._render_rules()
+            self._invalidate("已载入合成业务映射，未连接任何服务。", clear_queues=True)
+            self._queues_loaded([{"name": "demo_xhs_notes", "ready": 1, "unacknowledged": 0, "consumers": 0}])
+            self.queues_tree.selection_set("0")
+            self._sample_loaded(copy.deepcopy(DEMO_MESSAGE), "离线合成样本")
+            self.status.set("已载入合成样本与演示映射，未连接服务、未写入数据库。")
+        return self._guard(run)
+
+    def save_settings(self):
+        def run():
+            self._idle()
+            rabbit, mysql = self._configs()
+            data = public_settings(rabbit, mysql, self._xhs_config())
+            path = filedialog.asksaveasfilename(parent=self, title="保存小红书入库设置（不含密码）", initialdir=str(settings_path().parent), initialfile="xhs-settings.json", defaultextension=".json", filetypes=[("JSON 文件", "*.json")])
+            if not path: return
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.status.set("设置已保存，未保存两个连接密码")
+        self._guard(run)
+
+    def apply_settings(self, data):
+        self._idle()
+        if not isinstance(data, dict) or not isinstance(data.get("xhs"), dict): raise ValueError("请选择小红书专用设置文件")
+        xhs = normalize_xhs_config(data["xhs"])
+        for key in ("rabbit", "mysql"):
+            if not isinstance(data.get(key, {}), dict): raise ValueError("连接设置格式不正确")
+        self._suspend_changes = True
+        try:
+            for key, variables, defaults in (("rabbit", self.rabbit_vars, DEFAULT_RABBIT),
+                                             ("mysql", self.mysql_vars, DEFAULT_MYSQL)):
+                for name, variable in variables.items():
+                    # A partial import is a fresh connection profile, never a patch
+                    # over the previous host/database/vhost or authentication flags.
+                    value = defaults[name] if name == "password" else data.get(key, {}).get(name, defaults[name])
+                    variable.set(value)
+            for key, variable in self.xhs_vars.items(): variable.set(xhs[key])
+            self.business_rules = copy.deepcopy(xhs["business_rules"])
+        finally:
+            self._suspend_changes = False
+        self._secrets = []
+        self._render_rules()
+        self._invalidate("设置已载入，已忽略文件中的密码。请重新填写密码、载入样本并预检。", clear_queues=True)
+
+    def load_settings(self):
+        def run():
+            self._idle()
+            path = filedialog.askopenfilename(parent=self, title="载入小红书入库设置", filetypes=[("JSON 文件", "*.json")])
+            if not path: return
+            file = Path(path)
+            if file.stat().st_size > 2 * 1024 * 1024: raise ValueError("设置文件超过 2 MiB")
+            self.apply_settings(json.loads(file.read_text(encoding="utf-8-sig")))
+        self._guard(run)
+
+    def _close(self):
+        if self.closing: return
+        self.closing = True
+        if self.job_running or self._active():
+            self.stop_worker()
+            self.status.set("等待当前操作和消息事务结束后关闭…")
+            def wait():
+                if self.job_running or self._active():
+                    self.after(100, wait)
+                else:
+                    self.destroy()
+            self.after(100, wait)
+        else:
+            self.destroy()
+
+    def destroy(self):
+        if self._after_id:
+            try: self.after_cancel(self._after_id)
+            except tk.TclError: pass
+            self._after_id = None
+        super().destroy()

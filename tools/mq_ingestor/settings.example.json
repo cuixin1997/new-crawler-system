@@ -1,5 +1,6 @@
 {
-  "version": 1,
+  "version": 2,
+  "mode": "xhs",
   "rabbit": {
     "host": "",
     "port": 5672,
@@ -15,5 +16,17 @@
     "user": "",
     "database": ""
   },
-  "profiles": []
+  "xhs": {
+    "source_id": "crawler_v2",
+    "timezone": "+08:00",
+    "image_urls_format": "preserve",
+    "business_rules": [
+      {
+        "biz_code": "A0002",
+        "search_category": "A0002",
+        "demand_category": "客餐厅",
+        "node_id": 0
+      }
+    ]
+  }
 }

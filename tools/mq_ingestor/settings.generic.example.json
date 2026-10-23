@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "rabbit": {
+    "host": "",
+    "port": 5672,
+    "username": "",
+    "virtualHost": "/",
+    "tls": false,
+    "managementPort": 15672,
+    "managementTls": false
+  },
+  "mysql": {
+    "host": "",
+    "port": 3306,
+    "user": "",
+    "database": ""
+  },
+  "profiles": []
+}

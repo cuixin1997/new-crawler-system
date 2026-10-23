@@ -916,3 +916,16 @@ DeviceSync复用两条原SQL的LEFT JOIN取得与RuntimeConfig同源的collector
 采集恢复后实际任务#744第1轮success，耗时14秒、解析16条、确认上传2批，未手动新建或指定领取任务。此结果证明新版主APP/后端部署、保活连接和一轮真实业务成功；当前冷却已到期，本次未制造额外请求或修改额度来强制冷却，因此不能把此前500候选RuntimeConfig1次、脚本预检1次、Pull0及后400候选SQLite0读的隔离结果称为本次手机冷却实测。新协议由已部署正式class、APK及此前回环HTTP/生产方法隔离回归支撑，本次未额外登录账号抓取DeviceSync响应以免替换执行器单点会话。
 
 本轮未安装伴生HOOK、发布业务脚本或评论恢复草稿16、改限流策略、清任务数据或运行task_clear_children_mysql.py；线上A0002仍v16。原15行事故记录、Task.java/Tasks.jsx/TaskChildren/事故测试、wrapper及PNG等既有工作保留，不混入本次文档提交。
+
+
+## 2026-10-23 小红书专用 MQ 解析入库工具
+
+用户确认按“取消息、识别业务、解析实体、写业务表、补来源、提交、ACK”实现。tools/mq_ingestor/main.py默认打开专用Tk界面，--generic保留原通用映射，--demo仅合成数据且禁止连接/消费。业务按bizCode及sourceBizCode显式映射search_category/需求类别，历史xhs_sofa不自动改为A0002；新来源task_code为稳定source_id:sourceTaskId，同(note_id,task_id)遇旧任务编码/关键词/分类冲突拒绝覆盖。搜索/用户列表为每个有效笔记保留多来源；详情/评论不伪造搜索来源。
+
+xhs_parser.py覆盖六类XHS端点与现有七表，识别note/note_card/noteCard及外层ID回退，明确笔记缺ID报错，非笔记卡片过滤；正确空数组可零行成功。主子评论保留note/parent上下文，缺note_id可从明确capture:note上下文恢复。xhs_store.py将业务写入、字段状态及_xhs_ingest_inbox成功收据放同一InnoDB事务，提交后才ACK；同消息ID校验正文和有效规则指纹，失败回队并暂停该队列，暂时错误有界重试。数据库串行线程与AMQP事件泵分离，停止/120秒预算在记录和提交边界检查，不承诺即时取消已发SQL。只显式初始化_xhs_ingest_inbox/_xhs_ingest_state，不创建或改造业务表。
+
+专用GUI提供业务规则、七表脱敏预览、当前连接预检、多选队列手动启动及失败收据重试。设置不导出密码、导入忽略密码并重置缺省连接字段；配置变化使样本/预检/旧异步结果失效，运行中锁定配置。固定+08:00；image_urls旧格式未确认，默认保留，完整图片写images_list_json。乱序保护使用消息createdAt发布预约时间，不能保证手机暂存后晚上传的原始捕获顺序；sources截断/未产生MQ的后补来源暂不自动补齐。
+
+验证：Python3.13和工具venv3.12分别通过129项隔离回归（纯解析、内存SQLite/假AMQP和实际Tk组件），包括事务回滚、ACK丢失、来源冲突、详情/预览及乱序、心跳、连接分类和配置切换。另在目标MySQL8.0.25-15上创建随机独立库，仅克隆七表结构；独立连接确认库名及七表零行后，用带数据库/表白名单守卫的连接验证真实InnoDB预检、多表提交/回滚、正文冲突、提交响应丢失后去重、主子评论及空响应，完成后删除该隔离库并核对不存在。未写spider业务数据、未消费真实MQ，也未初始化正式库工具表；不将此称为生产入库验收。证据仅留忽略目录backend/out/mq-sync-audit-20261023/implementation-mysql-isolated.json，不含凭据或原始正文。
+
+现有事故记录、Task/Tasks/TaskChildren/事故测试、wrapper和PNG等原本地工作保留；本次提交只包含工具、相关说明及本节记忆。
