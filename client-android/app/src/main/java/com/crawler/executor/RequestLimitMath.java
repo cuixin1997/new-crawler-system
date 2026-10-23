@@ -20,11 +20,18 @@ public final class RequestLimitMath {
     }
     public static long[] advance(long used, long cycle, long cooldown, long requestLimit, long restSeconds, long eventTime) {
         long nextUsed = used == Long.MAX_VALUE ? used : used + 1;
+        // The persisted deadline is fixed for this rest period. Requests which
+        // actually occurred before it still count toward the day, but must not
+        // build the next cycle or restart the rest when their outbox is replayed.
+        if (requestLimit > 0 && restSeconds > 0 && cooldown > 0 && eventTime < cooldown)
+            return new long[] {nextUsed, cycle, cooldown};
         long nextCycle = cycle == Long.MAX_VALUE ? cycle : cycle + 1;
         long nextCooldown = cooldown;
+        // Keep the expired deadline as a boundary for delayed events, including
+        // an old event received after the next cycle has already begun.
         if (requestLimit > 0 && restSeconds > 0 && nextCycle >= requestLimit) {
             nextCycle %= requestLimit;
-            nextCooldown = Math.max(cooldown, eventTime + restSeconds * 1000L);
+            nextCooldown = eventTime + restSeconds * 1000L;
         }
         return new long[] {nextUsed, nextCycle, nextCooldown};
     }

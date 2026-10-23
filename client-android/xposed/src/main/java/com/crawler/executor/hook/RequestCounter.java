@@ -20,14 +20,17 @@ import java.util.UUID;
 /** Request metadata outbox in the target UID. It never stores URLs, headers or bodies. */
 final class RequestCounter {
     private final HostIdentity host;
+    private final HookRules rules;
     private SQLiteDatabase db;
     private volatile boolean enabled;
     private volatile String binding = "";
     private volatile String timezone = "Asia/Shanghai";
     private volatile boolean injected;
+    private volatile boolean scopeInspectionFailed;
 
-    RequestCounter(String dataDir, HostIdentity host) {
+    RequestCounter(String dataDir, HostIdentity host, HookRules rules) {
         this.host = host;
+        this.rules = rules;
         try {
             File data = new File(dataDir).getCanonicalFile();
             File directory = new File(data, "files/crawler-hook").getCanonicalFile();
@@ -95,7 +98,7 @@ final class RequestCounter {
         catch (Throwable ignored) { db = null; }
     }
 
-    /** Runs immediately before the network interceptor proceeds, independent of response/body rules. */
+    /** Runs only for a request selected by the same live host/path rules as the mirror. */
     private void record() {
         String token, id; long at;
         synchronized (this) {
@@ -164,7 +167,10 @@ final class RequestCounter {
             // Pending unknown-count reports stop automation until durably attributed in the executor.
             try (Cursor cursor = db.rawQuery("SELECT COUNT(*) FROM losses", null)) { if (cursor.moveToFirst()) dropped = cursor.getLong(0); }
         }
-        message.put("counterReady", db != null && injected && enabled && !binding.isEmpty())
+        boolean scopeReady = db != null && declaredScope(rules.current()) && !scopeInspectionFailed;
+        message.put("counterReady", db != null && injected && enabled && !binding.isEmpty() && scopeReady)
+            .put("counterMode", "hook-rules-v1")
+            .put("counterScopeReady", scopeReady)
             .put("counterBinding", binding).put("counterPending", pending).put("counterDropped", dropped);
     }
 
@@ -172,17 +178,25 @@ final class RequestCounter {
         Class<?> type = Class.forName("okhttp3.Interceptor", false, loader);
         Class<?> chain = Class.forName("okhttp3.Interceptor$Chain", false, loader);
         Method request = chain.getMethod("request");
-        Method proceed = chain.getMethod("proceed", Class.forName("okhttp3.Request", false, loader));
-        InvocationHandler handler = new CounterHandler(request, proceed);
+        Class<?> requestType = Class.forName("okhttp3.Request", false, loader);
+        Method proceed = chain.getMethod("proceed", requestType);
+        Method url;
+        try { url = requestType.getMethod("url"); }
+        catch (ReflectiveOperationException failure) { scopeInspectionFailed = true; throw failure; }
+        InvocationHandler handler = new CounterHandler(request, proceed, url);
         injected = true;
         return Proxy.newProxyInstance(loader, new Class<?>[]{type}, handler);
     }
     static boolean owns(Object object) {
         return object != null && Proxy.isProxyClass(object.getClass()) && Proxy.getInvocationHandler(object) instanceof CounterHandler;
     }
+    private static boolean declaredScope(HookRules.Snapshot snapshot) {
+        // Legacy mirror-all and an empty rule set are not an explicitly selected request scope.
+        return snapshot != null && snapshot.rules != null && !snapshot.rules.isEmpty();
+    }
     private final class CounterHandler implements InvocationHandler {
-        private final Method request, proceed;
-        CounterHandler(Method request, Method proceed) { this.request = request; this.proceed = proceed; }
+        private final Method request, proceed, url;
+        CounterHandler(Method request, Method proceed, Method url) { this.request = request; this.proceed = proceed; this.url = url; }
         @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             if (method.getDeclaringClass() == Object.class) {
                 if (method.getName().equals("toString")) return "CxHookRequestCounter";
@@ -191,8 +205,22 @@ final class RequestCounter {
             }
             if (!method.getName().equals("intercept")) throw new UnsupportedOperationException(method.getName());
             try {
-                try { record(); } catch (Throwable ignored) { loss(); }
-                return proceed.invoke(args[0], request.invoke(args[0]));
+                Object originalRequest = request.invoke(args[0]);
+                HookRules.Snapshot snapshot = rules.current();
+                if (declaredScope(snapshot)) {
+                    boolean selected = false;
+                    try {
+                        Object address = url.invoke(originalRequest);
+                        if (address == null) scopeInspectionFailed = true;
+                        else selected = snapshot.limit(address.toString()) > 0;
+                    } catch (Throwable ignored) {
+                        // We cannot attribute an unreadable URL to the selected scope. Do not
+                        // invent a loss event, but never report this process's counter as ready.
+                        scopeInspectionFailed = true;
+                    }
+                    if (selected) try { record(); } catch (Throwable ignored) { loss(); }
+                }
+                return proceed.invoke(args[0], originalRequest);
             } catch (InvocationTargetException wrapped) { throw wrapped.getCause(); }
         }
     }

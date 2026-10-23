@@ -61,7 +61,7 @@ public class OkHookModule extends XposedModule {
         }
         if (info != null && host.packageName.equals(info.packageName) && info.dataDir != null) {
             rules.restore(info.dataDir, host.packageName);
-            if (requestCounter == null) requestCounter = new RequestCounter(info.dataDir, host);
+            if (requestCounter == null) requestCounter = new RequestCounter(info.dataDir, host, rules);
         }
         try {
             Class<?> builder = param.getDefaultClassLoader().loadClass("okhttp3.OkHttpClient$Builder");

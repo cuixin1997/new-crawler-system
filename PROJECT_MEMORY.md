@@ -862,3 +862,18 @@ Android 源文件逐项确认与暂存区一致（保留原有本机 wrapper 修
 验证：State19项+诊断31项，云桥124/心跳17/目录12及既有日志/租约/候选/互斥回归通过；真实回环WS验证连接观察及观察异常隔离。文案41项覆盖未知/过期/额度、最近有效进展、持续异常、清空和脱敏；几何17例及20000组合共87615不变量通过。本机既有Gradle9.7.1离线:app:assembleDebug成功，未提交wrapper或新增依赖。
 
 已adb install -r覆盖小米13/46bd3f89，主APK SHA256=d623db8e2929ca26848573a1ccd25afbc4b4e6ed99b1b4df293363a38ce181b1，安装后base.apk一致。手机使用明确标注演示数据的原生fixture验证气泡展开/收起、拖动左右吸边、横竖屏切换和详情滚动时操作区固定；已退出fixture并恢复竖屏。安装前后runtime.xml及config.xml SHA逐字节一致，desiredRunning=false，TaskLoopService不存在；原独立远程调试服务已恢复，无障碍仍运行，当前PID无FATAL。未打开会自动启动采集的MainActivity、运行真实业务、滑动目标APP、发布业务脚本、安装伴生HOOK或重启后端，A0002仍线上v16/评论补滚草稿16未发布。本轮证明构建/隔离诊断与真机原生布局及覆盖安装，不能称真实采集全链路验收。产物/截图/安装核验仅留backend/out/overlay-20261023；原15行事故及Task/Tasks/TaskChildren/测试、wrapper和PNG等既有工作继续保留。
+
+
+## 2026-10-23 请求额度限定HOOK范围与固定冷却截止
+
+用户要求请求额度仅作用于范围内请求，并确认范围是现有HOOK规则的域名+路径；另询问冷却时停止再启动为何又休息。只读审计及生产Math探针证明：停止/启动本身不改SQLite绝对截止，但旧计数器不按URL过滤，冷却内后台请求每再跨N又把截止推到事件时间+T。不能据此断言手机某一次现象是重置或延期，未采集那次完整时序。
+
+RequestCounter复用Mirror同一HookRules对象，每次实际网络派发前固定快照匹配>0才记录；host大小写、精确path、query/空host沿用既有规则，范围外不计数也不记loss。legacy全流量和空规则不算已声明范围；URL无法读取或数据库失效不伪报可靠，宿主原请求照常派发。报活增加counterMode=hook-rules-v1和独立counterScopeReady，main以-1范围不可靠/0范围健康但未注入/1有效计数区分，任一新鲜不可靠进程不能被另一就绪进程掩盖；新main初始化仅清meters瞬时证明，保留计数、事件、绑定和冷却，避免旧ready=1升级窗口。
+
+Math按请求发生时间固定已经触发的冷却：截止前的请求计日额度，周期及截止保持；截止后新请求继续下一周期。过期截止保留为迟到事件边界，旧事件不加长冷却，也不抹掉已开始的新周期。停启只等原剩余，过期即不重新休息。沿用额度到限暂停自动化与任务领取，不改成请求级网络拒绝；不清/重算历史counts/cycles或旧outbox，它们没有URL，无法精确还原范围。
+
+验证：原目标侧outbox/派发顺序/重放/绑定/禁用/宿主异常回归及新增82项范围/规则热切换/URL反射/存储失效检查通过；HostIdentity17与HookRules/transport66通过。原main额度回归、20项固定冷却Math、34项持久冷却/重复/迟到/跨日、16项多进程与升级证明及12条真实SQLite DDL检查通过。独立复核发现的多进程OR掩盖、磁盘旧ready证明和数据库失效被掩盖均已修复。
+
+本机既有Gradle9.7.1离线构建主APP和伴生HOOK成功，产物留backend/out/quota-scope-20261023：main SHA256=d2547104a7c437363b294edf6f6d66343368174138aff13384b014eb4d716bf0；hook SHA256=8c6f86f25a206c2738a8c5c6e3b71ded7b2b3f14668410fa5ccea60534b3ad17。此时尚未安装或重载目标进程；ADB当前desiredRunning=true且TaskLoopService存在，平台只读running查询为0，已向用户确认更新切换时间，未自行中断采集。实际范围计数和冷却停启仍待新版模块加载后的真机验收。
+
+未重启后端、发布脚本、改任务数据或触发目标请求。原15行事故记录、Task/Tasks/TaskChildren/事故测试、wrapper和PNG等无关工作继续保留；不运行task_clear_children_mysql.py。历史数据恢复及评论补滚草稿16未发布状态不变。

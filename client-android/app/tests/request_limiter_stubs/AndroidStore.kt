@@ -42,9 +42,12 @@ class SQLiteDatabase {
         rows.add(values.values.toMutableMap());return rows.size.toLong()
     }
     fun insertOrThrow(table:String,nullHack:String?,values:ContentValues)=insertWithOnConflict(table,nullHack,values,CONFLICT_REPLACE)
-    fun delete(table:String,where:String,args:Array<String>):Int {
-        val key=where.substringBefore('=').trim();val rows=tables[table]?:return 0
-        val before=rows.size;rows.removeAll{it[key].toString()==args[0]};return before-rows.size
+    fun delete(table:String,where:String?,args:Array<String>?):Int {
+        val rows=tables[table]?:return 0
+        val before=rows.size
+        if(where==null)rows.clear()
+        else {val key=where.substringBefore('=').trim();rows.removeAll{it[key].toString()==args!![0]}}
+        return before-rows.size
     }
 }
 abstract class SQLiteOpenHelper(context:Context,private val name:String,factory:Any?,version:Int) {

@@ -56,7 +56,13 @@ object RequestLimiter {
 
     @Synchronized fun init(context: Context) {
         if (helper != null) return
-        helper = Store(context.applicationContext).apply { setWriteAheadLoggingEnabled(true); writableDatabase }
+        helper = Store(context.applicationContext).apply {
+            setWriteAheadLoggingEnabled(true)
+            // Meter proofs are transient. A new executor must receive the new
+            // companion's scoped proof, never trust an old persisted ready=1.
+            // Request history, bindings, daily usage and deadlines are retained.
+            writableDatabase.delete("meters", null, null)
+        }
     }
     private fun db(): SQLiteDatabase = helper?.writableDatabase ?: error("本地限流数据库未初始化")
     private fun cell(sql: String, vararg args: String): String? = db().rawQuery(sql, args).use {
@@ -178,7 +184,12 @@ object RequestLimiter {
         replace("meters", ContentValues().apply {
             put("app", app); put("process", "${message.optString("process")}:${message.optLong("pid")}")
             put("binding", message.optString("counterBinding")); put("seen", System.currentTimeMillis())
-            put("ready", if (message.optBoolean("counterReady")) 1 else 0)
+            // An older companion counts all traffic. It must not certify the
+            // declared-rule quota after only the main executor APK is updated.
+            // -1 is an unreliable scope; 0 is a healthy scope with no injected
+            // client yet; 1 certifies an active scoped counter.
+            put("ready", if (message.optString("counterMode") != "hook-rules-v1" ||
+                !message.optBoolean("counterScopeReady")) -1 else if (message.optBoolean("counterReady")) 1 else 0)
             put("pending", message.optLong("counterPending").coerceAtLeast(0)); put("dropped", message.optLong("counterDropped").coerceAtLeast(0))
         })
     }
@@ -235,17 +246,19 @@ object RequestLimiter {
         val used = cell("SELECT used FROM counts WHERE app = ? AND account = ? AND day = ?", app, account, day)?.toLong() ?: 0L
         val cooldown = cell("SELECT cooldown FROM cycles WHERE app = ? AND account = ?", app, account)?.toLong() ?: 0L
         var meterReady = false; var pending = 0L; var dropped = 0L; var mismatched = false
+        var scopeUnreliable = false
         db().rawQuery("SELECT binding,seen,ready,pending,dropped FROM meters WHERE app = ?", arrayOf(app)).use {
             while (it.moveToNext()) {
                 if (now - it.getLong(1) >= FRESH_MS) continue
                 pending = maxOf(pending, it.getLong(3)); dropped = maxOf(dropped, it.getLong(4))
                 mismatched = mismatched || it.getString(0) != binding
+                scopeUnreliable = scopeUnreliable || it.getInt(2) < 0
                 meterReady = meterReady || it.getString(0) == binding && it.getInt(2) == 1
             }
         }
         val uncertain = cell("SELECT day FROM uncertain WHERE app = ? AND account = ? AND day = ?", app, account, day) != null
         if (uncertain) dropped = maxOf(dropped, 1L)
-        meterReady = meterReady && !mismatched && pending == 0L && dropped == 0L
+        meterReady = meterReady && !mismatched && !scopeUnreliable && pending == 0L && dropped == 0L
         val enabled = p.getLong("requestLimit") > 0L && p.getLong("restSeconds") > 0L || p.getLong("dailyLimit") > 0L
         val reason = identityReason(app).ifEmpty {
             RequestLimitMath.reason(enabled, account.isNotEmpty(), meterReady, used, p.getLong("dailyLimit"), cooldown, now)
