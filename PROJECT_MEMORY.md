@@ -903,3 +903,16 @@ DeviceSync复用两条原SQL的LEFT JOIN取得与RuntimeConfig同源的collector
 验证：后端business/device96项及采集接口143项隔离回归通过，普通页6/依赖阻塞100条8/就绪100条7次SQL，新增提示未增SQL次数。纯冷却helper42项、发现提示55项、抽取实际TaskLoop领取方法并编译生产Limiter等的集成46项通过：500冷却候选RuntimeConfig1次、脚本预检1次、Pull0次；首100条本地SQLite10读，后400条0读。覆盖混合APP、到期单次恢复、策略探测、旧/坏提示回退、最后复查挡住新增冷却、HTTP中变化不丢响应、换号/取消/未知绑定。真实回环HTTP新提示契约Cloud127/心跳17/目录12及原日志/租约/WS/候选/互斥回归通过；原Limiter生产回归、20 Math/34持久冷却/16多进程及12 SQLite DDL通过，并补binding代次/固定账号查询断言。独立review发现的提示无效后旧缓存回退、旧协议目标改变饥饿、空页冷却显示覆盖、绑定分开读竞态均已收口。
 
 后端正式源码从HEAD白名单导出，仅覆盖本轮TaskManager，排除原Task/TaskChildren等本地修改；47个JDK17源编译为76个class通过。主APK用既有本机Gradle9.7.1离线构建成功，SHA256=4fc40897f82f5291363e8a4cb3b44587dff49458832e695d9fb45d39815b453c，未提交wrapper或加依赖。源码/正式class/APK/证据留backend/out/cooldown-opt-20261023。本节时尚未安装或部署；真实任务#1210第1轮运行、Java PID48076监听，已向用户说明完整生效需要APK更新和后端无热加载重启、会中断采集与使网页会话失效，等待切换选择。原HOOK已为范围计数版本，本轮不改伴生模块或业务脚本，不发布评论草稿16、不改真实DB任务数据、不运行task_clear_children_mysql.py。原15行事故及Task/Tasks/TaskChildren/测试、wrapper和PNG继续保留，不混入提交。
+
+
+## 2026-10-23 用户授权部署冷却候选优化并恢复采集
+
+用户明确选择“现在部署并恢复采集”。切换前再次核对小米13/46bd3f89的desiredRunning=true、主采集/无障碍/独立调试运行，真实任务#1210第1轮执行中；正常STOP后该轮由执行器回报fail、“执行器已停止，任务中断”，确认真实running=0后更新，未重置或重跑该任务。旧主APK、TaskManager三件套及后端服务日志已备份至忽略目录backend/out/cooldown-opt-20261023/deploy。
+
+按APK优先顺序，adb install -r覆盖7efd609对应主APP成功，已安装base.apk SHA256=4fc40897f82f5291363e8a4cb3b44587dff49458832e695d9fb45d39815b453c；伴生HOOK保持8c6f86f25a206c2738a8c5c6e3b71ded7b2b3f14668410fa5ccea60534b3ad17。APP在后端切换期间保持停止。核对旧PID48076的Java路径/命令及8080/8081归属后退出，仅替换正式编译的TaskManager.class/$1/$DeviceConn，其他class与未跟踪TaskChildren等原本地工作未变；start-background.ps1独立隐藏启动新PID58712，双端口同归属、/docs=200、stderr=0，三件套SHA与正式产物一致。
+
+恢复独立调试与MainActivity后，desiredRunning=true且TaskLoopService/AccessibilityBridge/DeviceControlService均运行；runtime.xml和config.xml最终SHA与切换前逐字节相同，当前主进程crash缓冲无FATAL。停止基线与恢复后两次稳定只读DB/WAL摘要显示policies/selected/bindings/counts/cycles/events/uncertain均相同，70143个历史事件与原账号绑定保留，原冷却绝对截止未改；仅保存匿名表摘要和状态，不保留原始凭据/账号缓存。恢复采样有4个新鲜ready=1范围计量进程，绑定一致、pending/dropped为0。
+
+采集恢复后实际任务#744第1轮success，耗时14秒、解析16条、确认上传2批，未手动新建或指定领取任务。此结果证明新版主APP/后端部署、保活连接和一轮真实业务成功；当前冷却已到期，本次未制造额外请求或修改额度来强制冷却，因此不能把此前500候选RuntimeConfig1次、脚本预检1次、Pull0及后400候选SQLite0读的隔离结果称为本次手机冷却实测。新协议由已部署正式class、APK及此前回环HTTP/生产方法隔离回归支撑，本次未额外登录账号抓取DeviceSync响应以免替换执行器单点会话。
+
+本轮未安装伴生HOOK、发布业务脚本或评论恢复草稿16、改限流策略、清任务数据或运行task_clear_children_mysql.py；线上A0002仍v16。原15行事故记录、Task.java/Tasks.jsx/TaskChildren/事故测试、wrapper及PNG等既有工作保留，不混入本次文档提交。
