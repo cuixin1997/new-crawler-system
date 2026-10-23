@@ -10,6 +10,8 @@
 
 采集扩展（多APP、任意层级上传、业务去重、RabbitMQ、手机账号限流和钉钉）的配置与脚本调用见 [采集内置接口与运行配置](../docs/采集内置接口与运行配置.md)。
 
+管理员在“采集调度 → 待入库消息”查看队列统计；RabbitMQ 管理端口独立配置。独立 Python 桌面入库工具、自动字段映射和持久失败重试见 [mq_ingestor](../tools/mq_ingestor/README.md)。统计不消费消息；入库由工具中手动启动。
+
 - JDK 17 或更高（本机已安装 Temurin 17 即可，无需 Maven）
 
 后台独立启动已编译的后端：在 `backend/` 执行 `powershell -NoProfile -File .\start-background.ps1`。

@@ -33,6 +33,7 @@ final class CollectorSettings {
         Map<String, Object> c = new LinkedHashMap<>();
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("enabled", false); r.put("host", ""); r.put("port", 5672); r.put("tls", false);
+        r.put("managementPort", 15672); r.put("managementTls", false);
         r.put("username", ""); r.put("password", ""); r.put("virtualHost", "/");
         r.put("exchange", ""); r.put("routingKey", ""); r.put("timeoutSeconds", 10);
         r.put("queueMode", "fixed"); r.put("queuePrefix", "");
@@ -85,6 +86,8 @@ final class CollectorSettings {
         Map<String,Object> nr = new LinkedHashMap<>(), nd = new LinkedHashMap<>();
         nr.put("enabled", bool(r,"enabled")); nr.put("tls",bool(r,"tls"));
         nr.put("port",number(r,"port",bool(r,"tls")?5671:5672,1,65535));
+        nr.put("managementTls", bool(r,"managementTls"));
+        nr.put("managementPort",number(r,"managementPort",bool(r,"managementTls")?15671:15672,1,65535));
         nr.put("timeoutSeconds",number(r,"timeoutSeconds",10,2,30));
         String queueMode = str(r,"queueMode","fixed");
         if (!Set.of("fixed","url").contains(queueMode)) throw new ApiException("queueMode 仅支持 fixed/url");

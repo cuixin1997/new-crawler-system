@@ -12,6 +12,9 @@ public class Collector extends Api {
     );}
     @Title("读取采集配置") @ReturnNote("rabbit、ding、limits；仅返回凭据存在标识")
     public Object get(){admin();return CollectorSettings.publicConfig();}
+    @Title("待入库队列统计") @Desc("只读查询已保存虚拟主机的RabbitMQ队列数量，不取走消息、不创建或清空队列；数量不等于正文内业务记录数")
+    @ReturnNote("items、totals、checkedAt；messages为总数，ready为待消费，unacknowledged为已投递未确认；checkedAt为Unix秒")
+    public Object queues(){admin();return RabbitManagement.queues(CollectorSettings.object(CollectorSettings.snapshot().get("rabbit")));}
     @Title("保存采集配置") @ReturnNote("保存后新任务读取APP策略，既有计数不清零")
     public Object save(){admin();CollectorSettings.save(getString("config"));return Map.of("ok",true);}
     @Title("测试RabbitMQ连接") @Desc("认证、打开虚拟主机及发布确认通道，不发送测试数据；无法替代实际routingKey绑定验证")

@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Divider, FormControlLabel, IconButton, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
 import SaveIcon from '@mui/icons-material/Save';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/Delete';
 import HubOutlinedIcon from '@mui/icons-material/Devices';
+import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined';
 import PageHeader from '../../PageHeader.jsx';
+import QueueMonitor from '../../components/QueueMonitor.jsx';
 import { api } from '../../api.js';
 import { useToast } from '../../feedback.jsx';
 
@@ -34,20 +36,31 @@ export default function Collector() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [dirty, setDirty] = useState(false);
-  const load = async () => { const c = await api('Collector.Get'); setForm(c); setDirty(false); };
-  useEffect(() => { load().catch((e) => setError(e.message)); }, []);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const mounted = useRef(false);
+  const loadRequest = useRef(0);
+  const load = async () => {
+    const id = ++loadRequest.current;
+    const c = await api('Collector.Get').catch((e) => {
+      if (mounted.current && id === loadRequest.current) throw e;
+      return null;
+    });
+    if (c && mounted.current && id === loadRequest.current) { setForm(c); setDirty(false); }
+  };
+  useEffect(() => { mounted.current = true; load().catch((e) => { if (mounted.current) setError(e.message); }); return () => { mounted.current = false; loadRequest.current += 1; }; }, []);
   const update = (section, key, value) => { setForm((v) => ({ ...v, [section]: { ...v[section], [key]: value } })); setDirty(true); };
   const changeLimit = (i, key, value) => { setForm((v) => ({ ...v, limits: v.limits.map((p, n) => n === i ? { ...p, [key]: value } : p) })); setDirty(true); };
   const run = async (kind, fn) => {
     setBusy(kind); setError('');
-    try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(''); }
+    try { await fn(); } catch (e) { if (mounted.current) setError(e.message); } finally { if (mounted.current) setBusy(''); }
   };
-  const save = () => run('save', async () => { await api('Collector.Save', { config: JSON.stringify(form) }, { post: true }); await load(); toast('采集配置已保存'); });
-  const test = (service, label) => run(service, async () => { await api(service, {}, { post: true }); toast(label); });
+  const save = () => run('save', async () => { await api('Collector.Save', { config: JSON.stringify(form) }, { post: true }); if (!mounted.current) return; await load(); if (mounted.current) toast('采集配置已保存'); });
+  const test = (service, label) => run(service, async () => { await api(service, {}, { post: true }); if (mounted.current) toast(label); });
   if (!form) return <Stack spacing={2}><PageHeader title="采集调度" subtitle="队列投递 · 请求额度 · 运行通知" />{error && <Alert severity="error">{error}</Alert>}</Stack>;
   const { rabbit: r, ding: d } = form;
   const urlQueues = (r.queueMode || 'fixed') === 'url';
   const prefixInvalid = !/^[A-Za-z0-9_]{0,64}$/.test(r.queuePrefix || '');
+  const managementPortInvalid = !Number.isInteger(r.managementPort ?? 15672) || (r.managementPort ?? 15672) < 1 || (r.managementPort ?? 15672) > 65535;
   const queueExample = `${r.queuePrefix || ''}_api.example.com/v1/detail`.replace(/[^A-Za-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
   return <Stack spacing={3} sx={{
     '& .MuiCardContent-root': { p: { xs: 2, md: 3 } },
@@ -59,7 +72,7 @@ export default function Collector() {
     '& .MuiFormControlLabel-label': { typography: 'body2', lineHeight: 1.6 },
     '& .MuiButton-root': { flexShrink: 0, whiteSpace: 'nowrap' },
   }}>
-    <PageHeader title="采集调度" subtitle="统一配置数据出口与目标 APP 的运行节奏" action={<Button startIcon={<SaveIcon />} variant="contained" onClick={save} disabled={!!busy || !dirty || prefixInvalid}>{busy === 'save' ? '保存中…' : '保存配置'}</Button>} />
+    <PageHeader title="采集调度" subtitle="统一配置数据出口与目标 APP 的运行节奏" action={<Button startIcon={<SaveIcon />} variant="contained" onClick={save} disabled={!!busy || !dirty || prefixInvalid || managementPortInvalid}>{busy === 'save' ? '保存中…' : '保存配置'}</Button>} />
     {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
     {dirty && <Alert severity="info">有未保存的修改。连接测试使用已保存配置。</Alert>}
     <Card><CardContent>
@@ -87,6 +100,8 @@ export default function Collector() {
         <TextField label="RabbitMQ 主机" value={r.host} onChange={(e) => update('rabbit', 'host', e.target.value)} placeholder="rabbit.example.com" />
         <TextField label="AMQP 端口" type="number" value={r.port} onChange={(e) => update('rabbit', 'port', number(e.target.value))} />
         <FormControlLabel sx={{ minHeight: 40 }} control={<Switch checked={r.tls} onChange={(e) => { update('rabbit', 'tls', e.target.checked); update('rabbit', 'port', e.target.checked ? 5671 : 5672); }} />} label="TLS 加密连接" />
+        <TextField label="管理端口" type="number" value={r.managementPort ?? 15672} onChange={(e) => update('rabbit', 'managementPort', number(e.target.value))} error={managementPortInvalid} helperText={managementPortInvalid ? '填写 1～65535 的整数端口' : '填写 RabbitMQ 管理页面映射端口，用于队列统计'} />
+        <FormControlLabel sx={{ minHeight: 40 }} control={<Switch checked={!!r.managementTls} onChange={(e) => update('rabbit', 'managementTls', e.target.checked)} />} label="管理接口 HTTPS" />
         <TextField label="用户名" autoComplete="off" value={r.username} onChange={(e) => update('rabbit', 'username', e.target.value)} />
         <Stack sx={{ minWidth: 0, gap: 0.5 }}><TextField label="密码" type="password" autoComplete="new-password" value={r.password || ''} disabled={!!r.clearPassword} onChange={(e) => update('rabbit', 'password', e.target.value)} helperText={r.hasPassword ? '已设置，留空保留' : '尚未设置'} /><FormControlLabel label="清除已保存密码" control={<Checkbox size="small" checked={!!r.clearPassword} onChange={(e) => { update('rabbit', 'clearPassword', e.target.checked); update('rabbit', 'password', ''); }} />} /></Stack>
         <TextField label="虚拟主机" value={r.virtualHost} onChange={(e) => update('rabbit', 'virtualHost', e.target.value)} />
@@ -94,7 +109,8 @@ export default function Collector() {
         <TextField label="Routing key" value={r.routingKey} disabled={urlQueues} onChange={(e) => update('rabbit', 'routingKey', e.target.value)} helperText={urlQueues ? '自动模式使用生成的队列名，忽略此已保存值' : '默认交换机时填写既有队列名'} />
         <TextField label="投递超时（秒）" type="number" value={r.timeoutSeconds} onChange={(e) => update('rabbit', 'timeoutSeconds', number(e.target.value))} />
       </Box>
-      <Stack sx={sectionFooter}><Button variant="outlined" disabled={!!busy || dirty} onClick={() => test('Collector.TestRabbit', 'RabbitMQ 认证与确认通道正常；实际声明、绑定和路由在上传时验证')}>测试连接</Button><Typography variant="caption" color="text.secondary" sx={{ flex: '1 1 280px', lineHeight: 1.7 }}>{urlQueues ? '上传时声明持久 direct 交换机和持久、非独占、不自动删除队列，以队列名为 key 绑定后发布；账号需有声明、绑定及发布权限。连接测试不创建或绑定。' : '使用已有交换机、队列与绑定，不自动创建拓扑。'}</Typography></Stack>
+      <Stack sx={sectionFooter}><Button variant="outlined" disabled={!!busy || dirty} onClick={() => test('Collector.TestRabbit', 'RabbitMQ 认证与确认通道正常；实际声明、绑定和路由在上传时验证')}>测试连接</Button><Button variant="contained" startIcon={<InboxOutlinedIcon />} disabled={!!busy || dirty} onClick={() => setQueueOpen(true)}>待入库消息</Button><Typography variant="caption" color="text.secondary" sx={{ flex: '1 1 280px', lineHeight: 1.7 }}>{urlQueues ? '上传时声明持久 direct 交换机和持久、非独占、不自动删除队列，以队列名为 key 绑定后发布；账号需有声明、绑定及发布权限。连接测试不创建或绑定。' : '使用已有交换机、队列与绑定，不自动创建拓扑。'}</Typography></Stack>
+      <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 1.5, mb: 0 }}>待入库统计使用已保存配置；修改连接信息后请先保存。</Typography>
     </CardContent></Card>
     <Card><CardContent>
       <Stack sx={{ ...sectionHeader, alignItems: 'center', mb: 1 }}><Typography variant="h6">APP 请求额度</Typography><Button startIcon={<AddIcon />} onClick={() => { setForm({ ...form, limits: [...form.limits, { targetApp: '', requestLimit: 0, restSeconds: 0, dailyLimit: 0, timezone: 'Asia/Shanghai' }] }); setDirty(true); }}>添加 APP</Button></Stack>
@@ -126,5 +142,6 @@ export default function Collector() {
         <Stack sx={{ ...sectionFooter, mt: 0 }}><Button variant="outlined" disabled={!!busy || dirty} onClick={() => test('Collector.TestDing', '钉钉测试通知已发送')}>发送测试通知</Button><Chip size="small" variant="outlined" label="凭据仅保存在后端本地配置" sx={{ maxWidth: '100%', height: 'auto', '& .MuiChip-label': { py: 0.5, whiteSpace: 'normal' } }} /></Stack>
       </Stack>
     </CardContent></Card>
+    {queueOpen && <QueueMonitor onClose={() => setQueueOpen(false)} />}
   </Stack>;
 }
