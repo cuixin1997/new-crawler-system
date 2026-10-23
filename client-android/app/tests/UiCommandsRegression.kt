@@ -22,7 +22,8 @@ fun main(args: Array<String>) {
     service.onServiceConnected()
     val ui = UiBridge(service)
     val launchActive = AtomicBoolean(true)
-    val launcher = UiBridge(service, "com.xingin.xhs") { launchActive.get() }
+    val launchLines = mutableListOf<String>()
+    val launcher = UiBridge(service, "com.xingin.xhs", active = { launchActive.get() }, onLog = { launchLines.add(it) })
     val activitiesBefore = service.starts
     check(launcher.launch_app("com.example.target"))
     val appCall = AppCommands.calls.last()
@@ -34,12 +35,18 @@ fun main(args: Array<String>) {
     check(urlCall.method == "openUrl" && urlCall.pkg == "com.xingin.xhs" && urlCall.url == link)
     check(urlCall.context === service && urlCall.hookTarget == "com.xingin.xhs")
     check(service.starts == activitiesBefore) // Both legacy entries must use the shared launch policy.
-    AppCommands.result = "{\"ok\":false,\"code\":\"LAUNCH_FAILED\"}"
+    AppCommands.result = "{\"ok\":false,\"code\":\"HOOK_NOT_READY\",\"message\":\"fixture reason\",\"requestAccepted\":true,\"foregroundConfirmed\":true,\"hookReady\":false}"
     check(!launcher.launch_app("com.example.target") && !launcher.open_xhs_deeplink(link))
+    check(launchLines.any { it.contains("openUrl com.xingin.xhs：HOOK_NOT_READY") && it.contains("fixture reason") &&
+        it.contains("requestAccepted=true") && it.contains("foregroundConfirmed=true") && it.contains("hookReady=false") && it.contains("ms") })
+    check(launchLines.none { it.contains(link) || it.contains("abc_123-ef") })
+    val throwingLogger = UiBridge(service, onLog = { error("diagnostic failure") })
+    check(!throwingLogger.open_xhs_deeplink(link)) // A logging failure cannot change the command result.
     AppCommands.result = "{\"ok\":true}"
     AppCommands.failure = CancellationException("cancel from command")
     rejected<CancellationException> { launcher.launch_app("com.example.target") }
     rejected<CancellationException> { launcher.open_xhs_deeplink(link) }
+    check(launchLines.any { it.contains("openUrl com.xingin.xhs 异常：CancellationException") })
     AppCommands.failure = null
     val callsBeforeExpired = AppCommands.calls.size
     launchActive.set(false)
@@ -139,7 +146,7 @@ fun main(args: Array<String>) {
     try { rejected<IllegalStateException> { ui.tap(20, 20) } }
     finally { Looper.main = false }
     val active = AtomicBoolean(true)
-    val cached = UiBridge(service, null) { active.get() }
+    val cached = UiBridge(service, null, active = { active.get() })
     active.set(false)
     val beforeCancelled = service.gestures.size
     rejected<CancellationException> { cached.tap(20,20) }

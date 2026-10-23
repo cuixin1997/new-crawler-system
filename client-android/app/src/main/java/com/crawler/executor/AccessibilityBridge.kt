@@ -36,6 +36,7 @@ class UiBridge @JvmOverloads constructor(
     private val context: Context,
     private val hookTarget: String? = null,
     private val active: () -> Boolean = { true },
+    private val onLog: (String) -> Unit = { ExecutorState.log(it) },
 ) {
 
     companion object {
@@ -61,9 +62,7 @@ class UiBridge @JvmOverloads constructor(
         requireWorker()
         require(PACKAGE_NAME.matches(package_name)) { "无效的应用包名" }
         svc // Preserve the legacy UI capability's connected-accessibility requirement.
-        val result = AppCommands(context, { active() }, {}, hookTarget).openApp(package_name)
-        checkActive()
-        return JSONObject(result).optBoolean("ok")
+        return applicationCommand("openApp", package_name) { it.openApp(package_name) }
     }
 
     /** 只允许小红书笔记/用户页的标准链接，并强制交给小红书处理。 */
@@ -73,9 +72,29 @@ class UiBridge @JvmOverloads constructor(
             "仅支持 xhsdiscover://item/<id> 或 xhsdiscover://user/<id>"
         }
         svc
-        val result = AppCommands(context, { active() }, {}, hookTarget).openUrl(XHS_PACKAGE, url)
-        checkActive()
-        return JSONObject(result).optBoolean("ok")
+        return applicationCommand("openUrl", XHS_PACKAGE) { it.openUrl(XHS_PACKAGE, url) }
+    }
+
+    /** Keep the legacy Boolean API while retaining the native reason, without recording the URL. */
+    private fun applicationCommand(operation: String, pkg: String, command: (AppCommands) -> String): Boolean {
+        val started = System.nanoTime()
+        fun elapsed() = (System.nanoTime() - started) / 1_000_000L
+        fun diagnostic(line: String) { runCatching { onLog(line) } }
+        diagnostic("应用命令 $operation $pkg：开始")
+        var summary = ""
+        try {
+            val raw = command(AppCommands(context, { active() }, { summary = it }, hookTarget))
+            checkActive()
+            val result = JSONObject(raw)
+            val prefix = summary.ifBlank { "应用命令 $operation $pkg：${result.optString("code")}" }
+            diagnostic("$prefix；${result.optString("message").take(500)}；requestAccepted=${result.opt("requestAccepted")}" +
+                "；foregroundConfirmed=${result.opt("foregroundConfirmed")}；hookReady=${result.opt("hookReady")}" +
+                "；耗时 ${elapsed()}ms")
+            return result.optBoolean("ok")
+        } catch (failure: Exception) {
+            diagnostic("应用命令 $operation $pkg 异常：${failure.javaClass.simpleName}；耗时 ${elapsed()}ms")
+            throw failure
+        }
     }
 
     /** 当前无障碍活动窗口的包名；窗口切换期间可能为空。 */

@@ -6,6 +6,7 @@ import android.app.Application
 class ExecutorApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        ExecutorFileLog.init(this)
         RequestLimiter.init(this)
     }
 }

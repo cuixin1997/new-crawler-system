@@ -214,7 +214,7 @@ class ScriptInitContext(private val bizCode: String) {
     private val active = AtomicBoolean(true)
     fun getBizCode(): String = bizCode
     fun log(line: String) {
-        if (active.get()) ExecutorState.log("初始化 $bizCode：${line.take(300)}")
+        if (active.get()) ExecutorState.log("初始化 $bizCode：$line")
     }
     fun expire() { active.set(false) }
 }
@@ -239,7 +239,7 @@ object Capability {
     /** @return null=该版本尚未提供此能力 */
     fun ui(ctx: RunContext): Any? =
         if (ctx.hasCapability("accessibility") && AccessibilityBridge.instance() != null)
-            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode), { ctx.actionAllowed() }) } else null
+            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode), { ctx.actionAllowed() }, { ctx.log(it) }) } else null
 
     fun hook(ctx: RunContext): Any? =
         if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge(HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }) else null
@@ -307,7 +307,13 @@ object PyRunner {
             worker.submit<String> {
                 try {
                     python.getModule("pyrunner").callAttr("initialize_script",
-                        scriptDir.absolutePath, purgeRoot.absolutePath, ctx).toString()
+                        scriptDir.absolutePath, purgeRoot.absolutePath, ctx).toString().also { result ->
+                            val parsed = JSONObject(result)
+                            if (!parsed.optBoolean("ok")) ExecutorFileLog.append("[ERROR] 业务 $bizCode 初始化异常\n${parsed.optString("error")}")
+                        }
+                } catch (failure: Exception) {
+                    ExecutorFileLog.append("[ERROR] 业务 $bizCode Python 初始化桥异常\n${failure.stackTraceToString()}")
+                    throw failure
                 } finally {
                     ctx.expire()
                     busy.set(false)
@@ -354,7 +360,14 @@ object PyRunner {
                 try {
                     python.getModule("pyrunner")
                         .callAttr("run_task", scriptDir.absolutePath, purgeRoot.absolutePath, entry, ctx)
-                        .toString()
+                        .toString().also { result ->
+                            val parsed = JSONObject(result)
+                            if (!parsed.optBoolean("ok")) ExecutorFileLog.append(
+                                "[ERROR] [task=${ctx.taskId} run=${ctx.runCount}] Python 执行异常\n${parsed.optString("error")}")
+                        }
+                } catch (failure: Exception) {
+                    ExecutorFileLog.append("[ERROR] [task=${ctx.taskId} run=${ctx.runCount}] Python 执行桥异常\n${failure.stackTraceToString()}")
+                    throw failure
                 } finally {
                     ctx.expire()
                     busy.set(false)

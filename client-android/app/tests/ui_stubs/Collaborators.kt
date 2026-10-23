@@ -25,6 +25,7 @@ class AppCommands(
         calls.add(Call(method, pkg, url, context, hookTarget, active))
         failure?.let { throw it }
         beforeResult?.invoke()
+        logger("应用命令 $method $pkg：${org.json.JSONObject(result).optString("code")}")
         return result
     }
 }

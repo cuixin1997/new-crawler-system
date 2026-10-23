@@ -804,3 +804,14 @@ Android 源文件逐项确认与暂存区一致（保留原有本机 wrapper 修
 手机配置SHA在安装及最终验收均不变；已安装APK指纹与正式产物一致，实体小米13当前前台显示新版浅色界面、设备登录在线、远程调试已连接。安装前 desiredRunning=false，最终观察为true且TaskLoopService存在；本轮未发送手机采集启动/停止命令，不将该状态变化归因为代码或承诺运行状态未变。真机当前提示 COUNTER_NOT_READY，未修改账号限流/计数配置，未验证新一轮真实采集成功。本轮没有手动新建、重置或重跑采集任务，没有保存或发布业务脚本，没有更新伴生HOOK，也没有运行 task_clear_children_mysql.py。
 
 备份、正式源码/资源/APK、部署核验与效果截图仅留 backend/out/palette-20261022/。原Task.java、Tasks.jsx清空子任务实现、TaskChildren/事故测试、15行事故记录、Gradle wrapper及用户PNG继续保留；本次Tasks只提交3个级别标签颜色，PROJECT_MEMORY只提交本节，不混入既有未提交内容。历史数据恢复状态不因此改变。
+
+
+## 2026-10-23 APP抓取链路检查与7天文件日志
+
+用户要求仔细检查APP抓取逻辑，并增加日志清空和按天保留最近7天的详细文件日志。抓取流程先只读审计：当前线上A0002 v16与本地app.py/pages/note.py规范换行SHA一致；确认强停后冷启动可能被计数未同步守卫中断（真实#3855栈）、普通云端日志同步HTTP会阻塞Python调用线程（临时JVM探针）、评论滚动false后丢弃新快照导致已到底仍误失败（隔离复现）、初始化失败仍可能先认领后失败（源码路径）。#887深链失败原先仅Boolean，不能据现有日志确定具体原生原因。完整证据、建议及边界见client-android/docs/抓取链路检查-20261023.md。本轮未修上述抓取流程、发布业务脚本或改变任务数据。
+
+日志页新增清空显示和导出7天日志ZIP，清空仅影响APP内存300条记录；文件与云端日志、captures不删除。新DailyLogStore/ExecutorFileLog在files/logs/executor-YYYY-MM-DD.log后台串行写UTF-8，设备本地日期当天及前6日，启动/跨日/导出清理严格命名的自有文件。记录毫秒、线程、任务编号/轮次、完整Python/JVM/cause及晚到异常，保留原uncaught handler。常见凭据脱敏，不记录完整应用链接/请求正文；云端异常16000字符与结果摘要预算保持。待写队列4096条有界，磁盘故障/溢出显示状态，后续记录丢失数；强杀进程末尾未写日志不能保证保留。UiBridge只补实际应用命令状态码、前台/HOOK状态和耗时，不改Boolean接口或限流。
+
+验证：文件日志43项、显示状态并发/清空19项、Python52项、UI命令、请求限流、目标计量及小红书75项通过；现有云桥108/心跳17/应用目录12/候选13及日志预算、租约/状态WS等基线通过。另临时直接编译生产PyRunner/TaskAwait验证4类超时/中断后晚到异常仍完整落文件，原等待结果和busy释放保持。本机原有Gradle9.7.1执行:app:assembleDebug --offline --no-daemon成功，APK SHA256=5695aeb7c061a8a7edbc041717db61babe51bd4636b9847dc0dd791a27becded；没有提交或修改wrapper/依赖。
+
+线上仅做只读任务/设备/HOOK状态和固定发布脚本读取，设备当时空闲、无障碍/ROOT就绪、HOOK接收端监听但小红书targetReady=false。不安装APK、重启后端、启动/停止或滑动目标APP、清空HOOK、发布脚本或新跑真实采集；系统导出界面和真机写盘仍待安装后验收。原清空子任务/事故记录、wrapper/PNG及并行MQ管理相关修改全部保留，不混入本次提交。历史数据恢复状态不因本轮改变。

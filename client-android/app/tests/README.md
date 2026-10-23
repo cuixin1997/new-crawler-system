@@ -1,5 +1,17 @@
 # 安卓执行器回归
 
+## 本地文件日志与清空显示
+
+在仓库根目录运行：
+
+```powershell
+python -X utf8 client-android/app/tests/run_daily_log.py
+python -X utf8 client-android/app/tests/run_executor_state.py
+python -X utf8 -m unittest discover -s client-android/app/tests -p test_script_init.py -v
+```
+
+直接编译生产 DailyLogStore/ExecutorFileLog/ExecutorState，使用临时目录及 Android 最小桩，覆盖跨日和7个自然日（含DST）、并发文件写入、完整堆栈、常见凭据脱敏、ZIP导出、文件保护、磁盘失败和崩溃处理器委派。状态回归覆盖并发日志与清空竞争、300条显示上限及任务轮次前缀。Python检查通过真实临时脚本包验证超过原截断长度的异常完整保留。均不连接真实云端或手机；系统保存文件界面及安装后真实日志落盘仍需设备验收。
+
 ## 本地账号识别与任务身份
 
 在 `client-android/` 运行：

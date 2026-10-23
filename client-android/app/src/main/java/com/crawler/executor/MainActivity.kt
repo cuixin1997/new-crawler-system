@@ -14,6 +14,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -436,6 +437,27 @@ private fun CapabilityHeader(icon: IconKind, title: String, status: String, read
 
 @Composable
 fun LogTab(state: ExecutorState.Ui, padding: PaddingValues) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var exporting by remember { mutableStateOf(false) }
+    val exportLogs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            exporting = true
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { ExecutorFileLog.exportTo(it) }
+                        ?: error("无法写入选择的文件")
+                }
+            }
+            exporting = false
+            result.onSuccess { count ->
+                Toast.makeText(context, "已导出 $count 个日志文件", Toast.LENGTH_LONG).show()
+            }.onFailure { failure ->
+                ExecutorState.error("日志导出失败", failure)
+                Toast.makeText(context, "日志导出失败，请检查保存位置和存储空间", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var errorsOnly by rememberSaveable { mutableStateOf(false) }
     val visible = remember(state.logs, query, errorsOnly) {
@@ -445,6 +467,16 @@ fun LogTab(state: ExecutorState.Ui, padding: PaddingValues) {
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             SectionHeading("运行日志", "最新在前 · ${state.logs.size} 条")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { exportLogs.launch("executor-logs.zip") }, enabled = !exporting) {
+                    Text(if (exporting) "正在导出…" else "导出7天日志")
+                }
+                TextButton(onClick = { ExecutorState.clearLogs() }, enabled = state.logs.isNotEmpty()) { Text("清空显示") }
+            }
+            Text("文件日志按天保存，保留最近7天；清空显示后仍可导出。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Muted)
+            ExecutorFileLog.lastError?.let {
+                Text("文件日志写入异常，请检查存储空间。", style = MaterialTheme.typography.bodySmall, color = ConsoleColors.Error)
+            }
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(value = query, onValueChange = { query = it },
                 placeholder = { Text("搜索任务、模块或关键词", style = MaterialTheme.typography.bodyMedium) },

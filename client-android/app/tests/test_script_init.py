@@ -106,6 +106,25 @@ class ScriptInitTests(unittest.TestCase):
         self.assertIn('ValueError: diagnostic-', result["error"])
         self.assertTrue(result["error"].endswith('-actual-error\n'))
 
+    def test_daily_file_diagnostics_keep_complete_long_task_and_init_errors(self):
+        for mode in ("task", "init"):
+            with self.subTest(mode=mode):
+                message = "trace-start-" + "中" * 40000 + "-trace-end"
+                source = "raise ValueError(%r)" % message
+                if mode == "task":
+                    files = {"app.py": "class TaskClass:\n    def __init__(self, ctx): pass\n"
+                             "    def setup(self): pass\n    def teardown(self): pass\n"
+                             "    def run(self): " + source + "\n"}
+                else:
+                    files = {"init.py": source + "\n"}
+                directory = self.package("complete_" + mode, files)
+                result = (json.loads(runner.run_task(str(directory), str(self.root), "app.py", self.ctx))
+                          if mode == "task" else self.initialize(directory))
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["error"].startswith("Traceback"))
+                self.assertIn("ValueError: " + message, result["error"])
+                self.assertTrue(result["error"].endswith("-trace-end\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

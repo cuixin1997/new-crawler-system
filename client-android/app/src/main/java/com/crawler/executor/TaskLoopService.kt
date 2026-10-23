@@ -324,7 +324,7 @@ class TaskLoopService : Service() {
                         { loopFlag.get() && !PyRunner.isBusy() },
                         { pullCandidate(client, device, it) }) { id, failure ->
                         if (failure is java.io.IOException || (failure is CloudApiException && failure.code == 401)) throw failure
-                        ExecutorState.log("任务 $id 暂不可执行：${failure.message?.take(250)}；继续检查其他任务")
+                        ExecutorState.error("任务 $id 暂不可执行：${failure.message?.take(250)}；继续检查其他任务", failure)
                         ExecutorState.update { it.copy(status = "任务 $id 暂不可执行，继续检查其他任务") }
                     }
                     val didWork = candidates.didWork
@@ -339,7 +339,7 @@ class TaskLoopService : Service() {
                 } catch (e: Exception) {
                     failStreak++
                     val wait = minOf(30_000L, 1000L * (1L shl minOf(failStreak, 5)))
-                    ExecutorState.log("出错：${e.message}，${wait / 1000}s 后重试")
+                    ExecutorState.error("出错：${e.message}，${wait / 1000}s 后重试", e)
                     ExecutorState.update { it.copy(status = "出错：${e.message}") }
                     if (loopFlag.get()) try {
                         Thread.sleep(wait)
@@ -354,7 +354,7 @@ class TaskLoopService : Service() {
             if (!loopFlag.get()) return
             setDesiredRunning(this, false)
             RootWatchdog.disarm(applicationContext)
-            ExecutorState.log("执行器无法启动：${e.message}")
+            ExecutorState.error("执行器无法启动：${e.message}", e)
             ExecutorState.update { it.copy(running = false, status = "无法启动：${e.message}") }
         } finally {
             presence?.close()
@@ -428,7 +428,7 @@ class TaskLoopService : Service() {
         ExecutorState.update { it.copy(currentTask = "#$taskId $name", status = "执行中") }
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
         val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device, runCount) }
-        fun taskLog(line: String) { ExecutorState.log(line); buffer.add(line) }
+        fun taskLog(line: String) { ExecutorState.logTask(taskId, runCount, line); buffer.add(line) }
         val lease = if (task.optInt("progressWsPort") in 1..65535) TaskLeaseState(timeout) else null
         val progress = TaskRunProgress(timeout, ::taskLog, leaseRemaining = lease?.let { { it.remainingMillis() } })
         taskLog("[INFO] 执行开始：第 $runCount 次，级别 $taskLevel，超时 ${timeout}s")
@@ -501,6 +501,7 @@ class TaskLoopService : Service() {
                                 else "[WARN] 上传返回未确认，请等待业务脚本重试")
                         }.toString()
                     } catch (failure: Exception) {
+                        ExecutorState.error("任务 #$taskId 第 $runCount 次采集结果上传失败", failure)
                         taskLog("[ERROR] 采集结果上传失败：${failure.javaClass.simpleName}")
                         if (guard.isActive()) notifyFailure(client, taskId, runCount, device, "upload_failure", targetApp, "")
                         throw failure
@@ -540,10 +541,12 @@ class TaskLoopService : Service() {
                 message = r.optString("result").take(900)
             } else {
                 val detail = r.optString("error")
-                detail.lineSequence().filter { it.isNotBlank() }.forEach { taskLog("[ERROR] $it") }
+                // Full traceback is already stored by the Python worker; retain the cloud transport budget.
+                detail.takeLast(16_000).lineSequence().filter { it.isNotBlank() }.forEach { taskLog("[ERROR] $it") }
                 message = detail.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty().take(900)
             }
         } catch (e: Exception) {
+            ExecutorState.error("任务 #$taskId 第 $runCount 次执行异常", e)
             message = (e.message ?: e.toString()).take(900)
             taskLog("[ERROR] 执行异常：$message")
         }
@@ -565,7 +568,7 @@ class TaskLoopService : Service() {
         val report = runCatching { client.report(taskId, status, message, device, runCount) }
         statusChannel?.close()
         report.onFailure {
-            ExecutorState.log("任务 #$taskId 结果上报失败：${it.message}（云端可能按超时处理）")
+            ExecutorState.error("任务 #$taskId 第 $runCount 次结果上报失败：${it.message}（云端可能按超时处理）", it)
         }
         ExecutorState.log("任务结束：#$taskId $status${if (message.isNotEmpty()) " — ${message.take(150)}" else ""}")
         ExecutorState.update {
