@@ -877,3 +877,16 @@ Math按请求发生时间固定已经触发的冷却：截止前的请求计日�
 本机既有Gradle9.7.1离线构建主APP和伴生HOOK成功，产物留backend/out/quota-scope-20261023：main SHA256=d2547104a7c437363b294edf6f6d66343368174138aff13384b014eb4d716bf0；hook SHA256=8c6f86f25a206c2738a8c5c6e3b71ded7b2b3f14668410fa5ccea60534b3ad17。此时尚未安装或重载目标进程；ADB当前desiredRunning=true且TaskLoopService存在，平台只读running查询为0，已向用户确认更新切换时间，未自行中断采集。实际范围计数和冷却停启仍待新版模块加载后的真机验收。
 
 未重启后端、发布脚本、改任务数据或触发目标请求。原15行事故记录、Task/Tasks/TaskChildren/事故测试、wrapper和PNG等无关工作继续保留；不运行task_clear_children_mysql.py。历史数据恢复及评论补滚草稿16未发布状态不变。
+
+
+## 2026-10-23 用户授权更新范围额度主APP/HOOK并恢复采集
+
+用户明确选择“现在更新，完成后恢复采集”。切换前手机desiredRunning=true，主采集/无障碍/独立调试均运行；当时平台任务#753第1轮正在执行，已告知按授权正常STOP。本轮#753随后由执行器回报fail、“执行器已停止，任务中断”，未擅自重置或重跑。正常退出后为防旧进程继续写入，停止主APP和小红书进程，备份两个旧APK；未清应用数据、账号计数或任务采集结果。
+
+adb install -r依次覆盖229b41b对应主APP和伴生HOOK均Success，已安装base.apk分别核对SHA256=d2547104a7c437363b294edf6f6d66343368174138aff13384b014eb4d716bf0和8c6f86f25a206c2738a8c5c6e3b71ded7b2b3f14668410fa5ccea60534b3ad17。安装后恢复独立调试，最终主采集循环、无障碍和独立调试均运行，desiredRunning=true；runtime.xml和config.xml最终SHA与切换前逐字节相同，当前主进程无FATAL。旧小红书进程已终止，后续不同PID进程已完成规则同步；新main清旧meters后，观察到3个新鲜ready=1进程，绑定一致、pending/dropped均0，可结合新main只接受hook-rules-v1+counterScopeReady的逻辑确认新版范围计量报活。
+
+请求库仅在内存/临时目录只读解析DB/WAL并PRAGMA quick_check，持久证据只留表行数/SHA及不含账号原值的状态；对活动库采用单次tar读DB/WAL及连续两次核心计量表一致核验，不称完整库的原子在线备份。停机基线与新main运行后的policies/selected/bindings/counts/cycles/events/uncertain摘要均相同，70143个历史事件与原账号绑定保留；account_profiles的采样时间和meters预期会变，不要求整个文件哈希不变。原冷却绝对截止始终相同，基线剩余约76秒，随后自然到期为0，未清零或重设整段冷却。
+
+采集已恢复，平台实际任务#1198第1轮success，执行日志统计耗时29秒、确认上传3批、详情新增/复用均0；随后正常领取#1201，未手动新建、重置或运行这些任务。该结果为更新/加载/计数保留及一轮真实业务成功证据，不把它当所有接口范围及所有停启冷却边界的实机覆盖；本轮未专门制造额外范围外请求或反复停启真实采集。前述范围/时间边界由生产代码隔离回归覆盖。
+
+备份、APK、匿名表摘要和核验报告留在backend/out/quota-scope-20261023/install；未留原始账号缓存或配置凭据、未改后端/业务脚本/限流配置、未发布评论恢复草稿16、未运行task_clear_children_mysql.py。原15行事故及Task/Tasks/TaskChildren/测试、wrapper和PNG继续保留，不混入本次文档提交。
