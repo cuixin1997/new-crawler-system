@@ -844,3 +844,10 @@ Android 源文件逐项确认与暂存区一致（保留原有本机 wrapper 修
 隔离验证：脚本94例（新增恢复19）、云桥120项及原心跳/目录/状态WS/租约/候选/互斥基线，初始化生命周期与新增预检22项、领取前准备29项、异步日志46项、实际HTTP脚本响应边界10项及应用命令/UI/限流专项通过。Python3.12 AST无错误，保留既有动态self.task无法静态证明警告。独立review发现的跨业务成功缓存时效、合法转义大包、False但实际有进展及UiBridge命令外冷却等待均修复并有相应验证。主APK用本机原Gradle9.7.1离线构建成功，SHA256=dfb2a3a7e2c01f5cb7943974b04efd5a20f54c2331f0b4c9112537514341ec7f；wrapper/依赖未改未提交。
 
 本轮不安装APK、不重启后端、不发布业务脚本、不打开/停止/滑动手机页面或重跑真实采集任务；只新增已授权草稿。不能把隔离通过、APK构建或草稿保存称为已生效或真机采集成功。报告和README已更新；固定基线/候选及APK仅留忽略目录backend/out/app-fixes-20261023。原15行事故记录、Task.java/Tasks.jsx/TaskChildren/事故测试、wrapper及PNG均保留，不混入本次提交，历史数据恢复状态不变。
+
+
+## 2026-10-23 用户授权覆盖安装抓取修复APK
+
+用户明确要求安装到手机。安装前重新核对实体小米13/46bd3f89、真实running=0、runtime.desiredRunning=false；原无障碍和独立远程调试服务运行，主采集服务不存在。备份旧APK到忽略目录backend/out/app-fixes-20261023/install/previous-base.apk（SHA256=0f81b8219f417b05c3382c89516df984ee187a675cf87972cc6454d1788d8681），再adb install -r覆盖安装6221ae4对应主APK，返回Success；已安装base.apk SHA256=dfb2a3a7e2c01f5cb7943974b04efd5a20f54c2331f0b4c9112537514341ec7f，与构建产物一致，未清应用数据或安装伴生HOOK。
+
+保持原手动停止状态，未打开会autoStartOnOpen的MainActivity。安装后原独立DeviceControlService未自动恢复，使用已有ROOT正常DEBUG_START意图仅恢复该服务；最终调试controlConnected=true、无障碍和HOOK接收端已就绪，TaskLoopService不存在，collectionRunning=false、pythonBusy=false，真实running仍0。runtime.xml与config.xml SHA256均和安装前逐字节相同，desiredRunning仍false。新文件files/logs/executor-2026-10-23.log已实际生成并含启用记录，本次读取无FATAL；新进程ROOT状态NOT_CHECKED，未为验收而启动采集或触发ROOT准备。未点击/滑动目标APP、重跑任务、发布草稿或重启后端；线上脚本仍v16，评论恢复草稿16未发布。此结果为覆盖安装/状态与文件日志核验，不是真机采集全链路验收。原本地事故/Task/Tasks/TaskChildren/wrapper/PNG内容继续保留。
