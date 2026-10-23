@@ -175,8 +175,15 @@ fun main() {
     RequestLimiter.applyPolicy(policy())
     denied("ACCOUNT_REQUIRED")
     preparationDenied("ACCOUNT_REQUIRED")
+    val firstBindingGeneration=RequestLimiter.bindingGeneration()
     RequestLimiter.selectAccount(APP,"target-account-A")
+    check(RequestLimiter.bindingGeneration()==firstBindingGeneration+1)
+    RequestLimiter.selectAccount(APP,"target-account-A")
+    check(RequestLimiter.bindingGeneration()==firstBindingGeneration+1) // Repeated identity checks do not invalidate admission caches.
     val old=binding()
+    check(RequestLimiter.bindingForAccount(APP,"target-account-A")==old)
+    check(RequestLimiter.bindingForAccount(APP,"other-account")==null)
+    check(RequestLimiter.bindingForAccount(APP,"")==null)
     denied("COUNTER_NOT_READY")
     check(!RequestLimiter.checkAppPreparation(APP)) // Stale/no meter can only prepare the target, not ordinary actions.
     ready(mode=null);denied("COUNTER_NOT_READY") // Old full-traffic modules cannot prove scoped accounting.

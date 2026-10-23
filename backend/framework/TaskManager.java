@@ -911,18 +911,29 @@ public final class TaskManager {
     public static Map<String, Object> deviceSync(String username, String deviceParam, long afterAt, long afterId) {
         String device = str(deviceHeartbeat(username, deviceParam).get("device"));
         List<String> codes = new ArrayList<>();
-        for (Map<String, Object> row : Db.query("SELECT b.code FROM crawler_business_device bd"
+        List<Map<String, Object>> targets = new ArrayList<>();
+        for (Map<String, Object> row : Db.query("SELECT b.code,cp.target_app FROM crawler_business_device bd"
                 + " JOIN crawler_business b ON b.id = bd.business_id JOIN crawler_device d ON d.id = bd.device_id"
+                + " LEFT JOIN crawler_collection_policy cp ON cp.biz_code = b.code"
                 + " WHERE d.name = ? AND d.username = ? AND d.enabled = 1 AND b.enabled = 1 ORDER BY b.code", device, username)) {
             codes.add(str(row.get("code")));
+            targets.add(Map.of("bizCode", str(row.get("code")), "targetApp", str(row.get("target_app"))));
         }
         List<Long> ids = new ArrayList<>();
+        List<Map<String, Object>> hints = new ArrayList<>();
         List<Map<String, Object>> rows = List.of();
         if (!codes.isEmpty() && Db.cell("SELECT 1 FROM crawler_task WHERE device_name = ? AND status = 'running' LIMIT 1", device) == null) {
             rows = deviceCandidates(username, device, afterAt, afterId);
             Set<Long> ready = readyDependencies(rows);
             for (Map<String, Object> row : rows) {
-                if (ready.contains(asLong(row.get("id")))) ids.add(asLong(row.get("id")));
+                if (ready.contains(asLong(row.get("id")))) {
+                    long taskId = asLong(row.get("id"));
+                    ids.add(taskId);
+                    // Discovery hints only: RuntimeConfig and Pull still recheck the
+                    // current policy, bindings and task state before any execution.
+                    hints.add(Map.of("taskId", taskId, "bizCode", str(row.get("biz_code")),
+                            "targetApp", str(row.get("target_app"))));
+                }
             }
         }
         boolean more = rows.size() == 100;
@@ -930,7 +941,9 @@ public final class TaskManager {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("device", device);
         out.put("bizCodes", codes);
+        out.put("bizTargets", targets);
         out.put("taskIds", ids);
+        out.put("taskHints", hints);
         out.put("hasMore", more);
         out.put("afterAt", more ? asLong(last.get("next_run_at")) : 0L);
         out.put("afterId", more ? asLong(last.get("id")) : 0L);
@@ -939,10 +952,11 @@ public final class TaskManager {
 
     private static List<Map<String, Object>> deviceCandidates(String username, String device, long afterAt, long afterId) {
         // This join proves the same business execution grant as canExecuteTask, in a single SQL snapshot.
-        return Db.query("SELECT t.id,t.params,t.next_run_at FROM crawler_task t"
+        return Db.query("SELECT t.id,t.params,t.next_run_at,t.biz_code,cp.target_app FROM crawler_task t"
                             + " JOIN crawler_business b ON b.code = t.biz_code AND b.enabled = 1"
                             + " JOIN crawler_business_device bd ON bd.business_id = b.id"
                             + " JOIN crawler_device d ON d.id = bd.device_id"
+                            + " LEFT JOIN crawler_collection_policy cp ON cp.biz_code = t.biz_code"
                             + " WHERE d.name = ? AND d.username = ? AND d.enabled = 1 AND t.enabled = 1 AND t.status <> 'running'"
                             + " AND t.next_run_at <= ? AND (t.interval_seconds > 0 OR t.status = 'pending')"
                             + " AND (t.next_run_at > ? OR (t.next_run_at = ? AND t.id > ?))"

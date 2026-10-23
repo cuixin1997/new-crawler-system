@@ -39,6 +39,8 @@ public final class BusinessDevicesTest {
         return (Map<String,Object>)new Request(user,"device",device,"afterAt",at,"afterId",id).deviceSync();
     }
     @SuppressWarnings("unchecked") static List<Object> ids(Map<String,Object> sync) { return (List<Object>)sync.get("taskIds"); }
+    @SuppressWarnings("unchecked") static List<Map<String,Object>> hints(Map<String,Object> sync) { return (List<Map<String,Object>>)sync.get("taskHints"); }
+    @SuppressWarnings("unchecked") static List<Map<String,Object>> targets(Map<String,Object> sync) { return (List<Map<String,Object>>)sync.get("bizTargets"); }
     static Set<Long> numbers(List<?> list) { Set<Long> result=new HashSet<>();for(Object v:list)result.add(n(v));return result; }
     static void denied(int code,Runnable call) {
         try {call.run();throw new AssertionError("Expected denial "+code);}
@@ -89,6 +91,23 @@ public final class BusinessDevicesTest {
         check(TaskManager.bizDevices(1).size()==2,"many-to-many binding/deduplication");
         check(numbers(ids(sync("worker","phone",0,0))).equals(Set.of(1L,5L,7L)),"binding grants other submitters' due tasks; pause/time/complete filters remain");
         check(numbers(ids(sync("worker","detail-phone",0,0))).equals(Set.of(2L)),"child must use own business binding");
+        Db.execute("INSERT INTO crawler_collection_policy(biz_code,target_app,resource_type,dedupe_mode,updated_at) VALUES('search','com.example.first','detail','none',0)");
+        int plainStatementBefore=Db.statements;
+        Map<String,Object> hinted=sync("worker","phone",0,0);
+        int plainStatements=Db.statements-plainStatementBefore;
+        check(plainStatements==6,"Hinted discovery added queries to registration/binding/busy/page scan");
+        check(numbers(hints(hinted).stream().map(row->row.get("taskId")).toList()).equals(numbers(ids(hinted))),"task hints do not match executable IDs");
+        for(Map<String,Object> hint:hints(hinted)) {
+            check(hint.keySet().equals(Set.of("taskId","bizCode","targetApp")),"hint leaked parameters or runtime policy");
+            var runtime=CollectionStore.runtimeConfig("worker","worker-token",n(hint.get("taskId")));
+            check(runtime.get("bizCode").equals(hint.get("bizCode"))&&runtime.get("targetApp").equals(hint.get("targetApp")),"hint disagrees with authoritative runtime source");
+        }
+        check(targets(hinted).equals(List.of(Map.of("bizCode","search","targetApp","com.example.first"))),"bound target list disagrees with policy source");
+        Map<String,Object> missingPolicy=sync("worker","detail-phone",0,0);
+        check(hints(missingPolicy).equals(List.of(Map.of("taskId",2L,"bizCode","detail","targetApp",""))),"missing policy lost legacy candidate or inferred a target");
+        check(targets(missingPolicy).equals(List.of(Map.of("bizCode","detail","targetApp",""))),"missing business policy must stay explicitly unknown");
+        Db.execute("UPDATE crawler_collection_policy SET target_app='com.example.changed' WHERE biz_code='search'");
+        check(hints(sync("worker","phone",0,0)).stream().allMatch(hint->"com.example.changed".equals(hint.get("targetApp"))),"discovery cached an outdated policy target");
         check(ids(sync("admin","admin-phone",0,0)).isEmpty(),"admin bypassed device binding");
         denied(403,()->sync("bob","phone",0,0));
         new Business("admin",1,"["+phone+","+second+","+admin+"]").setDevices();
@@ -103,6 +122,7 @@ public final class BusinessDevicesTest {
         check(Boolean.FALSE.equals(wsClaim.invoke(null,7L,"phone",0)),"WS claim bypassed per-device serial execution");
         check(TaskManager.pullTask("worker",1,"second").get("claimed").equals(false),"same task claimed twice");
         check(ids(sync("worker","phone",0,0)).isEmpty(),"busy device discovery returned work");
+        check(hints(sync("worker","phone",0,0)).isEmpty(),"busy device leaked executable hints");
         new Business("admin",1,"["+second+","+admin+"]").setDevices();
         check(ids(sync("worker","phone",0,0)).isEmpty(),"unbinding not applied");
         check(TaskManager.pullTask("worker",7,"phone").get("claimed").equals(false),"stale candidate bypassed unbinding");
@@ -131,6 +151,8 @@ public final class BusinessDevicesTest {
         long at=0,cursor=0;Set<Long> discovered=new HashSet<>();int pages=0;String snapshot=tasks();
         do {
             Map<String,Object> page=sync("worker","detail-phone",at,cursor);discovered.addAll(numbers(ids(page)));
+            check(numbers(hints(page).stream().map(row->row.get("taskId")).toList()).equals(numbers(ids(page))),"cursor page hints include filtered dependencies");
+            check(targets(page).stream().map(row->row.get("bizCode")).collect(java.util.stream.Collectors.toSet()).equals(Set.of("detail","other")),"all-bound business targets were limited to current page");
             at=n(page.get("afterAt"));cursor=n(page.get("afterId"));pages++;
             check(pages<10,"cursor never finishes");
         } while(cursor!=0);
@@ -175,15 +197,21 @@ public final class BusinessDevicesTest {
         for(long id=10000;id<10100;id++)task(id,9999,"budget","alice","pending","{\"_wait_task_id\":9999,\"_wait_run_count\":1}");
         int statementBefore=Db.statements;
         var blockedPage=sync("worker","batch-phone",0,0);
-        check(Db.statements-statementBefore<=8,"Sync regressed to per-row SQL");
+        int blockedStatements=Db.statements-statementBefore;
+        check(blockedStatements<=8,"Sync regressed to per-row SQL");
         check(ids(blockedPage).isEmpty()&&Boolean.TRUE.equals(blockedPage.get("hasMore")),"Blocked page or cursor semantics changed");
+        check(hints(blockedPage).isEmpty()&&targets(blockedPage).size()==1,"blocked page hints or full target list changed");
         Db.execute("INSERT INTO crawler_collection_source(source_key,resource_key,detail_task_id,source_task_id,source_run_count,source_level,source_biz_code,source_submitter,root_task_id,parent_task_id,created_at) VALUES('batch-fixture','batch-fixture',10000,9999,1,0,'budget','alice',9999,0,0)");
         Db.execute("INSERT INTO crawler_collection_producer_success(task_id,run_count) VALUES(9999,1)");
         check(numbers(ids(sync("worker","batch-phone",0,0))).equals(Set.of(10000L)),"Successful-source fallback lost");
         Db.execute("UPDATE crawler_task SET enabled=0 WHERE id=9999");
         check(ids(sync("worker","batch-phone",0,0)).isEmpty(),"Disabled producer history bypassed dependency");
         Db.execute("UPDATE crawler_task SET enabled=1,status='success',run_count=1 WHERE id=9999");
-        check(ids(sync("worker","batch-phone",0,0)).size()==100,"Successful common parent did not release page");
+        statementBefore=Db.statements;
+        var fullPage=sync("worker","batch-phone",0,0);
+        int fullStatements=Db.statements-statementBefore;
+        check(ids(fullPage).size()==100,"Successful common parent did not release page");
+        check(fullStatements==7&&hints(fullPage).size()==100,"100 hints caused N+1 policy reads");
         Db.execute("UPDATE crawler_task SET params='{}' WHERE id=10001");
         Db.execute("UPDATE crawler_task SET params='[]' WHERE id=10002");
         Db.execute("UPDATE crawler_task SET params='{\"_wait_task_id\":10003,\"_wait_run_count\":1}' WHERE id=10003");
@@ -212,7 +240,7 @@ public final class BusinessDevicesTest {
         Db.scanHook=()->{sessions.remove("worker-token");};
         try{denied(401,()->sync("worker","batch-phone",0,0));}finally{Db.scanHook=null;sessions.put("worker-token",saved);}
         check("login".equals(AuthManager.effective("Task.DeviceHeartbeat").get("access")),"Heartbeat is public");
-        System.out.println("PASS: "+checks+" business/device checks; isolated in-memory SQLite, no MySQL/device/network");
+        System.out.println("PASS: "+checks+" business/device checks; isolated in-memory SQLite, no MySQL/device/network; hinted Sync SQL plain="+plainStatements+", blocked100="+blockedStatements+", ready100="+fullStatements);
     }
 }
 '''

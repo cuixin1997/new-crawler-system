@@ -33,6 +33,10 @@ object RequestLimiter {
     private const val FRESH_MS = 12_000L
     private data class Identity(val state: String, val checkedNanos: Long, val account: String = "")
     private val identities = mutableMapOf<String, Identity>()
+    @Volatile private var bindingEpoch = 0L
+
+    /** In-memory invalidation signal; checking cached admission never reads SQLite per candidate. */
+    fun bindingGeneration(): Long = bindingEpoch
 
     private class Store(context: Context) : SQLiteOpenHelper(context, "request-limits.db", null, 3) {
         override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
@@ -121,6 +125,7 @@ object RequestLimiter {
             database.delete("meters", "app = ?", arrayOf(app))
             database.setTransactionSuccessful()
         } finally { database.endTransaction() }
+        bindingEpoch++
     }
 
     @Synchronized fun accountFor(app: String): String =
@@ -129,6 +134,11 @@ object RequestLimiter {
     @Synchronized fun hasPolicy(app: String): Boolean = helper != null && policy(app) != null
     @Synchronized fun bindingFor(app: String): String =
         if (helper == null) "" else cell("SELECT binding FROM selected WHERE app = ?", app).orEmpty()
+
+    /** Pin a deferred observation atomically; a new account must not inherit the old account's cutoff. */
+    @Synchronized fun bindingForAccount(app: String, expectedAccount: String): String? =
+        if (helper == null || expectedAccount.isBlank()) null else
+            cell("SELECT binding FROM selected WHERE app = ? AND account = ?", app, expectedAccount)
 
     @Synchronized fun requireAutoAccount(app: String) {
         require(app == "com.xingin.xhs")

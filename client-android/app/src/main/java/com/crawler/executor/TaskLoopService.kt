@@ -29,6 +29,14 @@ class TaskLoopService : Service() {
     private val capabilityWaits = mutableMapOf<String, String>()
     private val targetPreparationRetryAt = mutableMapOf<String, Long>()
     private val notificationKeys = ConcurrentHashMap.newKeySet<String>()
+    private val cooldowns = TaskCooldownGate()
+    private val cooldownProbeAt = mutableMapOf<String, Long>()
+    private val admissionBindings = mutableMapOf<String, String>()
+    private var admissionBindingGeneration = -1L
+    private var allBoundTargets: Set<String>? = null
+    private var lastDiscoveryNanos = 0L
+    private val cooldownRefreshMillis = 15_000L
+    private var pageHadCooldown = false
 
     companion object {
         private const val CHANNEL_ID = "executor"
@@ -279,6 +287,7 @@ class TaskLoopService : Service() {
     private fun loop(prepareAccessibility: Boolean) {
         var presence: DevicePresence? = null
         try {
+            resetAdmission()
             val cfg = Config.load(getSharedPreferences("config", MODE_PRIVATE))
             connectionConfig = cfg
             // The Service can survive a stop/start hand-off while the account or device changes.
@@ -328,21 +337,35 @@ class TaskLoopService : Service() {
                         Thread.sleep(1000L)
                         continue
                     }
+                    waitForCoolingTargets()
+                    if (!loopFlag.get()) break
                     ScriptBootstrap.restore(applicationContext, cfg, store)
                     val sync = ScriptBootstrap.refresh(client, cfg, store, afterAt, afterId)
+                    lastDiscoveryNanos = System.nanoTime()
+                    val hints = TaskDiscoveryHints.parse(sync)
+                    allBoundTargets = hints.allBoundTargets
+                    allBoundTargets?.let {
+                        cooldowns.retainApps(it)
+                        cooldownProbeAt.keys.retainAll(it)
+                        admissionBindings.keys.retainAll(it)
+                    }
                     val bound = sync.getJSONArray("bizCodes").toSet()
                     capabilityWaits.keys.retainAll(bound)
                     afterAt = sync.optLong("afterAt")
                     afterId = sync.optLong("afterId")
                     if (PyRunner.isBusy()) continue
                     val ids = sync.getJSONArray("taskIds")
+                    pageHadCooldown = false
+                    allBoundTargets?.firstNotNullOfOrNull { app -> cooldowns.blocked(app, admissionBinding(app)) }
+                        ?.let { showCooldown(it.app, it.remainingMillis) }
+                    announceResumedCooldowns()
                     val scripts = TaskScriptPreflight({ loopFlag.get() && !PyRunner.isBusy() }) { business ->
                         ScriptBootstrap.prepareForTask(client, store, business,
                             TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
                     }
                     val candidates = TaskCandidates.run(ids.length(), { ids.getLong(it) },
                         { loopFlag.get() && !PyRunner.isBusy() },
-                        { pullCandidate(client, device, it, scripts) }) { id, failure ->
+                        { pullCandidate(client, device, it, scripts, hints.targetsByTask[it]) }) { id, failure ->
                         if (failure is java.io.IOException || (failure is CloudApiException && failure.code == 401)) throw failure
                         ExecutorState.error("任务 $id 暂不可执行：${failure.message?.take(250)}；继续检查其他任务", failure)
                         ExecutorState.update { it.copy(status = "任务 $id 暂不可执行，继续检查其他任务") }
@@ -352,10 +375,15 @@ class TaskLoopService : Service() {
                         diagnosticTarget = ""
                         ExecutorState.update { it.copy(status = "未绑定业务，等待云端绑定") }
                     }
-                    else if (!didWork && candidates.failures == 0 && gateLogKeys.isEmpty() && capabilityWaits.isEmpty())
+                    else if (!didWork && !pageHadCooldown && candidates.failures == 0 && gateLogKeys.isEmpty() && capabilityWaits.isEmpty())
                         ExecutorState.update { it.copy(status = "已连接，等待绑定业务的到期任务") }
                     failStreak = 0
-                    if (loopFlag.get()) Thread.sleep(if (didWork || sync.optBoolean("hasMore")) 200L else cfg.pollSeconds * 1000L)
+                    if (loopFlag.get()) {
+                        var waitMillis = if (didWork || sync.optBoolean("hasMore") && !pageHadCooldown)
+                            200L else cfg.pollSeconds * 1000L
+                        if (pageHadCooldown) waitMillis = minOf(waitMillis, cooldownRefreshMillis)
+                        Thread.sleep(waitMillis)
+                    }
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
@@ -379,13 +407,109 @@ class TaskLoopService : Service() {
             ExecutorState.error("执行器无法启动：${e.message}", e)
             ExecutorState.update { it.copy(running = false, status = "无法启动：${e.message}") }
         } finally {
+            resetAdmission()
             presence?.close()
         }
     }
 
+    private fun resetAdmission() {
+        cooldowns.clear()
+        cooldownProbeAt.clear()
+        admissionBindings.clear()
+        allBoundTargets = null
+        lastDiscoveryNanos = 0L
+        pageHadCooldown = false
+        admissionBindingGeneration = RequestLimiter.bindingGeneration()
+        gateLogKeys.clear()
+    }
+
+    private fun admissionBinding(targetApp: String): String {
+        val generation = RequestLimiter.bindingGeneration()
+        if (generation != admissionBindingGeneration) {
+            admissionBindings.clear()
+            cooldowns.clear()
+            cooldownProbeAt.clear()
+            admissionBindingGeneration = generation
+        }
+        return admissionBindings.getOrPut(targetApp) { RequestLimiter.bindingFor(targetApp) }
+    }
+
+    private fun announceResumedCooldowns() {
+        for (resumed in cooldowns.drainResumed()) {
+            cooldownProbeAt.remove(resumed.app)
+            ExecutorState.log("目标 APP ${resumed.app} 冷却已结束，恢复候选检查")
+        }
+    }
+
+    private fun showCooldown(targetApp: String, remainingMillis: Long) {
+        pageHadCooldown = true
+        diagnosticTarget = targetApp
+        val seconds = ((remainingMillis + 999L) / 1000L).coerceAtLeast(0)
+        ExecutorState.update {
+            if (it.currentTask.isEmpty()) it.copy(status = "请求冷却：剩余 ${seconds} 秒，暂停检查 $targetApp") else it
+        }
+    }
+
+    /** A hint only skips work during a known wait; it never authorizes a claim. */
+    private fun skipCachedCooldown(targetApp: String?): Boolean {
+        if (targetApp.isNullOrBlank()) return false
+        val wait = cooldowns.blocked(targetApp, admissionBinding(targetApp))
+        announceResumedCooldowns()
+        if (wait == null) return false
+        val now = System.nanoTime()
+        // One authoritative runtime/policy probe per target per refresh window.
+        if (now >= (cooldownProbeAt[targetApp] ?: Long.MIN_VALUE)) {
+            cooldownProbeAt[targetApp] = now + cooldownRefreshMillis * 1_000_000L
+            return false
+        }
+        showCooldown(targetApp, wait.remainingMillis)
+        return true
+    }
+
+    private fun deferCandidate(taskId: Long, limit: RequestLimitException) {
+        if (limit.reason == "COOLDOWN" && limit.app.isNotBlank() && limit.retryAt > System.currentTimeMillis()) {
+            // The account may have changed between throwing and observing the
+            // limit. Never attach the previous account's cutoff to its replacement.
+            val binding = RequestLimiter.bindingForAccount(limit.app, limit.account) ?: return
+            if (binding.isNotBlank()) {
+                if (cooldowns.defer(limit.app, binding, limit.retryAt)) {
+                    val until = android.text.format.DateFormat.format("HH:mm:ss", limit.retryAt)
+                    ExecutorState.log("目标 APP ${limit.app} 请求冷却，暂停候选检查至 $until；设备心跳继续")
+                }
+                cooldownProbeAt[limit.app] = System.nanoTime() + cooldownRefreshMillis * 1_000_000L
+                cooldowns.blocked(limit.app, binding)?.let { showCooldown(limit.app, it.remainingMillis) }
+                return
+            }
+        }
+        val key = limit.notifyKey.ifBlank { "${limit.app}:${limit.reason}:${limit.retryAt}" }
+        if (gateLogKeys.put(taskId, key) != key) ExecutorState.log("任务 #$taskId 暂缓领取：${limit.message}")
+        ExecutorState.update { it.copy(status = "任务受限：${limit.reason}，继续检查其他任务") }
+    }
+
+    /** Fully cooling bound targets need no discovery pages until a bounded refresh or expiry. */
+    private fun waitForCoolingTargets() {
+        val targets = allBoundTargets?.takeIf { it.isNotEmpty() } ?: return
+        while (loopFlag.get() && !Thread.currentThread().isInterrupted) {
+            val waits = targets.map { app -> cooldowns.blocked(app, admissionBinding(app)) }
+            announceResumedCooldowns()
+            if (waits.any { it == null }) return
+            val now = System.nanoTime()
+            val refreshLeft = cooldownRefreshMillis - (now - lastDiscoveryNanos) / 1_000_000L
+            val probeLeft = targets.minOf { ((cooldownProbeAt[it] ?: now) - now) / 1_000_000L }
+            val remaining = minOf(refreshLeft, probeLeft, waits.filterNotNull().minOf { it.remainingMillis })
+            if (remaining <= 0L) return
+            val first = waits.first()!!
+            showCooldown(first.app, first.remainingMillis)
+            Thread.sleep(minOf(100L, remaining))
+        }
+    }
+
     /** Candidates are selected by the cloud using each task's own business binding. */
-    private fun pullCandidate(client: CloudClient, device: String, taskId: Long, scripts: TaskScriptPreflight): Boolean {
+    private fun pullCandidate(client: CloudClient, device: String, taskId: Long, scripts: TaskScriptPreflight,
+                              hintedTargetApp: String? = null): Boolean {
         if (!loopFlag.get() || PyRunner.isBusy()) return false
+        // Missing/invalid/legacy hints always use the authoritative runtime path.
+        if (skipCachedCooldown(hintedTargetApp)) return false
         val runtime = client.runtimeConfig(taskId,
             TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
         if (!loopFlag.get()) return false
@@ -409,6 +533,10 @@ class TaskLoopService : Service() {
         var prepareTarget = false
         try {
             RequestLimiter.gateTask(targetApp) { loopFlag.get() }
+            if (cooldowns.invalidate(targetApp)) {
+                cooldownProbeAt.remove(targetApp)
+                ExecutorState.log("目标 APP $targetApp 限制已解除，恢复候选检查")
+            }
             if (gateLogKeys.remove(taskId) != null) ExecutorState.update {
                 if (it.currentTask.isEmpty()) it.copy(status = "已连接，等待任务") else it
             }
@@ -421,10 +549,7 @@ class TaskLoopService : Service() {
                 mayPull = prepareTarget
             }
             if (!mayPull) {
-                val key = limit.notifyKey.ifBlank { "${limit.app}:${limit.reason}:${limit.retryAt}" }
-                if (gateLogKeys.put(taskId, key) != key)
-                    ExecutorState.log("任务 #$taskId 暂缓领取：${limit.message}")
-                ExecutorState.update { it.copy(status = "任务受限：${limit.reason}，继续检查其他任务") }
+                deferCandidate(taskId, limit)
             }
         }
         if (!loopFlag.get()) return false
@@ -441,6 +566,17 @@ class TaskLoopService : Service() {
                 RequestLimiter.gateTask(targetApp) { loopFlag.get() }
                 targetPreparationRetryAt.remove(targetApp)
                 gateLogKeys.remove(taskId)
+            }
+            // Recheck immediately before HTTP admission. Do not put quota into
+            // the HTTP guard: a changed quota must not discard a successful claim response.
+            try {
+                RequestLimiter.gateTask(targetApp) { loopFlag.get() }
+                RequestLimiter.checkIdentity(targetApp, accountBinding)
+                if (RequestLimiter.bindingFor(targetApp) != accountBinding)
+                    throw RequestLimitException(targetApp, "ACCOUNT_CHANGED")
+            } catch (limit: RequestLimitException) {
+                deferCandidate(taskId, limit)
+                return false
             }
             val resp = client.pull(taskId, device, TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
             if (resp.optBoolean("claimed")) {

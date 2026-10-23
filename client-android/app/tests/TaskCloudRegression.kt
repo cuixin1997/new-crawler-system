@@ -106,9 +106,14 @@ object TaskCloudRegression {
                 verify(exchange.requestMethod == "GET", "device sync uses GET")
                 verify(exchange.requestHeaders.getFirst("token") == "fixture-session", "device sync carries session")
                 verify(input["device"] == "测试手机" && input["afterAt"] == "123" && input["afterId"] == "456", "device sync preserves identity and cursor")
-                reply(exchange, """{"ret":200,"data":{"bizCodes":["sample"],"taskIds":[9],"afterAt":0,"afterId":0,"hasMore":false},"msg":""}""")
+                reply(exchange, """{"ret":200,"data":{"bizCodes":["sample"],"taskIds":[9],"taskHints":[{"taskId":9,"bizCode":"sample","targetApp":"com.example.target"}],"bizTargets":[{"bizCode":"sample","targetApp":"com.example.target"}],"afterAt":0,"afterId":0,"hasMore":false},"msg":""}""")
             }
-            verify(client.deviceSync("测试手机", 123, 456).getJSONArray("taskIds").getLong(0) == 9L, "device sync parses real HTTP response")
+            val discovery = client.deviceSync("测试手机", 123, 456)
+            verify(discovery.getJSONArray("taskIds").getLong(0) == 9L, "device sync parses real HTTP response")
+            val discoveryHints = TaskDiscoveryHints.parse(discovery)
+            verify(discoveryHints.targetsByTask == mapOf(9L to "com.example.target"), "task target hints survive the real HTTP envelope and production parser")
+            verify(discoveryHints.targetsByBusiness == mapOf("sample" to "com.example.target"), "bound business targets survive the real HTTP envelope and production parser")
+            verify(discoveryHints.allBoundTargets == setOf("com.example.target"), "complete bound-target proof is available only after real HTTP discovery parsing")
             handlers["Task.QueryByBiz"] = { exchange, input ->
                 verify(exchange.requestMethod == "GET", "query must be read-only GET")
                 verify(exchange.requestHeaders.getFirst("token") == "fixture-session", "session stays in the native header")

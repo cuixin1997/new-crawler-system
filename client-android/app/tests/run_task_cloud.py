@@ -67,7 +67,7 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                         "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
                         "-d", output, str(source / "CloudClient.kt"), str(source / "DevicePresence.kt"), str(source / "InstalledAppCatalog.kt"),
                         str(tests / "TaskCloudRegression.kt"), str(tests / "DevicePresenceRegression.kt"),
-                        str(source / "TaskCandidates.kt"), str(tests / "TaskCandidatesRegression.kt"),
+                        str(source / "TaskCandidates.kt"), str(source / "TaskDiscoveryHints.kt"), str(tests / "TaskCandidatesRegression.kt"),
                         str(tests / "InstalledAppsRegression.kt"), str(source / "LogBuffer.kt"), str(tests / "LogBufferRegression.kt"),
                         str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(source / "TaskLeaseState.kt"), str(source / "ExecutorDiagnostics.kt"), str(tests / "TaskLoggingRegression.kt"), str(tests / "TaskLeaseRegression.kt"),
                         str(source / "TaskStatusChannel.kt"), str(tests / "TaskStatusChannelRegression.kt"),
