@@ -1,5 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <activity android:name=".OverlayPreviewActivity" android:exported="false" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- Instrumentation-only fixture; same UID stays visible under vendor background freezing. -->
         <activity android:name=".NativeControlsFixtureActivity"
             android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />

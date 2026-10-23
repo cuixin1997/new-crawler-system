@@ -10,6 +10,7 @@ class TaskStatusChannel(
     baseUrl: String, port: Int, private val client: CloudClient, private val device: String,
     private val taskId: Long, private val runCount: Long, private val state: TaskLeaseState,
     private val active: () -> Boolean,
+    private val onStatus: (String, Long?) -> Unit = { _, _ -> },
 ) : AutoCloseable {
     private val endpoint: String
     private val live = AtomicBoolean(true)
@@ -22,6 +23,7 @@ class TaskStatusChannel(
     }
     fun start() {
         worker = thread(name="task-status-ws", isDaemon=true) {
+            observe("connecting")
             while (live.get() && active() && !state.expired()) {
                 try {
                     val connection = TaskWebSocket(endpoint)
@@ -35,6 +37,7 @@ class TaskStatusChannel(
                                 "progress_welcome", "progress_ack" -> {
                                     require(m.getLong("taskId")==taskId && m.getLong("runCount")==runCount)
                                     state.acknowledge(m.getLong("remainingMs"),m.getString("action")=="progress_welcome")
+                                    if (state.ready()) observe("connected")
                                 }
                                 "progress_query" -> {
                                     require(m.getLong("taskId")==taskId && m.getLong("runCount")==runCount)
@@ -49,7 +52,10 @@ class TaskStatusChannel(
                     }
                 } catch (_: Exception) {
                     // A broken connection never renews the task. Reconnect within the last confirmed deadline.
-                } finally { wire?.close(); wire=null }
+                } finally {
+                    wire?.close(); wire=null
+                    observe(if (live.get() && active() && !state.expired()) "reconnecting" else "closed")
+                }
                 if(live.get() && active() && !state.expired()) try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
             }
         }
@@ -62,5 +68,10 @@ class TaskStatusChannel(
         }
         return false
     }
-    override fun close() { live.set(false);wire?.close();worker?.interrupt() }
+    override fun close() { live.set(false);wire?.close();worker?.interrupt();observe("closed") }
+
+    private fun observe(status: String) {
+        try { onStatus(status, if (state.ready()) state.deadlineNanos() else null) }
+        catch (_: Exception) { /* Local status readout must not affect WebSocket handling. */ }
+    }
 }

@@ -69,7 +69,7 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                         str(tests / "TaskCloudRegression.kt"), str(tests / "DevicePresenceRegression.kt"),
                         str(source / "TaskCandidates.kt"), str(tests / "TaskCandidatesRegression.kt"),
                         str(tests / "InstalledAppsRegression.kt"), str(source / "LogBuffer.kt"), str(tests / "LogBufferRegression.kt"),
-                        str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(source / "TaskLeaseState.kt"), str(tests / "TaskLoggingRegression.kt"), str(tests / "TaskLeaseRegression.kt"),
+                        str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(source / "TaskLeaseState.kt"), str(source / "ExecutorDiagnostics.kt"), str(tests / "TaskLoggingRegression.kt"), str(tests / "TaskLeaseRegression.kt"),
                         str(source / "TaskStatusChannel.kt"), str(tests / "TaskStatusChannelRegression.kt"),
                         str(source / "DeviceOperationArbiter.kt"), str(source / "DeviceControlChannel.kt"), str(source / "DebugCoordinateTransform.kt"), str(tests / "DeviceControlRegression.kt"),
                         *map(str, sorted((tests / "catalog_stubs").glob("*.kt"))),

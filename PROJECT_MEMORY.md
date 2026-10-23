@@ -851,3 +851,14 @@ Android 源文件逐项确认与暂存区一致（保留原有本机 wrapper 修
 用户明确要求安装到手机。安装前重新核对实体小米13/46bd3f89、真实running=0、runtime.desiredRunning=false；原无障碍和独立远程调试服务运行，主采集服务不存在。备份旧APK到忽略目录backend/out/app-fixes-20261023/install/previous-base.apk（SHA256=0f81b8219f417b05c3382c89516df984ee187a675cf87972cc6454d1788d8681），再adb install -r覆盖安装6221ae4对应主APK，返回Success；已安装base.apk SHA256=dfb2a3a7e2c01f5cb7943974b04efd5a20f54c2331f0b4c9112537514341ec7f，与构建产物一致，未清应用数据或安装伴生HOOK。
 
 保持原手动停止状态，未打开会autoStartOnOpen的MainActivity。安装后原独立DeviceControlService未自动恢复，使用已有ROOT正常DEBUG_START意图仅恢复该服务；最终调试controlConnected=true、无障碍和HOOK接收端已就绪，TaskLoopService不存在，collectionRunning=false、pythonBusy=false，真实running仍0。runtime.xml与config.xml SHA256均和安装前逐字节相同，desiredRunning仍false。新文件files/logs/executor-2026-10-23.log已实际生成并含启用记录，本次读取无FATAL；新进程ROOT状态NOT_CHECKED，未为验收而启动采集或触发ROOT准备。未点击/滑动目标APP、重跑任务、发布草稿或重启后端；线上脚本仍v16，评论恢复草稿16未发布。此结果为覆盖安装/状态与文件日志核验，不是真机采集全链路验收。原本地事故/Task/Tasks/TaskChildren/wrapper/PNG内容继续保留。
+
+
+## 2026-10-23 悬浮窗小气泡与详细运行诊断
+
+用户批准“小气泡＋展开详情”。沿用雾白科技蓝，56dp气泡显示阶段和本轮解析数；300dp详情含任务编号/轮次/级别/业务/版本、阶段/耗时/最近有效进展、滑动/解析、确认上传/已采复用批次及详情新增/复用数量。无总量不估百分比，WS只在实际welcome/ACK后显示已连接与状态确认窗口，不把启动600秒或确认时限当任务完成倒计时。普通日志和阶段不刷新有效进展，重复上传回执不重复计数，旧任务/轮次晚到回调不能覆盖新任务。最近日志与最近异常分别脱敏保留，清空显示一起清除摘要，文件日志继续保留。
+
+后台2秒采样无障碍、ROOT缓存、HOOK接收/目标规则、缓冲/丢弃、云端日志待发、文件日志及账号当日额度/冷却；UI不读SQLite或发网络请求，不消耗HOOK镜像。未知、超过10秒或目标不一致显示待刷新，额度硬限制优先于冷却；观察与采样失败不改执行/租约结果，停止关闭采样。详情中间可滚动，标题及48dp操作按钮固定；拖动标题/气泡吸边，横竖屏重算安全范围，极矮窗口退回气泡。debug独有非导出的OverlayPreviewActivity只给本地悬浮窗注入合成显示，不写ExecutorState或偏好、不启动采集。
+
+验证：State19项+诊断31项，云桥124/心跳17/目录12及既有日志/租约/候选/互斥回归通过；真实回环WS验证连接观察及观察异常隔离。文案41项覆盖未知/过期/额度、最近有效进展、持续异常、清空和脱敏；几何17例及20000组合共87615不变量通过。本机既有Gradle9.7.1离线:app:assembleDebug成功，未提交wrapper或新增依赖。
+
+已adb install -r覆盖小米13/46bd3f89，主APK SHA256=d623db8e2929ca26848573a1ccd25afbc4b4e6ed99b1b4df293363a38ce181b1，安装后base.apk一致。手机使用明确标注演示数据的原生fixture验证气泡展开/收起、拖动左右吸边、横竖屏切换和详情滚动时操作区固定；已退出fixture并恢复竖屏。安装前后runtime.xml及config.xml SHA逐字节一致，desiredRunning=false，TaskLoopService不存在；原独立远程调试服务已恢复，无障碍仍运行，当前PID无FATAL。未打开会自动启动采集的MainActivity、运行真实业务、滑动目标APP、发布业务脚本、安装伴生HOOK或重启后端，A0002仍线上v16/评论补滚草稿16未发布。本轮证明构建/隔离诊断与真机原生布局及覆盖安装，不能称真实采集全链路验收。产物/截图/安装核验仅留backend/out/overlay-20261023；原15行事故及Task/Tasks/TaskChildren/测试、wrapper和PNG等既有工作继续保留。

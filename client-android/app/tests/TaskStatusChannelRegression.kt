@@ -34,9 +34,18 @@ object TaskStatusChannelRegression {
     val portField=WsServer::class.java.getDeclaredField("serverSocket");portField.isAccessible=true
     val port=(portField.get(socket) as ServerSocket).localPort
     val state=TaskLeaseState(2)
-    val channel=TaskStatusChannel("http://127.0.0.1:8080",port,CloudClient("http://127.0.0.1:1"),"fixture",1,2,state,{true})
+    val observations = java.util.Collections.synchronizedList(mutableListOf<Pair<String,Long?>>())
+    val connected = CountDownLatch(1)
+    val channel=TaskStatusChannel("http://127.0.0.1:8080",port,CloudClient("http://127.0.0.1:1"),"fixture",1,2,state,{true},
+        onStatus = { status, deadline ->
+            observations.add(status to deadline)
+            if (status == "connected") { connected.countDown(); error("synthetic observer failure") }
+        })
     try {
         channel.start();check(channel.awaitReady(1000))
+        check(connected.await(1,TimeUnit.SECONDS))
+        check(observations.first() == ("connecting" to null))
+        check(observations.any { it.first == "connected" && it.second != null })
         state.progress("search",7,42)
         socket.send(connectionId.get(),JSONObject().put("action","progress_query").put("taskId",1).put("runCount",2).put("nonce","a".repeat(32)).toString())
         check(seen.await(1,TimeUnit.SECONDS));check(synchronized(serverErrors){serverErrors.isEmpty()})
@@ -44,7 +53,7 @@ object TaskStatusChannelRegression {
         val until=System.nanoTime()+1_000_000_000
         while(!state.expired() && System.nanoTime()<until)Thread.sleep(10)
         check(state.expired())
-        println("PASS: actual Android TaskStatusChannel/WsServer handshake, progress response, ack and cancellation")
+        println("PASS: actual Android TaskStatusChannel/WsServer handshake, progress response, ack, cancellation and observation-only connection state")
     }finally{channel.close();socket.stop()}
  }
 }

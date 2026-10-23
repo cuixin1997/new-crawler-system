@@ -394,6 +394,18 @@ object TaskCloudRegression {
             started = System.nanoTime()
             verify(!prepCommandBudget.appPreparationAllowed(started + 150_000_000L), "preparation also respects the shorter app command deadline")
             verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) in 100..400, "command deadline bounds preparation cooldown")
+            val localProgress = mutableListOf<String>()
+            val noWsContext = RunContext(5, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                onProgress = { stage, scrolls, records -> localProgress.add("$stage:$scrolls:$records") })
+            noWsContext.reportProgress("note", 4, 9)
+            verify(localProgress == listOf("note:4:9"), "progress observation works without a WS lease")
+            val failedProgress = RunContext(5, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                onProgress = { _, _, _ -> error("synthetic readout failure") })
+            failedProgress.reportProgress("search", 2, 3)
+            verify(!failedProgress.timeoutReached(), "a failed observation does not stop the script")
+            noWsContext.expire()
+            fails<CancellationException> { noWsContext.reportProgress("note", 5, 10) }
+            verify(localProgress.size == 1, "expired contexts cannot publish later progress")
             println("Task cloud regression: $checks checks passed")
         } finally { server.stop(0); httpThreads.shutdownNow() }
     }

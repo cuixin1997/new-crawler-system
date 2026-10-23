@@ -40,6 +40,7 @@ class RunContext(
     private val beforeIdentityWrite: () -> Unit = {},
     private val lease: TaskLeaseState? = null,
     private val beforeAppPreparation: (() -> Boolean)? = null,
+    private val onProgress: (String, Long, Long) -> Unit = { _, _, _ -> },
 ) {
     private val active = AtomicBoolean(true)
     @Volatile private var scriptDirectory: File? = null
@@ -60,7 +61,11 @@ class RunContext(
         if (timeoutReached()) 0 else ((currentDeadlineNanos() - System.nanoTime()) / 1_000_000_000L).toInt()
 
     fun remainingMillis(): Long = if (timeoutReached()) 0 else ((currentDeadlineNanos()-System.nanoTime())/1_000_000L).coerceAtLeast(0)
-    fun reportProgress(stage: String, scrolls: Long, records: Long) { requireActive(); lease?.progress(stage,scrolls,records) }
+    fun reportProgress(stage: String, scrolls: Long, records: Long) {
+        requireActive()
+        lease?.progress(stage,scrolls,records)
+        try { onProgress(stage, scrolls, records) } catch (_: Exception) { /* Diagnostics cannot affect scripts or leases. */ }
+    }
     fun timeoutDescription(): String = if (lease == null) "执行超时（${timeoutSeconds}s）" else "任务WS确认或有效进展租期已失效"
 
     fun expire() {

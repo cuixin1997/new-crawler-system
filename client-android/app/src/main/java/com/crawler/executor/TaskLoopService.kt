@@ -95,6 +95,9 @@ class TaskLoopService : Service() {
     private var restartPrepareAccessibility = false
     private lateinit var overlay: ExecutorOverlay
     private var overlayVisible = false
+    @Volatile private var diagnosticTarget = ""
+    @Volatile private var diagnosticCloudLog: AsyncTaskLog? = null
+    private var diagnosticsSampler: ExecutorDiagnosticsSampler? = null
     private val statusTick = object : Runnable {
         override fun run() {
             refreshOverlay()
@@ -113,6 +116,14 @@ class TaskLoopService : Service() {
         HookRegistry.open(filesDir, HookRegistry.scopeOf(Config.load(getSharedPreferences("config", MODE_PRIVATE))))
         overlay = ExecutorOverlay(this) { ExecutorStartup.stop(this) }
         HookReceiver.start()
+        diagnosticsSampler = ExecutorDiagnosticsSampler(this, { diagnosticTarget }, { ExecutorState.ui.value.taskRuntime }, { diagnosticCloudLog?.pendingLines() }) { sample, source ->
+            // Gate at publication too: even the same app may now belong to a different task/run.
+            ExecutorState.update {
+                val current = it.taskRuntime
+                if (sample.targetApp == diagnosticTarget && current?.taskId == source?.taskId && current?.runCount == source?.runCount)
+                    it.copy(diagnostics = sample) else it
+            }
+        }
         mainHandler.post(statusTick)
     }
 
@@ -193,11 +204,15 @@ class TaskLoopService : Service() {
         loopThread?.interrupt()
         loopThread = null
         mainHandler.removeCallbacks(statusTick)
+        diagnosticsSampler?.close()
+        diagnosticsSampler = null
+        diagnosticCloudLog = null
+        diagnosticTarget = ""
         overlay.hide()
         overlayVisible = false
         if (!DeviceControlService.running) HookReceiver.stop()
         ExecutorState.update {
-            it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止",
+            it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止", taskRuntime = null,
                 status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
         }
         super.onDestroy()
@@ -230,7 +245,7 @@ class TaskLoopService : Service() {
         loopFlag.set(true)
         running = true
         ExecutorState.update {
-            it.copy(running = true, preparing = false, connected = false,
+            it.copy(running = true, preparing = false, connected = false, taskRuntime = null,
                 connectionStatus = "正在登录平台…", status = "正在登录平台…")
         }
         loopThread = thread(start = false, name = "task-loop") {
@@ -254,7 +269,7 @@ class TaskLoopService : Service() {
     private fun finishStop() {
         if (!DeviceControlService.running) HookReceiver.stop()
         ExecutorState.update {
-            it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止", currentTask = "",
+            it.copy(running = false, preparing = false, connected = false, connectionStatus = "已停止", currentTask = "", taskRuntime = null,
                 status = if (it.status.startsWith("无法启动：")) it.status else "已停止")
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -333,8 +348,10 @@ class TaskLoopService : Service() {
                         ExecutorState.update { it.copy(status = "任务 $id 暂不可执行，继续检查其他任务") }
                     }
                     val didWork = candidates.didWork
-                    if (sync.getJSONArray("bizCodes").length() == 0)
+                    if (sync.getJSONArray("bizCodes").length() == 0) {
+                        diagnosticTarget = ""
                         ExecutorState.update { it.copy(status = "未绑定业务，等待云端绑定") }
+                    }
                     else if (!didWork && candidates.failures == 0 && gateLogKeys.isEmpty() && capabilityWaits.isEmpty())
                         ExecutorState.update { it.copy(status = "已连接，等待绑定业务的到期任务") }
                     failStreak = 0
@@ -373,6 +390,7 @@ class TaskLoopService : Service() {
             TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
         if (!loopFlag.get()) return false
         val bizCode = runtime.getString("bizCode")
+        diagnosticTarget = runtime.optString("targetApp")
         val meta = scripts.prepare(bizCode)
         val missing = meta.optJSONArray("capabilities")?.toSet().orEmpty().mapNotNull { cap ->
             val (ready, reason) = Capability.isReady(this, cap)
@@ -449,14 +467,29 @@ class TaskLoopService : Service() {
         val parentTaskId = task.optLong("parentTaskId", 0)
         val limitFailure = AtomicReference<RequestLimitException?>(null)
         val resting = AtomicBoolean(false)
-        ExecutorState.update { it.copy(currentTask = "#$taskId $name", status = "执行中") }
+        val previousPhase = AtomicReference("preparing")
+        val lease = if (task.optInt("progressWsPort") in 1..65535) TaskLeaseState(timeout) else null
+        diagnosticTarget = targetApp
+        ExecutorState.update {
+            it.copy(currentTask = "#$taskId $name", status = "执行中", taskRuntime = TaskRuntimeSnapshot(
+                taskId, name, bizCode, runCount, taskLevel, meta.optInt("version"), targetApp,
+                startedNanos = System.nanoTime(), statusChannel = if (lease == null) "disabled" else "connecting",
+            ))
+        }
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
         val buffer = AsyncTaskLog("$taskId-$runCount", { loopFlag.get() }, { lines, guard ->
             client.addLog(taskId, lines, device, runCount, guard)
         })
+        diagnosticCloudLog = buffer
         fun taskLog(line: String) { ExecutorState.logTask(taskId, runCount, line); buffer.add(line) }
-        val lease = if (task.optInt("progressWsPort") in 1..65535) TaskLeaseState(timeout) else null
-        val progress = TaskRunProgress(timeout, ::taskLog, leaseRemaining = lease?.let { { it.remainingMillis() } })
+        val progress = TaskRunProgress(timeout, ::taskLog, leaseRemaining = lease?.let { { it.remainingMillis() } }, observe = { snapshot ->
+            ExecutorState.updateTaskRuntime(taskId, runCount) {
+                it.copy(stage = snapshot.stage, scrolls = snapshot.scrolls, records = snapshot.records,
+                    confirmedUploads = snapshot.confirmedUploads, skippedUploads = snapshot.skippedUploads,
+                    detailsCreated = snapshot.detailsCreated, detailsReused = snapshot.detailsReused,
+                    lastAdvancedNanos = snapshot.lastAdvancedNanos)
+            }
+        })
         taskLog("[INFO] 执行开始：第 $runCount 次，级别 $taskLevel，超时 ${timeout}s")
         var status = "fail"
         var message = ""
@@ -464,7 +497,10 @@ class TaskLoopService : Service() {
         try {
             if (lease != null) {
                 val config = connectionConfig ?: error("执行器配置不可用")
-                statusChannel = TaskStatusChannel(config.serverUrl, task.getInt("progressWsPort"), client, device, taskId, runCount, lease, { loopFlag.get() })
+                statusChannel = TaskStatusChannel(config.serverUrl, task.getInt("progressWsPort"), client, device, taskId, runCount, lease,
+                    active = { loopFlag.get() }, onStatus = { channel, deadline ->
+                        ExecutorState.updateTaskRuntime(taskId, runCount) { it.copy(statusChannel = channel, leaseDeadlineNanos = deadline) }
+                    })
                 statusChannel.start()
                 check(statusChannel.awaitReady()) { "任务WS状态通道未就绪，未启动脚本" }
                 taskLog("[INFO] 任务状态通道已就绪：每5秒回复执行阶段；按有效进展续期")
@@ -502,6 +538,7 @@ class TaskLoopService : Service() {
                     client.queryTasks(business, level, state, cursor, limit, guard).toString()
                 },
                 onDetailCreate = { detailId, parent, business, childName, params, sourceWord, guard ->
+                    progress.phase("details")
                     lease?.progress("details",0,0)
                     client.createDetail(taskId, runCount, device, detailId, parent, business,
                         childName, params, sourceWord, guard).also { receipt ->
@@ -509,6 +546,7 @@ class TaskLoopService : Service() {
                         }.toString()
                 },
                 onDataUpload = { data, resourceId, recordKey, sourceWord, sourceUrl, guard ->
+                    progress.phase("uploading")
                     lease?.progress("uploading",0,0)
                     val uploadStart = System.nanoTime()
                     taskLog("[INFO] 正在上传采集结果：本批 ${data.length} 字符")
@@ -534,12 +572,16 @@ class TaskLoopService : Service() {
                     try {
                         checkTaskIdentity()
                         RequestLimiter.checkAllowed(targetApp)
-                        if (resting.getAndSet(false))
+                        if (resting.getAndSet(false)) {
+                            progress.phase(previousPhase.get())
                             ExecutorState.update { it.copy(status = "执行中") }
+                        }
                     }
                     catch (failure: RequestLimitException) {
                         if (failure.reason == "COOLDOWN") {
                             if (!resting.getAndSet(true)) {
+                                previousPhase.set(progress.snapshot().stage)
+                                progress.phase("cooldown")
                                 ExecutorState.log("任务 #$taskId 请求冷却，休息后继续；休息计入任务超时")
                                 ExecutorState.update { it.copy(status = "请求冷却，休息后继续") }
                             }
@@ -553,6 +595,7 @@ class TaskLoopService : Service() {
                 },
                 beforeIdentityWrite = { checkTaskIdentity() },
                 lease = lease,
+                onProgress = { stage, scrolls, records -> progress.report(stage, scrolls, records) },
                 beforeAppPreparation = {
                     try {
                         checkTaskIdentity()
@@ -582,6 +625,7 @@ class TaskLoopService : Service() {
             message = (e.message ?: e.toString()).take(900)
             taskLog("[ERROR] 执行异常：$message")
         }
+        progress.phase("finishing")
         lease?.finish()
         val limited = limitFailure.get()
         if (limited != null) {
@@ -597,6 +641,7 @@ class TaskLoopService : Service() {
         }
         taskLog(progress.summary())
         buffer.finish()
+        if (diagnosticCloudLog === buffer) diagnosticCloudLog = null
         val report = runCatching { client.report(taskId, status, message, device, runCount) }
         statusChannel?.close()
         report.onFailure {
@@ -606,6 +651,9 @@ class TaskLoopService : Service() {
         ExecutorState.update {
             it.copy(
                 currentTask = "",
+                taskRuntime = null,
+                lastTaskResult = "#$taskId · 第 $runCount 次 · ${if (status == "success") "成功" else "失败"}${if (report.isFailure) " · 回报未确认" else ""}",
+                diagnostics = it.diagnostics.copy(cloudLogPending = null),
                 status = if (loopFlag.get()) "空闲，等待任务" else "已停止",
                 taskOk = it.taskOk + if (status == "success") 1 else 0,
                 taskFail = it.taskFail + if (status != "success") 1 else 0,

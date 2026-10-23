@@ -21,6 +21,8 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.abs
@@ -39,6 +41,14 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
     private var status: TextView? = null
     private var task: TextView? = null
     private var counts: TextView? = null
+    private var progress: TextView? = null
+    private var timing: TextView? = null
+    private var health: TextView? = null
+    private var quota: TextView? = null
+    private var recent: TextView? = null
+    private var errorNotice: TextView? = null
+    private var bodyContent: LinearLayout? = null
+    private var bodyScroller: ScrollView? = null
     private var layout: WindowManager.LayoutParams? = null
     private var expanded = false
     private var dockRight = true
@@ -47,6 +57,8 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
     private var callbacksRegistered = false
     private var refreshPending = false
     private var appliedGeometry: List<Int>? = null
+    private var lastSafe: Rect? = null
+    private var touchDragging = false
     private val configurationCallbacks = object : ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: Configuration) = scheduleBoundsRefresh()
         override fun onLowMemory() = Unit
@@ -135,94 +147,129 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
     private fun buildWindow(): LinearLayout {
         val outer = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
-            elevation = dp(4).toFloat()
+            elevation = dp(8).toFloat()
             clipToOutline = true
-            setOnApplyWindowInsetsListener { _, insets ->
-                scheduleBoundsRefresh()
-                insets
-            }
+            setOnApplyWindowInsetsListener { _, insets -> scheduleBoundsRefresh(); insets }
             addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
-                    scheduleBoundsRefresh()
-                }
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) scheduleBoundsRefresh()
             }
         }
         bubble = label("待机\n展开", 12f, Color.WHITE).apply {
             gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(3), dp(5), dp(3), dp(5))
-            background = rounded(ConsoleColors.Ink.toArgb(), 16)
+            background = rounded(ConsoleColors.Primary.toArgb(), 18)
             contentDescription = "执行器状态，点按展开，拖动移动"
             setOnClickListener { setExpanded(true) }
             setOnTouchListener(DragTouchListener())
         }
-        outer.addView(bubble, LinearLayout.LayoutParams(-1, dp(52)))
-
+        outer.addView(bubble, LinearLayout.LayoutParams(-1, dp(56)))
         panel = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(10))
-            background = rounded(ConsoleColors.Ink.toArgb(), 12)
+            background = rounded(Color.WHITE, 16).apply { setStroke(dp(1), ConsoleColors.Line.toArgb()) }
             visibility = if (expanded) View.VISIBLE else View.GONE
         }
         val header = LinearLayout(app).apply {
             gravity = Gravity.CENTER_VERTICAL
-            contentDescription = "执行器悬浮窗，拖动移动，点按收起"
+            setPadding(dp(12), 0, dp(4), 0)
+            background = rounded(ConsoleColors.PrimarySoft.toArgb(), 16)
+            contentDescription = "执行器详情，拖动移动，点按收起"
             setOnClickListener { setExpanded(false) }
             setOnTouchListener(DragTouchListener())
         }
-        heading = label("● 爬虫执行器", 14f, Color.WHITE).apply {
-            typeface = Typeface.DEFAULT_BOLD
+        heading = label("● 执行器详情", 14f, ConsoleColors.Primary.toArgb()).apply { typeface = Typeface.DEFAULT_BOLD }
+        header.addView(heading, LinearLayout.LayoutParams(0, dp(48), 1f))
+        header.addView(action("收起", ConsoleColors.PrimarySoft.toArgb(), ConsoleColors.Primary.toArgb()) { setExpanded(false) },
+            LinearLayout.LayoutParams(dp(56), dp(48)))
+        panel!!.addView(header, LinearLayout.LayoutParams(-1, dp(48)))
+        bodyContent = LinearLayout(app).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(8))
         }
-        header.addView(heading, LinearLayout.LayoutParams(0, dp(40), 1f))
-        header.addView(action("收起", Color.rgb(52, 64, 84)) { setExpanded(false) },
-            LinearLayout.LayoutParams(dp(48), dp(34)))
-        panel!!.addView(header, LinearLayout.LayoutParams(-1, -2))
-        status = label("未启动", 13f, Color.WHITE).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+        fun text(value: String, size: Float = 12f, color: Int = ConsoleColors.Ink.toArgb()): TextView =
+            label(value, size, color).apply {
+                setLineSpacing(dp(3).toFloat(), 1f)
+                bodyContent!!.addView(this, LinearLayout.LayoutParams(-1, -2))
+            }
+        fun section(title: String) {
+            val line = View(app).apply { setBackgroundColor(ConsoleColors.Line.toArgb()) }
+            bodyContent!!.addView(line, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(10); bottomMargin = dp(9) })
+            text(title, 11f, ConsoleColors.Muted.toArgb()).apply {
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, 0, 0, dp(5))
+            }
         }
-        panel!!.addView(status, LinearLayout.LayoutParams(-1, -2))
-        task = label("当前无任务", 12f, Color.rgb(208, 213, 221)).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(5), 0, dp(5))
+        status = text("未启动", 13f).apply { typeface = Typeface.DEFAULT_BOLD }
+        section("当前任务")
+        task = text("当前没有执行中的任务")
+        section("本轮进度")
+        timing = text("阶段待确认")
+        progress = text("领取任务后显示本轮统计").apply {
+            setPadding(dp(9), dp(8), dp(9), dp(8))
+            background = rounded(ConsoleColors.Background.toArgb(), 9)
         }
-        panel!!.addView(task, LinearLayout.LayoutParams(-1, -2))
-        counts = label("成功 0 · 失败 0", 12f, Color.rgb(208, 213, 221))
-        panel!!.addView(counts, LinearLayout.LayoutParams(-1, -2))
-        val actions = LinearLayout(app).apply { setPadding(0, dp(9), 0, 0) }
-        actions.addView(action("打开", ConsoleColors.Primary.toArgb()) {
+        section("能力与请求限制")
+        health = text("能力状态待采样", 11f)
+        quota = text("请求用量待刷新", 12f).apply { setPadding(0, dp(7), 0, 0) }
+        section("最近记录")
+        errorNotice = text("", 11f, ConsoleColors.Error.toArgb()).apply {
+            maxLines = 4; ellipsize = TextUtils.TruncateAt.END; visibility = View.GONE
+            setPadding(0, 0, 0, dp(6))
+        }
+        recent = text("暂无运行记录", 11f, ConsoleColors.Muted.toArgb()).apply {
+            maxLines = 4; ellipsize = TextUtils.TruncateAt.END
+        }
+        counts = text("本次启动 · 成功 0 / 失败 0", 11f, ConsoleColors.Muted.toArgb()).apply { setPadding(0, dp(10), 0, 0) }
+        bodyScroller = ScrollView(app).apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(bodyContent, FrameLayout.LayoutParams(-1, -2))
+        }
+        panel!!.addView(bodyScroller, LinearLayout.LayoutParams(-1, 0))
+        val actions = LinearLayout(app).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        actions.addView(action("打开 APP", ConsoleColors.Primary.toArgb()) {
             try {
                 app.startActivity(Intent(app, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 })
-            } catch (error: RuntimeException) {
-                ExecutorState.log("打开执行器失败：${error.javaClass.simpleName}")
-            }
-        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
-        actions.addView(action("停止", ConsoleColors.Error.toArgb()) { onStop() },
-            LinearLayout.LayoutParams(0, dp(40), 1f))
-        panel!!.addView(actions, LinearLayout.LayoutParams(-1, -2))
+            } catch (error: RuntimeException) { ExecutorState.log("打开执行器失败：${error.javaClass.simpleName}") }
+        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
+        actions.addView(action("停止采集", ConsoleColors.ErrorSoft.toArgb(), ConsoleColors.Error.toArgb()) { onStop() },
+            LinearLayout.LayoutParams(0, dp(48), 1f))
+        panel!!.addView(actions, LinearLayout.LayoutParams(-1, dp(64)))
         outer.addView(panel, LinearLayout.LayoutParams(-1, -2))
         bubble!!.visibility = if (expanded) View.GONE else View.VISIBLE
         return outer
     }
 
     private fun render(state: ExecutorState.Ui) {
-        val active = state.running || state.preparing
-        bubble?.text = when {
-            state.preparing -> "准备\n展开"
-            state.running && state.currentTask.isNotBlank() -> "执行\n展开"
-            state.running -> "运行\n展开"
-            else -> "待机\n展开"
+        val content = ExecutorOverlayText.build(state)
+        val color = when (content.tone) {
+            ExecutorOverlayText.Tone.ERROR -> ConsoleColors.Error.toArgb()
+            ExecutorOverlayText.Tone.WAITING -> ConsoleColors.Warning.toArgb()
+            ExecutorOverlayText.Tone.RUNNING -> ConsoleColors.Primary.toArgb()
+            ExecutorOverlayText.Tone.IDLE -> ConsoleColors.Muted.toArgb()
         }
-        bubble?.background = rounded(
-            if (active) ConsoleColors.Success.toArgb() else ConsoleColors.Ink.toArgb(), 16)
-        bubble?.contentDescription = "执行器：${state.status}，点按展开，拖动移动"
-        heading?.setTextColor(if (active) ConsoleColors.SuccessSoft.toArgb() else Color.rgb(208, 213, 221))
-        status?.text = if (active) "${state.connectionStatus} · ${state.status}" else state.status.ifBlank { "未启动" }
-        task?.text = state.currentTask.ifBlank { "当前无任务" }
-        counts?.text = "成功 ${state.taskOk} · 失败 ${state.taskFail}"
+        bubble?.text = content.bubble
+        bubble?.background = rounded(color, 18)
+        bubble?.contentDescription = "执行器：${content.status}，点按展开，拖动移动"
+        heading?.setTextColor(color)
+        status?.text = content.status
+        status?.setTextColor(color)
+        task?.text = content.task
+        timing?.text = content.timing
+        progress?.text = content.progress
+        health?.text = content.health
+        quota?.text = content.quota
+        recent?.text = "最近日志 · ${content.recent}"
+        errorNotice?.text = content.error.orEmpty()
+        errorNotice?.visibility = if (content.error == null) View.GONE else View.VISIBLE
+        recent?.setTextColor(if (content.recentError) ConsoleColors.Error.toArgb() else ConsoleColors.Muted.toArgb())
+        counts?.text = content.counts
         scheduleBoundsRefresh()
     }
 
@@ -234,7 +281,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         val safe = usableScreen()
         params.width = desiredWidth(safe)
         params.x = if (dockRight) safe.right - params.width else safe.left
-        clampPosition()
+        clampPosition(snapToSide = true)
     }
 
     private inner class DragTouchListener : View.OnTouchListener {
@@ -248,6 +295,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
             val params = layout ?: return false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    touchDragging = true
                     downX = event.rawX
                     downY = event.rawY
                     initialX = params.x
@@ -267,34 +315,49 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
+                    touchDragging = false
                     if (dragged) {
                         val safe = usableScreen()
                         dockRight = params.x + params.width / 2 >= safe.centerX()
                         params.x = if (dockRight) safe.right - params.width else safe.left
-                        clampPosition()
+                        clampPosition(snapToSide = true)
                     } else {
                         view.performClick()
                     }
                     return true
                 }
-                MotionEvent.ACTION_CANCEL -> return true
+                MotionEvent.ACTION_CANCEL -> {
+                    touchDragging = false
+                    dockRight = params.x + params.width / 2 >= usableScreen().centerX()
+                    clampPosition(snapToSide = true)
+                    return true
+                }
             }
             return false
         }
     }
 
-    private fun clampPosition() {
+    private fun clampPosition(snapToSide: Boolean = false) {
         val view = root ?: return
         val params = layout ?: return
         val safe = usableScreen()
+        if (expanded && safe.height() < dp(160)) {
+            expanded = false
+            panel?.visibility = View.GONE
+            bubble?.visibility = View.VISIBLE
+        }
         val width = desiredWidth(safe)
-        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        if (expanded) bodyContent?.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val height = view.measuredHeight.coerceIn(1, safe.height())
-        params.width = width
-        params.height = height
-        params.x = params.x.coerceIn(safe.left, (safe.right - width).coerceAtLeast(safe.left))
-        params.y = params.y.coerceIn(safe.top, (safe.bottom - height).coerceAtLeast(safe.top))
+        val placement = ExecutorOverlayGeometry.fit(safe.left, safe.top, safe.right, safe.bottom,
+            width, dp(if (expanded) 112 else 56), if (expanded) bodyContent?.measuredHeight ?: 0 else 0,
+            params.x, params.y, dockRight, !touchDragging && (snapToSide || lastSafe != safe || params.width != width))
+        if (expanded) bodyScroller?.layoutParams = LinearLayout.LayoutParams(-1, placement.bodyHeight)
+        params.width = placement.width
+        params.height = placement.height
+        params.x = placement.x
+        params.y = placement.y
+        lastSafe = Rect(safe)
         savedY = params.y
         updateLayout()
     }
@@ -346,7 +409,7 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
     }
 
     private fun desiredWidth(safe: Rect): Int =
-        dp(if (expanded) 244 else 56).coerceAtMost(safe.width()).coerceAtLeast(1)
+        dp(if (expanded) 300 else 56).coerceAtMost(safe.width()).coerceAtLeast(1)
 
     private fun label(text: String, size: Float, color: Int): TextView = TextView(app).apply {
         this.text = text
@@ -356,8 +419,8 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    private fun action(text: String, color: Int, onClick: () -> Unit): TextView =
-        label(text, 13f, Color.WHITE).apply {
+    private fun action(text: String, color: Int, foreground: Int = Color.WHITE, onClick: () -> Unit): TextView =
+        label(text, 13f, foreground).apply {
             gravity = Gravity.CENTER
             background = rounded(color, 8)
             isClickable = true
@@ -385,6 +448,16 @@ class ExecutorOverlay(context: Context, private val onStop: () -> Unit) {
         status = null
         task = null
         counts = null
+        progress = null
+        timing = null
+        health = null
+        quota = null
+        recent = null
+        errorNotice = null
+        bodyContent = null
+        bodyScroller = null
+        lastSafe = null
+        touchDragging = false
         layout = null
     }
 
