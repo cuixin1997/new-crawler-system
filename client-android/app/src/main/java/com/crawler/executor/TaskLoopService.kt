@@ -27,6 +27,7 @@ class TaskLoopService : Service() {
 
     private val gateLogKeys = mutableMapOf<Long, String>()
     private val capabilityWaits = mutableMapOf<String, String>()
+    private val targetPreparationRetryAt = mutableMapOf<String, Long>()
     private val notificationKeys = ConcurrentHashMap.newKeySet<String>()
 
     companion object {
@@ -320,9 +321,13 @@ class TaskLoopService : Service() {
                     afterId = sync.optLong("afterId")
                     if (PyRunner.isBusy()) continue
                     val ids = sync.getJSONArray("taskIds")
+                    val scripts = TaskScriptPreflight({ loopFlag.get() && !PyRunner.isBusy() }) { business ->
+                        ScriptBootstrap.prepareForTask(client, store, business,
+                            TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
+                    }
                     val candidates = TaskCandidates.run(ids.length(), { ids.getLong(it) },
                         { loopFlag.get() && !PyRunner.isBusy() },
-                        { pullCandidate(client, device, it) }) { id, failure ->
+                        { pullCandidate(client, device, it, scripts) }) { id, failure ->
                         if (failure is java.io.IOException || (failure is CloudApiException && failure.code == 401)) throw failure
                         ExecutorState.error("任务 $id 暂不可执行：${failure.message?.take(250)}；继续检查其他任务", failure)
                         ExecutorState.update { it.copy(status = "任务 $id 暂不可执行，继续检查其他任务") }
@@ -362,14 +367,14 @@ class TaskLoopService : Service() {
     }
 
     /** Candidates are selected by the cloud using each task's own business binding. */
-    private fun pullCandidate(client: CloudClient, device: String, taskId: Long): Boolean {
+    private fun pullCandidate(client: CloudClient, device: String, taskId: Long, scripts: TaskScriptPreflight): Boolean {
         if (!loopFlag.get() || PyRunner.isBusy()) return false
         val runtime = client.runtimeConfig(taskId,
             TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
         if (!loopFlag.get()) return false
         val bizCode = runtime.getString("bizCode")
-        val meta = store.meta(bizCode) ?: ensureScript(client, bizCode)
-        val missing = meta?.optJSONArray("capabilities")?.toSet().orEmpty().mapNotNull { cap ->
+        val meta = scripts.prepare(bizCode)
+        val missing = meta.optJSONArray("capabilities")?.toSet().orEmpty().mapNotNull { cap ->
             val (ready, reason) = Capability.isReady(this, cap)
             if (ready) null else "${Capability.label(cap)}：$reason"
         }.joinToString("；")
@@ -383,17 +388,26 @@ class TaskLoopService : Service() {
         val targetApp = runtime.optString("targetApp")
         TargetAccountDetector.prepare(targetApp)
         var mayPull = true
+        var prepareTarget = false
         try {
             RequestLimiter.gateTask(targetApp) { loopFlag.get() }
             if (gateLogKeys.remove(taskId) != null) ExecutorState.update {
                 if (it.currentTask.isEmpty()) it.copy(status = "已连接，等待任务") else it
             }
         } catch (limit: RequestLimitException) {
-            val key = limit.notifyKey.ifBlank { "${limit.app}:${limit.reason}:${limit.retryAt}" }
-            if (gateLogKeys.put(taskId, key) != key)
-                ExecutorState.log("任务 #$taskId 暂缓领取：${limit.message}")
-            ExecutorState.update { it.copy(status = "任务受限：${limit.reason}，继续检查其他任务") }
             mayPull = false
+            if (limit.reason == "COUNTER_NOT_READY" && targetApp.isNotBlank() &&
+                System.nanoTime() >= (targetPreparationRetryAt[targetApp] ?: Long.MIN_VALUE)) {
+                prepareTarget = try { !RequestLimiter.checkAppPreparation(targetApp) }
+                    catch (_: RequestLimitException) { false }
+                mayPull = prepareTarget
+            }
+            if (!mayPull) {
+                val key = limit.notifyKey.ifBlank { "${limit.app}:${limit.reason}:${limit.retryAt}" }
+                if (gateLogKeys.put(taskId, key) != key)
+                    ExecutorState.log("任务 #$taskId 暂缓领取：${limit.message}")
+                ExecutorState.update { it.copy(status = "任务受限：${limit.reason}，继续检查其他任务") }
+            }
         }
         if (!loopFlag.get()) return false
         var worked = false
@@ -401,11 +415,21 @@ class TaskLoopService : Service() {
             val deviceOwner = DeviceOperationArbiter.beginTask() ?: return false
             try {
             val accountBinding = RequestLimiter.bindingFor(targetApp)
-            val resp = client.pull(taskId, device)
+            if (prepareTarget) {
+                // One bounded attempt per target during backoff, under the same device exclusion as a task.
+                targetPreparationRetryAt[targetApp] = System.nanoTime() + 30_000_000_000L
+                ExecutorState.update { it.copy(status = "领取前等待目标应用与计量重新同步") }
+                if (!TargetAppPreparation.prepare(this, targetApp, accountBinding) { loopFlag.get() }) return false
+                RequestLimiter.gateTask(targetApp) { loopFlag.get() }
+                targetPreparationRetryAt.remove(targetApp)
+                gateLogKeys.remove(taskId)
+            }
+            val resp = client.pull(taskId, device, TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 30_000_000_000L))
             if (resp.optBoolean("claimed")) {
                 val claimedTask = resp.getJSONObject("task")
                 DeviceOperationArbiter.taskStarted(deviceOwner, claimedTask.getLong("taskId"), claimedTask.optLong("runCount"))
-                runTask(client, device, resp.getJSONObject("task"), targetApp, accountBinding)
+                scripts.afterClaim()
+                runTask(client, device, resp.getJSONObject("task"), targetApp, accountBinding, meta)
                 worked = true
             }
             } finally { DeviceOperationArbiter.endTask(deviceOwner) }
@@ -415,7 +439,7 @@ class TaskLoopService : Service() {
 
     // ---------------- 单任务执行 ----------------
 
-    private fun runTask(client: CloudClient, device: String, task: JSONObject, targetApp: String, accountBinding: String) {
+    private fun runTask(client: CloudClient, device: String, task: JSONObject, targetApp: String, accountBinding: String, meta: JSONObject) {
         val taskId = task.getLong("taskId")
         val bizCode = task.optString("bizCode")
         val name = task.optString("name", "")
@@ -427,7 +451,9 @@ class TaskLoopService : Service() {
         val resting = AtomicBoolean(false)
         ExecutorState.update { it.copy(currentTask = "#$taskId $name", status = "执行中") }
         ExecutorState.log("开始任务：#$taskId $name（业务 $bizCode，超时 ${timeout}s）")
-        val buffer = LogBuffer { lines -> client.addLog(taskId, lines, device, runCount) }
+        val buffer = AsyncTaskLog("$taskId-$runCount", { loopFlag.get() }, { lines, guard ->
+            client.addLog(taskId, lines, device, runCount, guard)
+        })
         fun taskLog(line: String) { ExecutorState.logTask(taskId, runCount, line); buffer.add(line) }
         val lease = if (task.optInt("progressWsPort") in 1..65535) TaskLeaseState(timeout) else null
         val progress = TaskRunProgress(timeout, ::taskLog, leaseRemaining = lease?.let { { it.remainingMillis() } })
@@ -443,9 +469,6 @@ class TaskLoopService : Service() {
                 check(statusChannel.awaitReady()) { "任务WS状态通道未就绪，未启动脚本" }
                 taskLog("[INFO] 任务状态通道已就绪：每5秒回复执行阶段；按有效进展续期")
             }
-            val meta = ensureScript(client, bizCode)
-                ?: error("业务 $bizCode 没有可用的脚本包（云端 Script.Pull 失败）")
-            ScriptBootstrap.prepare(store, bizCode)
             val versionLine = "脚本版本：$bizCode v${meta.optInt("version")}"
             ExecutorState.log(versionLine)
             buffer.add(versionLine)
@@ -530,6 +553,15 @@ class TaskLoopService : Service() {
                 },
                 beforeIdentityWrite = { checkTaskIdentity() },
                 lease = lease,
+                beforeAppPreparation = {
+                    try {
+                        checkTaskIdentity()
+                        RequestLimiter.checkAppPreparation(targetApp)
+                    } catch (failure: RequestLimitException) {
+                        if (failure.reason != "COOLDOWN") limitFailure.set(failure)
+                        throw failure
+                    }
+                },
             )
             taskLog("[INFO] 运行环境就绪，开始执行 Python 脚本")
             val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout,
@@ -564,7 +596,7 @@ class TaskLoopService : Service() {
             notifyFailure(client, taskId, runCount, device, "task_failure", targetApp, "")
         }
         taskLog(progress.summary())
-        buffer.flush()
+        buffer.finish()
         val report = runCatching { client.report(taskId, status, message, device, runCount) }
         statusChannel?.close()
         report.onFailure {
@@ -589,11 +621,6 @@ class TaskLoopService : Service() {
             client.notifyTask(taskId, runCount, device, event, targetApp, account.ifBlank { RequestLimiter.accountFor(targetApp) },
                 TaskCallGuard({ loopFlag.get() }, System.nanoTime() + 3_000_000_000L))
         }.onFailure { ExecutorState.log("任务 #$taskId 的 $event 通知未送达") }
-    }
-
-    /** 确保脚本包为云端最新（热更新），meta 变更（能力声明等）无版本也刷新；返回本地 meta */
-    private fun ensureScript(client: CloudClient, bizCode: String): JSONObject? {
-        return ScriptBootstrap.pull(client, store, bizCode)
     }
 
     // ---------------- 杂项 ----------------

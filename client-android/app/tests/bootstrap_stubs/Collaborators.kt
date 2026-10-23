@@ -32,6 +32,7 @@ object PyRunner {
 }
 
 class CloudApiException(val code: Int, message: String) : IllegalStateException(message)
+class TaskCallGuard
 
 /** Mirrors the server's identity/version decision; never performs network access. */
 class CloudClient {
@@ -48,7 +49,7 @@ class CloudClient {
         return JSONObject().put("bizCodes", JSONArray(publications.keys.toList())).put("taskIds", JSONArray())
     }
 
-    fun scriptPull(biz: String, version: Int, scriptId: Long): JSONObject {
+    fun scriptPull(biz: String, version: Int, scriptId: Long, guard: TaskCallGuard? = null): JSONObject {
         pulls.add(Pull(biz, version, scriptId))
         pullFailures[biz]?.let { throw it }
         val script = publications[biz] ?: throw CloudApiException(400, "script missing")

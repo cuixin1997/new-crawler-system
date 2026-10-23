@@ -40,6 +40,18 @@ fun main(args: Array<String>) {
     check(launchLines.any { it.contains("openUrl com.xingin.xhs：HOOK_NOT_READY") && it.contains("fixture reason") &&
         it.contains("requestAccepted=true") && it.contains("foregroundConfirmed=true") && it.contains("hookReady=false") && it.contains("ms") })
     check(launchLines.none { it.contains(link) || it.contains("abc_123-ef") })
+    val preparation = object : AppCommands.LaunchPreparation {
+        override fun allowed(): Boolean {
+            check(AppCommands.inCommand) { "preparation guard ran outside the native command's bounded scope" }
+            return true
+        }
+        override fun ready() = false
+    }
+    val preparingUi = UiBridge(service, "com.xingin.xhs", active = { error("ordinary action must stay gated") },
+        onLog = {}, launchPreparation = preparation)
+    check(!preparingUi.launch_app("com.xingin.xhs")) // A failure result does not require a ready meter to report failure.
+    rejected<IllegalStateException> { preparingUi.open_xhs_deeplink(link) }
+    rejected<IllegalStateException> { preparingUi.launch_app("com.example.other") }
     val throwingLogger = UiBridge(service, onLog = { error("diagnostic failure") })
     check(!throwingLogger.open_xhs_deeplink(link)) // A logging failure cannot change the command result.
     AppCommands.result = "{\"ok\":true}"

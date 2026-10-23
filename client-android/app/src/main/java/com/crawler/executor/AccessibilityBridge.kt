@@ -37,6 +37,7 @@ class UiBridge @JvmOverloads constructor(
     private val hookTarget: String? = null,
     private val active: () -> Boolean = { true },
     private val onLog: (String) -> Unit = { ExecutorState.log(it) },
+    private val launchPreparation: AppCommands.LaunchPreparation? = null,
 ) {
 
     companion object {
@@ -59,9 +60,17 @@ class UiBridge @JvmOverloads constructor(
 
     /** 启动已安装应用的桌面入口；仅接受包名，找不到可启动入口时返回 false。 */
     fun launch_app(package_name: String): Boolean {
-        requireWorker()
         require(PACKAGE_NAME.matches(package_name)) { "无效的应用包名" }
-        svc // Preserve the legacy UI capability's connected-accessibility requirement.
+        if (launchPreparation != null && package_name == hookTarget) {
+            check(Looper.myLooper() != Looper.getMainLooper()) { "应用控制命令必须在后台线程调用" }
+            // AppCommands owns the bounded preparation guard; do not wait for cooldown before its deadline exists.
+            if (Thread.currentThread().isInterrupted)
+                throw CancellationException("任务已停止或超时，停止应用准备")
+            check(AccessibilityBridge.instance() != null) { "无障碍服务未连接（APP 状态页可跳转系统设置开启）" }
+        } else {
+            requireWorker()
+            svc // Preserve the legacy UI capability's connected-accessibility requirement.
+        }
         return applicationCommand("openApp", package_name) { it.openApp(package_name) }
     }
 
@@ -83,9 +92,15 @@ class UiBridge @JvmOverloads constructor(
         diagnostic("应用命令 $operation $pkg：开始")
         var summary = ""
         try {
-            val raw = command(AppCommands(context, { active() }, { summary = it }, hookTarget))
-            checkActive()
+            val preparing = operation == "openApp" && pkg == hookTarget && launchPreparation != null
+            val raw = command(AppCommands(context, { active() }, { summary = it }, hookTarget, launchPreparation))
             val result = JSONObject(raw)
+            if (preparing) {
+                // The native command already checked the complete policy before success. Re-entering the
+                // unbounded supplier here could wait outside the command's deadline after a failure too.
+                if (Thread.currentThread().isInterrupted)
+                    throw CancellationException("任务已停止或超时，停止应用准备")
+            } else checkActive()
             val prefix = summary.ifBlank { "应用命令 $operation $pkg：${result.optString("code")}" }
             diagnostic("$prefix；${result.optString("message").take(500)}；requestAccepted=${result.opt("requestAccepted")}" +
                 "；foregroundConfirmed=${result.opt("foregroundConfirmed")}；hookReady=${result.opt("hookReady")}" +

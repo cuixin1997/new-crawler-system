@@ -74,6 +74,67 @@ private fun expectFailure(action: () -> Unit) {
 fun main(args: Array<String>) {
     val directory = File(args[0])
     when (val scenario = args[1]) {
+        "preflight" -> {
+            val f = fixture(directory)
+            var rounds = 0
+            fun page() = TaskScriptPreflight({ true }) { ScriptBootstrap.prepareForTask(f.client, f.store, it) }
+            fun claim(preflight: TaskScriptPreflight) { preflight.prepare(BIZ); rounds++ }
+            val first = page()
+            val initial = first.prepare(BIZ)
+            initial.put("version", 999)
+            verify(first.prepare(BIZ).getInt("version") == 1, "caller cannot mutate pinned initialized metadata")
+            verify(f.client.pulls.size == 1 && PyRunner.calls[BIZ] == 1, "one initialization per business per discovery page")
+            first.afterClaim()
+            first.prepare(BIZ)
+            verify(f.client.pulls.size == 2 && PyRunner.calls[BIZ] == 1, "after a claimed run the next candidate rechecks the server without rerunning unchanged init")
+            f.client.publications[BIZ] = published(2, result = JSONObject().put("ok", false).put("error", "broken init"))
+            val broken = page()
+            repeat(2) {
+                verify(runCatching { claim(broken) }.isFailure, "bad initialization blocks claim")
+            }
+            verify(rounds == 0, "failed initialization consumes no task round")
+            verify(PyRunner.calls[BIZ] == 2, "same failed business is not initialized for each candidate")
+            verify(HookRegistry.targetFor(BIZ) == null, "failed initialization disables its hook rules")
+            f.client.pullFailures[BIZ] = CloudApiException(400, "disabled")
+            val disabled = page()
+            val before = f.client.pulls.size
+            repeat(2) { verify(runCatching { claim(disabled) }.isFailure, "cached disabled package cannot be claimed") }
+            verify(f.client.pulls.size == before + 1 && rounds == 0, "authoritative rejection cached only within page, never falls back")
+            stopped(directory)
+            f.client.pullFailures.clear()
+            f.client.publications[BIZ] = published(3)
+            claim(page())
+            verify(rounds == 1 && PyRunner.calls[BIZ] == 3, "next discovery recovers after fixed publication")
+            var live = true
+            val cancelled = TaskScriptPreflight({ live }) { live = false; JSONObject().put("version", 3) }
+            verify(runCatching { cancelled.prepare(BIZ) }.exceptionOrNull() is java.util.concurrent.CancellationException,
+                "stop during preparation prevents claim")
+            val healthy = TaskScriptPreflight({ true }) { if (it == "bad") error("bad package") else JSONObject().put("version", 1) }
+            verify(runCatching { healthy.prepare("bad") }.isFailure, "bad business reports its own failure")
+            verify(healthy.prepare("other").getInt("version") == 1, "other businesses still prepare after one failure")
+            val loads = mutableMapOf<String, Int>()
+            val acrossBusinesses = TaskScriptPreflight({ true }) {
+                loads[it] = (loads[it] ?: 0) + 1
+                if (it == "broken") error("broken init")
+                JSONObject().put("version", loads[it])
+            }
+            acrossBusinesses.prepare("a"); acrossBusinesses.prepare("b")
+            runCatching { acrossBusinesses.prepare("broken") }
+            acrossBusinesses.afterClaim()
+            verify(acrossBusinesses.prepare("a").getInt("version") == 2 && acrossBusinesses.prepare("b").getInt("version") == 2,
+                "any actual task invalidates all successful preflights before later claims")
+            runCatching { acrossBusinesses.prepare("broken") }
+            verify(loads["broken"] == 1, "failed packages remain isolated for this discovery page")
+            var failures = 0
+            val retryCancel = TaskScriptPreflight({ true }) {
+                failures++
+                if (failures == 1) throw InterruptedException("stopped")
+                JSONObject().put("version", 1)
+            }
+            verify(runCatching { retryCancel.prepare(BIZ) }.exceptionOrNull() is InterruptedException,
+                "interruption propagates without wrapping or caching")
+            verify(retryCancel.prepare(BIZ).getInt("version") == 1, "cancelled preparation was not memoized")
+        }
         "lifecycle" -> {
             val f = fixture(directory)
             refresh(f)

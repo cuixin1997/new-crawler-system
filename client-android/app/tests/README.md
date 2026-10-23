@@ -1,5 +1,21 @@
 # 安卓执行器回归
 
+## 抓取恢复、异步日志与领取前准备
+
+```powershell
+python -X utf8 client-android/app/tests/run_app_commands.py
+python -X utf8 client-android/app/tests/run_request_limiter.py
+python -X utf8 client-android/app/tests/run_ui_commands.py
+python -X utf8 client-android/app/tests/run_task_cloud.py
+python -X utf8 client-android/app/tests/run_script_bootstrap.py
+python -X utf8 client-android/app/tests/run_target_app_preparation.py
+python -X utf8 client-android/app/tests/run_async_task_log.py
+python -X utf8 client-android/app/tests/run_script_response_budget.py
+python -X utf8 -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -p test_*.py -q
+```
+
+这些测试使用临时文件、合成账号/Android桩与本机回环HTTP，不认领真实任务。覆盖启动准备的身份/额度/丢失限制、取消和命令截止；脚本初始化失败前置及跨业务缓存失效；慢网下日志生产者不等待、有界收尾和轮次隔离；脚本拉取合法转义大包与任务原有4MiB响应限制。评论恢复覆盖手势失败后新到底、迟到内容、补滚恢复、持续卡住和总尝试保护。不能替代安装后的Vector/Android/网络及真实采集验收。
+
 ## 本地文件日志与清空显示
 
 在仓库根目录运行：

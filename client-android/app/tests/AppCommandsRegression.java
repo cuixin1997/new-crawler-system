@@ -210,8 +210,77 @@ public final class AppCommandsRegression {
         rootLifecycle(context, active);
         rootFirstLaunch(context, active, logs);
         rootLaunchLifecycle(context, active);
+        coldStartPreparation(context, active);
         shellGuards(context.files);
         System.out.println("AppCommands regression passed: cached ROOT mode without launch probes, intent URI/guards, launch evidence, hook gate, protected packages, current user, cancellation and shared deadlines");
+    }
+
+    static void coldStartPreparation(AppContext context, AtomicBoolean active) throws Exception {
+        active.set(true);
+        AtomicBoolean meterReady = new AtomicBoolean(false);
+        AtomicBoolean hardDenied = new AtomicBoolean(false);
+        LaunchRunner runner = new LaunchRunner(context, active);
+        AccessibilityBridge.instance = new AccessibilityBridge();
+        HookReceiver.INSTANCE.started = true;
+        HookRegistry.INSTANCE.ready = false;
+        AppCommands.LaunchPreparation preparation = new AppCommands.LaunchPreparation() {
+            public boolean allowed() {
+                if (hardDenied.get()) throw new IllegalStateException("known quota/loss restriction");
+                return active.get();
+            }
+            public boolean ready() { allowed(); return meterReady.get(); }
+        };
+        AppCommands commands = new AppCommands(context, () -> {
+            if (!meterReady.get()) throw new IllegalStateException("meter not ready for ordinary actions");
+            return active.get();
+        }, line -> {}, TARGET, runner, runner::cachedRootMode, preparation);
+        Thread sync = new Thread(() -> {
+            try {
+                Thread.sleep(150); HookRegistry.INSTANCE.ready = true;
+                Thread.sleep(200); meterReady.set(true);
+            } catch (InterruptedException failure) { throw new RuntimeException(failure); }
+        });
+        sync.start();
+        long started = System.nanoTime();
+        require(json(commands.openApp(TARGET, 2)).getBoolean("ok"), "cold launch failed during transient meter sync");
+        sync.join();
+        require(System.nanoTime() - started >= 300_000_000L && runner.starts == 1, "cold launch returned before reliable meter or repeated dispatch");
+        meterReady.set(false);
+        int starts = runner.starts;
+        try { commands.openUrl(TARGET, "xhsdiscover://item/abc"); throw new AssertionError("ordinary deeplink bypassed meter"); }
+        catch (IllegalStateException expected) {}
+        try { commands.openApp("com.example.other"); throw new AssertionError("other package used target preparation"); }
+        catch (IllegalStateException expected) {}
+        require(runner.starts == starts, "non-target action dispatched during unready meter");
+        JSONObject timeout = json(commands.openApp(TARGET, 1));
+        require(!timeout.getBoolean("ok") && "COUNTER_NOT_READY".equals(timeout.getString("code")), "meter never synchronized but launch claimed success");
+        hardDenied.set(true); starts = runner.starts;
+        try { commands.openApp(TARGET); throw new AssertionError("known restriction bypassed"); }
+        catch (IllegalStateException expected) {}
+        require(runner.starts == starts, "hard restriction reached launch");
+        hardDenied.set(false);
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Throwable> parallelFailure = new java.util.concurrent.atomic.AtomicReference<>();
+        runner.onStart = entered::countDown;
+        Thread preparingWorker = new Thread(() -> {
+            try { require(json(commands.openApp(TARGET, 2)).getBoolean("ok"), "parallel preparation failed"); }
+            catch (Throwable failure) { parallelFailure.set(failure); }
+        });
+        preparingWorker.start();
+        require(entered.await(1, TimeUnit.SECONDS), "parallel preparation did not dispatch");
+        try { commands.appInfo(TARGET); throw new AssertionError("launch preparation leaked to another thread"); }
+        catch (IllegalStateException expected) {}
+        meterReady.set(true); preparingWorker.join(2000);
+        require(!preparingWorker.isAlive() && parallelFailure.get() == null, "parallel preparation never completed");
+        runner.onStart = null; meterReady.set(false);
+        Thread cancel = new Thread(() -> { try {Thread.sleep(150);active.set(false);} catch (InterruptedException ignored) {} });
+        cancel.start();
+        try { commands.openApp(TARGET, 2); throw new AssertionError("cold-start cancellation ignored"); }
+        catch (CancellationException expected) {} finally {cancel.join();active.set(true);}
+        try { commands.appInfo(TARGET); throw new AssertionError("preparation state leaked after cancellation"); }
+        catch (IllegalStateException expected) {}
+        meterReady.set(true);
+        require(json(commands.appInfo(TARGET)).getBoolean("ok"), "normal action guard did not recover");
     }
 
     static void rootLifecycle(AppContext context, AtomicBoolean active) throws Exception {

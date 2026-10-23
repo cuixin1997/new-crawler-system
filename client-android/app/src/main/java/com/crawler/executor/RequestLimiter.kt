@@ -258,7 +258,21 @@ object RequestLimiter {
             .put("autoAccount", identities.containsKey(app)).put("identityState", identities[app]?.state ?: "MANUAL")
             .put("nickname", profile.optString("nickname")).put("redId", profile.optString("redId"))
             .put("identitySeenAt", profile.optLong("identitySeenAt"))
-            .put("cooldownUntil", cooldown).put("reason", reason).put("meterReady", meterReady).put("pending", pending).put("dropped", dropped).put("uncertain", uncertain)
+            .put("cooldownUntil", cooldown).put("reason", reason).put("meterReady", meterReady).put("pending", pending).put("dropped", dropped).put("uncertain", uncertain).put("counterMismatch", mismatched)
+    }
+
+    /** A target launch may restore a stale meter, but never bypass loss, queued events or identity/quota policy. */
+    fun checkAppPreparation(app: String): Boolean {
+        if (app.isBlank()) return true
+        val state = synchronized(this) { if (helper == null) null else status(app) }
+            ?: throw RequestLimitException(app, "COUNTER_NOT_READY")
+        val reason = state.optString("reason")
+        if (reason.isEmpty()) return true
+        if (reason == "COUNTER_NOT_READY" && !state.optBoolean("uncertain") &&
+            state.optLong("pending") == 0L && state.optLong("dropped") == 0L && !state.optBoolean("counterMismatch")) return false
+        throw RequestLimitException(app, reason, state.optLong("cooldownUntil"),
+            state.optString("account"), state.optLong("used"), state.optLong("dailyLimit"),
+            "$app:${state.optString("account")}:${state.optString("day")}:$reason", state.optBoolean("uncertain"))
     }
 
     fun checkAllowed(app: String) {

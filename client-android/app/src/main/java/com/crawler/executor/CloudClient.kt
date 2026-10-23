@@ -47,6 +47,8 @@ class CloudClient(private val baseUrl: String) {
 
     companion object {
         private const val MAX_TASK_RESPONSE_BYTES = 4 * 1024 * 1024
+        // Packages allow 4 MiB of raw text; JSON escaping can expand each byte up to six times.
+        private const val MAX_SCRIPT_RESPONSE_BYTES = 32 * 1024 * 1024
         private const val MAX_TASK_REQUEST_BYTES = 2 * 1024 * 1024
         private const val MAX_UPLOAD_DATA_BYTES = 20 * 1024 * 1024
         private const val MAX_UPLOAD_REQUEST_BYTES = 64 * 1024 * 1024
@@ -135,6 +137,7 @@ class CloudClient(private val baseUrl: String) {
                             post: Boolean = false): JSONObject {
         guard.check()
         val upload = post && service == "Task.UploadData"
+        val responseLimit = if (service == "Script.Pull") MAX_SCRIPT_RESPONSE_BYTES else MAX_TASK_RESPONSE_BYTES
         val requestLimit = if (upload) MAX_UPLOAD_REQUEST_BYTES else if (service == "DeviceDebug.Upload") 6 * 1024 * 1024 else MAX_TASK_REQUEST_BYTES
         val queryBody = if (post) null else ByteArrayOutputStream()
         var requestBytes = 0
@@ -188,7 +191,9 @@ class CloudClient(private val baseUrl: String) {
                     connection.readTimeout = minOf(30_000, guard.remainingMillis())
                     val count = input.read(buffer)
                     if (count < 0) break
-                    check(output.size() + count <= MAX_TASK_RESPONSE_BYTES) { "任务 API 响应超过 4 MiB" }
+                    check(output.size() + count <= responseLimit) {
+                        if (service == "Script.Pull") "脚本 API 响应超过 32 MiB" else "任务 API 响应超过 4 MiB"
+                    }
                     output.write(buffer, 0, count)
                 }
             }
@@ -272,8 +277,11 @@ class CloudClient(private val baseUrl: String) {
             .getJSONObject("data")
 
     /** 按编号认领任务：claimed=true 时 data.task 为完整任务 */
-    fun pull(taskId: Long, device: String): JSONObject =
-        call("Task.Pull", mapOf("taskId" to taskId.toString(), "device" to device)).getJSONObject("data")
+    fun pull(taskId: Long, device: String, guard: TaskCallGuard? = null): JSONObject {
+        val params = mapOf("taskId" to taskId.toString(), "device" to device)
+        return if (guard == null) call("Task.Pull", params).getJSONObject("data")
+            else callGuarded("Task.Pull", params, guard)
+    }
 
     // 递归遍历需要看到已完成的一级父节点，否则其二级待办会永远不可达。
     // Process each page before requesting the next one; do not accumulate all child params on the phone.
@@ -328,21 +336,22 @@ class CloudClient(private val baseUrl: String) {
         )
     }
 
-    fun addLog(taskId: Long, lines: List<String>, device: String, runCount: Long) {
+    fun addLog(taskId: Long, lines: List<String>, device: String, runCount: Long, guard: TaskCallGuard? = null) {
         val arr = JSONArray()
         lines.forEach { arr.put(it) }
-        call(
-            "Task.AddLog",
-            mapOf("taskId" to taskId.toString(), "lines" to arr.toString(), "device" to device, "runCount" to runCount.toString()),
-            post = true,
-        )
+        val params = mapOf("taskId" to taskId.toString(), "lines" to arr.toString(), "device" to device, "runCount" to runCount.toString())
+        if (guard == null) call("Task.AddLog", params, post = true)
+        else callGuarded("Task.AddLog", params, guard, post = true)
     }
 
     /** 比对版本拉脚本包：updated=true 时 data.script 含全量文件与能力声明 */
-    fun scriptPull(bizCode: String, version: Int, scriptId: Long): JSONObject =
-        call("Script.Pull", mapOf(
+    fun scriptPull(bizCode: String, version: Int, scriptId: Long, guard: TaskCallGuard? = null): JSONObject {
+        val params = mapOf(
             "bizCode" to bizCode,
             "version" to version.toString(),
             "scriptId" to scriptId.toString(),
-        )).getJSONObject("data")
+        )
+        return if (guard == null) call("Script.Pull", params).getJSONObject("data")
+            else callGuarded("Script.Pull", params, guard)
+    }
 }

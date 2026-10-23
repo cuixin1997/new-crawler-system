@@ -13,15 +13,22 @@ private fun denied(reason:String) {
     try {RequestLimiter.checkAllowed(APP);error("expected $reason")}
     catch(error:RequestLimitException){check(error.reason==reason){"${error.reason} != $reason"}}
 }
+private fun preparationDenied(reason:String) {
+    try {RequestLimiter.checkAppPreparation(APP);error("preparation bypassed $reason")}
+    catch(error:RequestLimitException){check(error.reason==reason){"${error.reason} != $reason"}}
+}
 fun main() {
     val context=android.content.Context()
     RequestLimiter.init(context)
     RequestLimiter.applyPolicy(policy())
     denied("ACCOUNT_REQUIRED")
+    preparationDenied("ACCOUNT_REQUIRED")
     RequestLimiter.selectAccount(APP,"target-account-A")
     val old=binding()
     denied("COUNTER_NOT_READY")
+    check(!RequestLimiter.checkAppPreparation(APP)) // Stale/no meter can only prepare the target, not ordinary actions.
     ready();RequestLimiter.checkAllowed(APP)
+    check(RequestLimiter.checkAppPreparation(APP))
     val earlier=System.currentTimeMillis()-20_000
     repeat(3){check(RequestLimiter.onRequest(APP,"same-event-$it",old,earlier))}
     check(RequestLimiter.status(APP).getLong("used")==3L)
@@ -31,6 +38,7 @@ fun main() {
     check(RequestLimiter.onRequest(APP,"fourth",old,System.currentTimeMillis()))
     check(RequestLimiter.onRequest(APP,"fifth",old,System.currentTimeMillis()))
     denied("DAILY_LIMIT")
+    preparationDenied("DAILY_LIMIT")
     RequestLimiter.selectAccount(APP,"target-account-B")
     check(RequestLimiter.accountFor(APP)=="target-account-B" && RequestLimiter.status(APP).getLong("used")==0L)
     ready();RequestLimiter.checkAllowed(APP)
@@ -46,9 +54,14 @@ fun main() {
     check(RequestLimiter.accountFor(APP)=="target-account-A" && RequestLimiter.status(APP).getLong("used")==6L)
     RequestLimiter.applyPolicy(policy(q=100))
     denied("COOLDOWN") // The sixth request crossed the next cooldown boundary.
+    preparationDenied("COOLDOWN")
     RequestLimiter.selectAccount(APP,"target-account-C")
     ready(pending=1);denied("COUNTER_NOT_READY")
+    try { RequestLimiter.checkAppPreparation(APP); error("preparation bypassed pending events") } catch (_:RequestLimitException) {}
     ready(dropped=1);denied("COUNTER_NOT_READY")
+    try { RequestLimiter.checkAppPreparation(APP); error("preparation bypassed dropped events") } catch (_:RequestLimitException) {}
+    RequestLimiter.noteMeter(JSONObject().put("app",APP).put("counterReady",true).put("counterBinding","wrong-binding"))
+    try { RequestLimiter.checkAppPreparation(APP); error("preparation bypassed mismatched binding") } catch (_:RequestLimitException) {}
     ready();RequestLimiter.checkAllowed(APP)
     // A late loss report belongs to its occurrence day and original account, not the sync day/account.
     val lossBinding=binding()
@@ -60,6 +73,7 @@ fun main() {
     RequestLimiter.selectAccount(APP,"target-account-C")
     ready();denied("COUNTER_NOT_READY")
     check(RequestLimiter.status(APP).getBoolean("uncertain"))
+    try { RequestLimiter.checkAppPreparation(APP); error("preparation bypassed unknown loss") } catch (e:RequestLimitException) {check(e.uncertain)}
     check(RequestLimiter.onLoss(APP,"today-loss",lossBinding,System.currentTimeMillis()))
     ready();denied("COUNTER_NOT_READY") // Sync/reselection must never erase an unknown same-day count.
     helper.set(null,null);RequestLimiter.init(context)

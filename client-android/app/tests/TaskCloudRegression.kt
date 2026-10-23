@@ -359,6 +359,41 @@ object TaskCloudRegression {
                 verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 200,
                     "main-thread callback never waits for cooldown")
             } finally { android.os.Looper.setMainForTest(false) }
+            val preparationReady = AtomicBoolean(false)
+            val preparingContext = RunContext(3, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAction = { if (!preparationReady.get()) throw RequestLimitException("com.example.app", "COUNTER_NOT_READY") },
+                beforeAppPreparation = { preparationReady.get() })
+            verify(preparingContext.appPreparationAllowed() && !preparingContext.appPreparationReady(),
+                "transient cold-start meter permits only preparation, without claiming readiness")
+            fails<RequestLimitException> { preparingContext.actionAllowed() }
+            preparationReady.set(true)
+            verify(preparingContext.appPreparationReady() && preparingContext.actionAllowed(), "ordinary guard restores only after meter readiness")
+            preparingContext.expire()
+            verify(!preparingContext.appPreparationAllowed(), "preparation respects cancelled task")
+            fails<CancellationException> { preparingContext.appPreparationReady() }
+            val prepRetry = AtomicInteger()
+            val prepRetryAt = System.currentTimeMillis() + 150
+            val prepCooling = RunContext(3, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAppPreparation = {
+                    if (prepRetry.incrementAndGet() == 1) throw RequestLimitException("com.example.app", "COOLDOWN", prepRetryAt)
+                    true
+                })
+            started = System.nanoTime()
+            verify(prepCooling.appPreparationAllowed() && prepRetry.get() == 2, "preparation preserves cooldown and rechecks")
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) in 100..1500, "preparation cooldown does not busy loop")
+            val prepDenied = RunContext(3, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAppPreparation = { throw RequestLimitException("com.example.app", "DAILY_LIMIT") })
+            fails<RequestLimitException> { prepDenied.appPreparationAllowed() }
+            val prepExpires = RunContext(3, "demo", "{}", 1, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAppPreparation = { throw RequestLimitException("com.example.app", "COOLDOWN", System.currentTimeMillis() + 5000) })
+            started = System.nanoTime()
+            fails<CancellationException> { prepExpires.appPreparationReady() }
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) in 800..1800, "preparation does not extend original task deadline")
+            val prepCommandBudget = RunContext(3, "demo", "{}", 10, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAppPreparation = { throw RequestLimitException("com.example.app", "COOLDOWN", System.currentTimeMillis() + 5000) })
+            started = System.nanoTime()
+            verify(!prepCommandBudget.appPreparationAllowed(started + 150_000_000L), "preparation also respects the shorter app command deadline")
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) in 100..400, "command deadline bounds preparation cooldown")
             println("Task cloud regression: $checks checks passed")
         } finally { server.stop(0); httpThreads.shutdownNow() }
     }

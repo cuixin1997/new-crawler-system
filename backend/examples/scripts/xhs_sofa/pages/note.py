@@ -12,6 +12,9 @@ MAX_CANDIDATES = 4
 MAX_RESULT_SCROLLS = 4
 NOTE_BUDGET_SECONDS = 40
 MAX_NOTE_SLIDES = 500
+COMMENT_GESTURE_RETRIES = 3
+COMMENT_STALL_ATTEMPTS = 8
+COMMENT_RETRY_WAIT_SECONDS = 3
 _NOTE_BOTTOM_TEXTS = ("- 到底了 -", "到底了")
 _NO_COMMENT_TEXTS = ("还没有评论哦", "抢首评", "暂无评论", "还没有人评论")
 _INVALID_NOTE_TEXTS = ("笔记不存在", "内容已删除", "该笔记已删除", "内容不可见")
@@ -61,21 +64,28 @@ class NotePage:
         if session is not None:
             session.collect_for(6)
         limit = max(0, min(int(max_scrolls), MAX_NOTE_SLIDES))
+        attempt_limit = max(COMMENT_GESTURE_RETRIES, limit)
         slides = 0
+        attempts = 0
         menu_recoveries = 0
         fold_recoveries = 0
+        gesture_failures = 0
+        stalled_attempts = 0
+        next_nodes = None
         while True:
-            nodes = read_ui_nodes(self.task)
+            if self._comment_time_exhausted():
+                self.task.log("评论区超时或剩余时间不足，已滚动 %d 次" % slides)
+                return False, slides
+            nodes = next_nodes if next_nodes is not None else read_ui_nodes(self.task)
+            next_nodes = None
             if self._invalid_note(nodes):
                 raise RuntimeError("笔记不存在、已删除或不可见")
-            if self._no_comments(nodes):
-                self.task.log("笔记无评论，共滚动 %d 次" % slides)
+            end_reason = self._comment_end_reason(nodes, session)
+            if end_reason:
+                self.task.log("%s，共滚动 %d 次" % (end_reason, slides))
                 return True, slides
-            if self._comments_at_bottom(nodes) or (session is not None and session.reached_end(COMMENTS)):
-                self.task.log("评论区已到底，共滚动 %d 次" % slides)
-                return True, slides
-            if slides >= limit or self.task.timeout_reached() or self.task.remaining_seconds() <= 5:
-                self.task.log("评论区未确认到底，已滚动 %d 次" % slides)
+            if slides >= limit or attempts >= attempt_limit:
+                self.task.log("评论区达到滚动保护上限但未确认到底，成功 %d 次，尝试 %d 次" % (slides, attempts))
                 return False, slides
 
             texts = {str(node.get("text") or "").strip() for node in nodes
@@ -103,18 +113,75 @@ class NotePage:
                     raise RuntimeError("无法展开折叠评论")
                 time.sleep(0.4)
                 continue
-            if not ui.scroll_down():
-                time.sleep(0.4)
-                read_ui_nodes(self.task)
-                raise RuntimeError("笔记评论区无法继续滚动")
-            slides += 1
-            self.task.progress("note", scrolls=slides, records=len(session.records()) if session is not None else 0)
-            if session is not None:
-                session.collect_for(2)
+            before_page = page_signature(nodes)
+            before_records = len(session.records()) if session is not None else 0
+            attempts += 1
+            moved = ui.scroll_down()
+            if moved:
+                slides += 1
+                gesture_failures = 0
             else:
-                time.sleep(0.4)
-            if slides % 20 == 0:
+                gesture_failures += 1
+                self._wait_comments(None, 0.4)
+            if self._comment_time_exhausted():
+                return False, slides
+            if moved:
+                self.task.progress("note", scrolls=slides, records=before_records)
+            self._wait_comments(session, 2)
+            if self._comment_time_exhausted():
+                return False, slides
+            # A cancelled gesture can race with a delayed final page; use the new
+            # snapshot and collected pagination flag before deciding to retry/fail.
+            fresh = read_ui_nodes(self.task)
+            if self._invalid_note(fresh):
+                raise RuntimeError("笔记不存在、已删除或不可见")
+            end_reason = self._comment_end_reason(fresh, session)
+            if end_reason:
+                self.task.log("%s，共滚动 %d 次" % (end_reason, slides))
+                return True, slides
+            after_records = len(session.records()) if session is not None else 0
+            changed = page_signature(fresh) != before_page or after_records > before_records
+            stalled_attempts = 0 if changed else stalled_attempts + 1
+            if changed:
+                # False can mean the gesture callback was cancelled even though
+                # delayed content arrived or the viewport actually advanced.
+                gesture_failures = 0
+            if not moved and gesture_failures >= COMMENT_GESTURE_RETRIES:
+                raise RuntimeError("笔记评论区连续%d次滑动未完成，重试后仍未确认到底" % COMMENT_GESTURE_RETRIES)
+            if stalled_attempts >= COMMENT_STALL_ATTEMPTS:
+                raise RuntimeError("笔记评论区连续%d次尝试未加载新内容，网络或页面持续卡住，未确认到底" % COMMENT_STALL_ATTEMPTS)
+            if not moved or stalled_attempts >= 3:
+                self.task.log("评论区%s，等待延迟响应后补滚（滑动失败 %d/%d，连续无变化 %d/%d）" % (
+                    "滑动未完成" if not moved else "未加载新内容", gesture_failures,
+                    COMMENT_GESTURE_RETRIES, stalled_attempts, COMMENT_STALL_ATTEMPTS))
+                self._wait_comments(session, COMMENT_RETRY_WAIT_SECONDS)
+                if self._comment_time_exhausted():
+                    return False, slides
+                fresh = read_ui_nodes(self.task)
+                if (page_signature(fresh) != before_page or
+                        (session is not None and len(session.records()) > before_records)):
+                    stalled_attempts = 0
+                    gesture_failures = 0
+            next_nodes = fresh
+            if moved and slides % 20 == 0:
                 self.task.log("笔记评论已滚动 %d 次" % slides)
+
+    def _comment_time_exhausted(self):
+        return self.task.timeout_reached() or self.task.remaining_seconds() <= 5
+
+    def _wait_comments(self, session, seconds):
+        if session is not None:
+            session.collect_for(seconds)
+        else:
+            # Native task sleep checks cancellation/timeout in short steps.
+            self.task.sleep(seconds)
+
+    def _comment_end_reason(self, nodes, session):
+        if self._no_comments(nodes):
+            return "笔记无评论"
+        if self._comments_at_bottom(nodes) or (session is not None and session.reached_end(COMMENTS)):
+            return "评论区已到底"
+        return None
 
     @staticmethod
     def _detail_ready(nodes):

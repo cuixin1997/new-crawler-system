@@ -32,9 +32,23 @@ public final class AppCommands {
     private final String hookTarget;
     private final NativeCommandRunner runner;
     private final Supplier<NativeCommandRunner.Result> rootMode;
+    public interface LaunchPreparation {
+        boolean allowed();
+        boolean ready();
+        default boolean allowed(long deadlineNanos) { return allowed(); }
+        default boolean ready(long deadlineNanos) { return ready(); }
+    }
+    private final LaunchPreparation launchPreparation;
+    private final ThreadLocal<Boolean> preparingLaunch = new ThreadLocal<>();
+    private final ThreadLocal<Long> preparationDeadline = new ThreadLocal<>();
 
     public AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget) {
-        this(context, active, logger, hookTarget, new NativeCommandRunner(context, active));
+        this(context, active, logger, hookTarget, null, RootMode::current, null);
+    }
+
+    public AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget,
+                       LaunchPreparation launchPreparation) {
+        this(context, active, logger, hookTarget, null, RootMode::current, launchPreparation);
     }
 
     AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget,
@@ -44,20 +58,36 @@ public final class AppCommands {
 
     AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget,
                 NativeCommandRunner runner, Supplier<NativeCommandRunner.Result> rootMode) {
+        this(context, active, logger, hookTarget, runner, rootMode, null);
+    }
+
+    AppCommands(Context context, BooleanSupplier active, Consumer<String> logger, String hookTarget,
+                NativeCommandRunner runner, Supplier<NativeCommandRunner.Result> rootMode, LaunchPreparation launchPreparation) {
         this.context = Objects.requireNonNull(context).getApplicationContext();
         this.active = Objects.requireNonNull(active);
         this.logger = Objects.requireNonNull(logger);
         this.hookTarget = hookTarget;
-        this.runner = Objects.requireNonNull(runner);
+        this.runner = runner == null ? new NativeCommandRunner(context, this::commandActive) : runner;
         this.rootMode = Objects.requireNonNull(rootMode);
+        this.launchPreparation = launchPreparation;
     }
 
     public String openApp(String pkg) { return openApp(pkg, 15); }
 
     public String openApp(String pkg, int timeoutSeconds) {
         validatePackage(pkg);
-        long deadline = commandDeadline(timeoutSeconds);
-        return finish("openApp", pkg, open(pkg, deadline));
+        boolean prepare = launchPreparation != null && pkg.equals(hookTarget);
+        if (prepare) {
+            if (timeoutSeconds < 1 || timeoutSeconds > 120) throw new IllegalArgumentException("等待时间必须为 1 到 120 秒");
+            preparationDeadline.set(System.nanoTime() + timeoutSeconds * 1_000_000_000L);
+            preparingLaunch.set(true);
+        }
+        try {
+            long deadline = commandDeadline(timeoutSeconds);
+            JSONObject out = open(pkg, deadline);
+            if (prepare) out = confirmPreparation(pkg, out, deadline);
+            return finish("openApp", pkg, out);
+        } finally { if (prepare) { preparingLaunch.remove(); preparationDeadline.remove(); } }
     }
 
     public String openUrl(String pkg, String url) { return openUrl(pkg, url, 15); }
@@ -101,13 +131,38 @@ public final class AppCommands {
         if (!stopped.optBoolean("ok") || !stopped.optBoolean("stoppedConfirmed")) {
             return finish("restartApp", pkg, stopped);
         }
-        checkActive();
-        if (System.nanoTime() >= deadline) return finish("restartApp", pkg,
-                result(false, "COMMAND_TIMEOUT", "应用已停止，重启等待时间已用尽", pkg));
-        JSONObject opened = open(pkg, deadline);
-        put(opened, "stoppedConfirmed", true);
-        put(opened, "stopEvidence", "packageStoppedFlag");
-        return finish("restartApp", pkg, opened);
+        boolean prepare = launchPreparation != null && pkg.equals(hookTarget);
+        if (prepare) { preparationDeadline.set(deadline); preparingLaunch.set(true); }
+        try {
+            checkActive();
+            if (System.nanoTime() >= deadline) return finish("restartApp", pkg,
+                    result(false, "COMMAND_TIMEOUT", "应用已停止，重启等待时间已用尽", pkg));
+            JSONObject opened = open(pkg, deadline);
+            if (prepare) opened = confirmPreparation(pkg, opened, deadline);
+            put(opened, "stoppedConfirmed", true);
+            put(opened, "stopEvidence", "packageStoppedFlag");
+            return finish("restartApp", pkg, opened);
+        } finally { if (prepare) { preparingLaunch.remove(); preparationDeadline.remove(); } }
+    }
+
+    private JSONObject confirmPreparation(String pkg, JSONObject out, long deadline) {
+        if (!out.optBoolean("ok")) return out;
+        boolean announced = false;
+        while (true) {
+            checkActive();
+            if (launchPreparation.ready(deadline)) {
+                // Recheck the complete action policy before releasing the caller to ordinary UI/deeplink actions.
+                if (!active.getAsBoolean()) throw new CancellationException("任务已停止或超时，停止应用准备");
+                if (announced) logger.accept("目标应用请求计数已可靠同步，结束启动准备");
+                return out;
+            }
+            if (System.nanoTime() >= deadline) return openResult(false, "COUNTER_NOT_READY",
+                "目标应用已启动，但请求计数未在等待时间内可靠同步", pkg,
+                out.optBoolean("requestAccepted"), out.optBoolean("foregroundConfirmed"),
+                out.isNull("hookReady") ? null : out.optBoolean("hookReady"));
+            if (!announced) { logger.accept("目标应用已启动，等待请求计数可靠同步"); announced = true; }
+            pause(deadline);
+        }
     }
 
     /** Queries can run on any thread. All launch/stop/wait calls must run off the UI thread. */
@@ -281,11 +336,15 @@ public final class AppCommands {
         checkActive();
         if (timeoutSeconds < 1 || timeoutSeconds > 120) throw new IllegalArgumentException("等待时间必须为 1 到 120 秒");
         if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("应用控制命令必须在后台线程调用");
-        return System.nanoTime() + timeoutSeconds * 1_000_000_000L;
+        return Boolean.TRUE.equals(preparingLaunch.get()) ? preparationDeadline.get() : System.nanoTime() + timeoutSeconds * 1_000_000_000L;
+    }
+
+    private boolean commandActive() {
+        return Boolean.TRUE.equals(preparingLaunch.get()) ? launchPreparation.allowed(preparationDeadline.get()) : active.getAsBoolean();
     }
 
     private void checkActive() {
-        if (!active.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new CancellationException("任务已停止或超时，不能继续执行应用命令");
+        if (!commandActive() || Thread.currentThread().isInterrupted()) throw new CancellationException("任务已停止或超时，不能继续执行应用命令");
     }
 
     private void pause(long deadline) {

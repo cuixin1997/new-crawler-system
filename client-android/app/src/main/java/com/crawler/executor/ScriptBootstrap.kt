@@ -100,8 +100,8 @@ object ScriptBootstrap {
         return sync
     }
 
-    fun pull(client: CloudClient, store: ScriptStore, biz: String): JSONObject? {
-        val response = client.scriptPull(biz, store.versionOf(biz), store.scriptIdOf(biz))
+    fun pull(client: CloudClient, store: ScriptStore, biz: String, guard: TaskCallGuard? = null): JSONObject? {
+        val response = client.scriptPull(biz, store.versionOf(biz), store.scriptIdOf(biz), guard)
         if (response.optBoolean("updated")) store.save(biz, response.getJSONObject("script"))
         else store.refreshMeta(biz, response)
         return store.meta(biz)
@@ -114,6 +114,22 @@ object ScriptBootstrap {
             HookRegistry.disable(biz)
             throw e
         }
+    }
+
+    /** Always obtain an authoritative package decision before claiming a task; never fall back to stale meta. */
+    fun prepareForTask(client: CloudClient, store: ScriptStore, biz: String, guard: TaskCallGuard? = null): JSONObject {
+        val meta = try {
+            pull(client, store, biz, guard) ?: error("业务 $biz 没有可用的脚本包")
+        } catch (failure: CloudApiException) {
+            if (failure.code in setOf(400, 403, 404)) {
+                HookRegistry.disable(biz)
+                active.remove(biz)
+                saveManifest()
+            }
+            throw failure
+        }
+        prepare(store, biz)
+        return JSONObject(meta.toString())
     }
 
     private fun preparePackage(store: ScriptStore, biz: String) {

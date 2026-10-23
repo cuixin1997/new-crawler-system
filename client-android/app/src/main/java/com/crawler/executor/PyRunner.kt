@@ -39,6 +39,7 @@ class RunContext(
     private val beforeAction: () -> Unit = {},
     private val beforeIdentityWrite: () -> Unit = {},
     private val lease: TaskLeaseState? = null,
+    private val beforeAppPreparation: (() -> Boolean)? = null,
 ) {
     private val active = AtomicBoolean(true)
     @Volatile private var scriptDirectory: File? = null
@@ -90,6 +91,43 @@ class RunContext(
                         throw CancellationException("请求冷却等待已中断")
                     }
                 } while (true)
+            }
+        }
+    }
+
+    /** Restricted to the native target launcher; normal actions still require actionAllowed(). */
+    fun appPreparationAllowed(commandDeadlineNanos: Long = Long.MAX_VALUE): Boolean {
+        if (timeoutReached() || Thread.currentThread().isInterrupted || System.nanoTime() >= commandDeadlineNanos) return false
+        if (beforeAppPreparation == null) return actionAllowed()
+        appPreparationState(commandDeadlineNanos) // false is only transient meter staleness; hard policy restrictions throw.
+        return !timeoutReached() && System.nanoTime() < commandDeadlineNanos
+    }
+
+    fun appPreparationReady(commandDeadlineNanos: Long = Long.MAX_VALUE): Boolean {
+        requireActive()
+        if (System.nanoTime() >= commandDeadlineNanos) return false
+        val ready = appPreparationState(commandDeadlineNanos)
+        requireActive()
+        return ready && System.nanoTime() < commandDeadlineNanos
+    }
+
+    private fun appPreparationState(commandDeadlineNanos: Long): Boolean {
+        val preparation = beforeAppPreparation ?: return actionAllowed()
+        while (true) {
+            requireActive()
+            try { return preparation() }
+            catch (limit: RequestLimitException) {
+                if (limit.reason != "COOLDOWN") throw limit
+                check(Looper.myLooper() != Looper.getMainLooper()) { "应用启动准备必须在后台线程调用" }
+                while (System.currentTimeMillis() < limit.retryAt) {
+                    requireActive()
+                    if (System.nanoTime() >= commandDeadlineNanos) return false
+                    try { Thread.sleep(minOf(100L, (limit.retryAt - System.currentTimeMillis()).coerceAtLeast(1))) }
+                    catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw CancellationException("应用启动冷却等待已中断")
+                    }
+                }
             }
         }
     }
@@ -239,13 +277,20 @@ object Capability {
     /** @return null=该版本尚未提供此能力 */
     fun ui(ctx: RunContext): Any? =
         if (ctx.hasCapability("accessibility") && AccessibilityBridge.instance() != null)
-            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode), { ctx.actionAllowed() }, { ctx.log(it) }) } else null
+            appContext?.let { UiBridge(it, HookRegistry.targetFor(ctx.bizCode), { ctx.actionAllowed() }, { ctx.log(it) }, launchPreparation(ctx)) } else null
 
     fun hook(ctx: RunContext): Any? =
         if (ctx.hasCapability("hook") && HookReceiver.started) HookBridge(HookRegistry.targetFor(ctx.bizCode), { !ctx.timeoutReached() }) else null
 
     fun app(ctx: RunContext): AppCommands? = appContext?.let {
-        AppCommands(it, { ctx.actionAllowed() }, { line -> ctx.log(line) }, HookRegistry.targetFor(ctx.bizCode))
+        AppCommands(it, { ctx.actionAllowed() }, { line -> ctx.log(line) }, HookRegistry.targetFor(ctx.bizCode), launchPreparation(ctx))
+    }
+
+    private fun launchPreparation(ctx: RunContext) = object : AppCommands.LaunchPreparation {
+        override fun allowed() = ctx.appPreparationAllowed()
+        override fun ready() = ctx.appPreparationReady()
+        override fun allowed(deadlineNanos: Long) = ctx.appPreparationAllowed(deadlineNanos)
+        override fun ready(deadlineNanos: Long) = ctx.appPreparationReady(deadlineNanos)
     }
 
     fun vision(ctx: RunContext): NativeVision? = appContext?.let { context ->

@@ -38,7 +38,7 @@ def main():
     if not json_jar:
         raise SystemExit("Need a cached org.json jar or JSON_JAR")
     source = tests.parent / "src/main/java/com/crawler/executor"
-    sources = [source / name for name in ("ScriptBootstrap.kt", "ScriptStore.kt", "HookRegistry.kt")]
+    sources = [source / name for name in ("ScriptBootstrap.kt", "ScriptStore.kt", "HookRegistry.kt", "TaskScriptPreflight.kt")]
     sources.extend([tests / "ScriptBootstrapRegression.kt", *sorted((tests / "bootstrap_stubs").glob("*.kt"))])
     with tempfile.TemporaryDirectory(prefix="crawler-script-bootstrap-") as temporary:
         work = Path(temporary)
@@ -53,7 +53,7 @@ def main():
                      ("revoked", "revoked"), ("revoked-restore", "revoked"),
                      ("device-rejected", "device-rejected"), ("device-rejected-restore", "device-rejected"),
                      ("temporary", "temporary"), ("init-failure", "init-failure"),
-                     ("legacy", "legacy")]
+                     ("legacy", "legacy"), ("preflight", "preflight")]
         for scenario, directory in scenarios:
             subprocess.run(["java", "-cp", os.pathsep.join([output, classpath]),
                             "com.crawler.executor.ScriptBootstrapRegressionKt",
