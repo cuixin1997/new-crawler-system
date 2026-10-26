@@ -5,6 +5,7 @@ or invoke backend tests. SQLite verifies logical atomicity and replay behavior;
 it does not substitute for MySQL/InnoDB or RabbitMQ integration acceptance.
 """
 import copy
+from decimal import Decimal
 import json
 from pathlib import Path
 import sys
@@ -93,6 +94,40 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.ledger()[0]["row_count"], result["rows"])
         self.assertEqual(json.loads(self.ledger()[0]["table_counts"]), result["table_counts"])
         self.assertEqual(self.ledger()[0]["status"], "imported")
+
+    def test_click_score_float_is_rounded_for_storage_with_original_raw_value_and_duplicate_receipt(self):
+        original = 0.123456789123
+        msg = message(items=[{"note": {"id": "fixture-score-note", "click_score": original}}])
+        result = self.ingest(msg)
+        self.assertEqual(result["status"], "imported")
+        note = self.rows("xhs_note")[0]
+        self.assertEqual(Decimal(str(note["click_score"])), Decimal("0.12345679"))
+        self.assertEqual(json.loads(note["raw_json"])["click_score"], original)
+        self.assertEqual(core.parse_message(bytes(self.ledger()[0]["body"])), msg)
+        before = {table: self.rows(table) for table in TABLE_META}
+        duplicate = self.ingest(msg)
+        self.assertEqual((duplicate["status"], duplicate["rows"]), ("duplicate", 0))
+        self.assertEqual({table: self.rows(table) for table in TABLE_META}, before)
+        self.assertEqual(len(self.ledger()), 1)
+
+    def test_click_score_trailing_zero_string_passes_parser_and_target_decimal_coercion(self):
+        original = "0.100000000"
+        result = self.ingest(message(items=[{"note": {"id": "fixture-score-note", "click_score": original}}]))
+        self.assertEqual(result["status"], "imported")
+        note = self.rows("xhs_note")[0]
+        self.assertEqual(Decimal(str(note["click_score"])), Decimal("0.10000000"))
+        self.assertEqual(json.loads(note["raw_json"])["click_score"], original)
+        self.assertEqual(self.ledger()[0]["status"], "imported")
+
+    def test_absent_click_score_preserves_previously_stored_value(self):
+        self.ingest(message(items=[{"note": {"id": "fixture-score-note", "click_score": "0.876543219"}}]))
+        result = self.ingest(message("fixture-score-sparse-next", timestamp=1_800_000_100,
+                                     items=[{"note": {"id": "fixture-score-note", "title": "新标题"}}]))
+        self.assertEqual(result["status"], "imported")
+        note = self.rows("xhs_note")[0]
+        self.assertEqual(Decimal(str(note["click_score"])), Decimal("0.87654322"))
+        self.assertEqual(note["title"], "新标题")
+        self.assertNotIn("click_score", json.loads(note["raw_json"]))
 
     def test_automatic_business_code_import_without_rules_and_duplicate_receipt(self):
         automatic = Store(self.conn, {"business_rules": []})

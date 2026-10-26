@@ -367,6 +367,34 @@ class XhsParserTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(IngestError):
                 plan(message(data={"items": [{"note": {"id": "n1", **fields}}]}))
 
+    def test_click_score_rounds_to_eight_places_and_preserves_original_raw_json(self):
+        for value, expected in ((0.12345678912345, "0.12345679"),
+                                (0.1 + 0.2, "0.30000000"),
+                                ("0.100000000", "0.10000000"),
+                                ("0.123456785", "0.12345679"),
+                                ("-0.123456785", "-0.12345679"),
+                                ("99.999999994", "99.99999999"),
+                                ("-99.999999994", "-99.99999999"),
+                                ("1e-9", "0.00000000"),
+                                ("5e-9", "0.00000001"),
+                                ("-5e-9", "-0.00000001")):
+            with self.subTest(value=value):
+                row = plan(message(data={"items": [{"note": {"id": "n1", "click_score": value}}]}))["rows"]["xhs_note"][0]
+                self.assertEqual(row["click_score"], expected)
+                self.assertEqual(json.loads(row["raw_json"])["click_score"], value)
+
+    def test_click_score_rejects_true_overflow_and_carry_after_rounding(self):
+        for value in ("100", "-100", "99.999999995", "-99.999999995", "1e999999999"):
+            with self.subTest(value=value), self.assertRaisesRegex(IngestError, r"DECIMAL\(10,8\)可存范围"):
+                plan(message(data={"items": [{"note": {"id": "n1", "click_score": value}}]}))
+
+    def test_click_score_rejects_invalid_values_and_price_keeps_strict_precision(self):
+        for value in (True, "NaN", "Infinity", "-Infinity", "not-a-score", {"invalid": 1}):
+            with self.subTest(value=value), self.assertRaises(IngestError):
+                plan(message(data={"items": [{"note": {"id": "n1", "click_score": value}}]}))
+        with self.assertRaisesRegex(IngestError, "price 超出目标列精度"):
+            plan(message(data={"items": [{"note": {"id": "n1", "click_score": 0.123456789, "price": "1.001"}}]}))
+
     def test_user_info_nested_basic_info_statistics_and_public_columns(self):
         raw = {"basic_info": {"user_id": "u1", "nickname": "作者", "desc": "介绍", "images": [{"url": "https://example.invalid/avatar"}]},
                "interactions": [{"type": "fans", "count": "12"}, {"type": "follows", "count": 3}],

@@ -6,7 +6,7 @@ Exceptions and warnings deliberately identify fields rather than payload values.
 from __future__ import annotations
 
 import datetime as dt
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import json
 import re
@@ -159,8 +159,19 @@ def _validate_row(table, row):
             precision, scale = (int(x) for x in kind[1:].split(","))
             try:
                 number = Decimal(str(value))
-                if (not number.is_finite() or abs(number) >= Decimal(10) ** (precision - scale)
-                        or number != number.quantize(Decimal(10) ** -scale)):
+                if not number.is_finite():
+                    _error(label, "须为有限小数")
+                limit = Decimal(10) ** (precision - scale)
+                quantum = Decimal(10) ** -scale
+                if number.copy_abs() >= limit:
+                    _error(label, "超出DECIMAL(" + str(precision) + "," + str(scale) + ")可存范围")
+                if table == "xhs_note" and field == "click_score":
+                    # Ranking scores arrive as ordinary API floats. Normalize the
+                    # column value; raw_json retains the unrounded source value.
+                    number = number.quantize(quantum, rounding=ROUND_HALF_UP)
+                    if number.copy_abs() >= limit:
+                        _error(label, "舍入后超出DECIMAL(" + str(precision) + "," + str(scale) + ")可存范围")
+                elif number != number.quantize(quantum):
                     _error(label, "超出目标列精度")
                 row[field] = format(number, "f")
             except (ValueError, InvalidOperation):
