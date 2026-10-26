@@ -422,8 +422,6 @@ class XhsWorker:
                  queues: list[str], on_event: Callable[[dict], None]):
         self.rabbit_config, self.mysql_config = dict(rabbit_config), dict(mysql_config)
         self.options = normalize_xhs_config(xhs_config)
-        if not self.options["business_rules"]:
-            raise IngestError("请先添加消息业务码的分类映射")
         self.queues = list(dict.fromkeys(queues))
         if not self.queues:
             raise IngestError("请先选择需要消费的队列")

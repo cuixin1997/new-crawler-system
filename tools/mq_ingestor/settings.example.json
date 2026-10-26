@@ -20,13 +20,6 @@
     "source_id": "crawler_v2",
     "timezone": "+08:00",
     "image_urls_format": "preserve",
-    "business_rules": [
-      {
-        "biz_code": "A0002",
-        "search_category": "A0002",
-        "demand_category": "客餐厅",
-        "node_id": 0
-      }
-    ]
+    "business_rules": []
   }
 }

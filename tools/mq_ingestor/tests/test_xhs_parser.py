@@ -113,13 +113,15 @@ class XhsParserTests(unittest.TestCase):
         self.assertTrue(plan(message(parser.COMMENTS, []))["empty"])
 
     def test_unknown_business_does_not_rewrite_historical_code(self):
-        with self.assertRaisesRegex(IngestError, "显式业务配置"):
-            plan(message(bizCode="xhs_sofa"))
-        cfg = config({"biz_code": "xhs_sofa", "search_category": "A0002", "demand_category": "客餐厅", "node_id": 0})
         msg = message(bizCode="xhs_sofa", sources=[{"sourceTaskId": 42, "sourceBizCode": "xhs_sofa", "sourceWord": "沙发"}])
+        result = plan(msg)
+        self.assertEqual("xhs_sofa", result["rows"]["xhs_note_source"][0]["search_category"])
+        self.assertEqual("message_code", result["business_matches"][0]["match_type"])
+        cfg = config({"biz_code": "xhs_sofa", "search_category": "A0002", "demand_category": "客餐厅", "node_id": 0})
         result = plan(msg, cfg)
         self.assertEqual("xhs_sofa", result["biz_code"])
         self.assertEqual("A0002", result["rows"]["xhs_note_source"][0]["search_category"])
+        self.assertEqual("override", result["business_matches"][0]["match_type"])
 
     def test_multiple_business_sources_apply_to_every_note(self):
         other = {"biz_code": "B0001", "search_category": "家具", "demand_category": "卧室", "node_id": 3}
@@ -133,10 +135,58 @@ class XhsParserTests(unittest.TestCase):
         self.assertEqual({"crawler_v2:42", "crawler_v2:43"}, {r["task_code"] for r in rows})
         self.assertEqual({"A0002", "家具"}, {r["search_category"] for r in rows})
 
-    def test_unknown_source_business_even_in_empty_page_is_rejected(self):
+    def test_unconfigured_source_business_is_identified_even_in_empty_page(self):
         msg = message(data={"items": []}, sources=[{"sourceTaskId": 77, "sourceBizCode": "UNCONFIGURED"}])
-        with self.assertRaisesRegex(IngestError, "显式业务配置"):
-            plan(msg)
+        result = plan(msg)
+        self.assertTrue(result["empty"])
+        matches = {item["biz_code"]: item for item in result["business_matches"]}
+        self.assertEqual("UNCONFIGURED", matches["UNCONFIGURED"]["search_category"])
+        self.assertEqual("message_code", matches["UNCONFIGURED"]["match_type"])
+
+    def test_empty_configuration_automatically_associates_each_business_with_every_note(self):
+        msg = message(data={"items": [{"note": {"id": "n1"}}, {"note": {"id": "n2"}}]}, sources=[
+            {"sourceTaskId": 42, "sourceBizCode": "A0002", "sourceWord": "沙发"},
+            {"sourceTaskId": 43, "sourceBizCode": "NEW_BUSINESS", "sourceWord": "床"},
+        ])
+        result = plan(msg, {})
+        rows = result["rows"]["xhs_note_source"]
+        self.assertEqual({("n1", 42), ("n1", 43), ("n2", 42), ("n2", 43)},
+                         {(row["note_id"], row["task_id"]) for row in rows})
+        self.assertEqual({"A0002", "NEW_BUSINESS"}, {row["search_category"] for row in rows})
+        self.assertEqual({"沙发", "床"}, {row["keyword"] for row in rows})
+        self.assertTrue(all("demand_category" not in row and "node_id" not in row for row in rows))
+        self.assertEqual([
+            {"biz_code": "A0002", "search_category": "A0002", "demand_category": None,
+             "node_id": None, "match_type": "message_code"},
+            {"biz_code": "NEW_BUSINESS", "search_category": "NEW_BUSINESS", "demand_category": None,
+             "node_id": None, "match_type": "message_code"}], result["business_matches"])
+
+    def test_missing_or_invalid_business_codes_are_rejected_without_mapping_configuration(self):
+        for code in (None, "", "  ", "x" * 65, 123, True, {"code": "A0002"}):
+            with self.subTest(code_type=type(code).__name__), self.assertRaisesRegex(IngestError, "bizCode"):
+                plan(message(bizCode=code), {})
+            with self.subTest(source_code_type=type(code).__name__), self.assertRaisesRegex(IngestError, "sourceBizCode"):
+                plan(message(data={"items": []}, sources=[{"sourceTaskId": 77, "sourceBizCode": code}]), {})
+
+    def test_automatic_and_explicit_businesses_can_share_a_page(self):
+        msg = message(sources=[{"sourceTaskId": 42, "sourceBizCode": "A0002", "sourceWord": "沙发"},
+                               {"sourceTaskId": 43, "sourceBizCode": "NEW", "sourceWord": "床"}])
+        result = plan(msg)
+        rows = {row["task_id"]: row for row in result["rows"]["xhs_note_source"]}
+        self.assertEqual(("客餐厅", 0), (rows[42]["demand_category"], rows[42]["node_id"]))
+        self.assertNotIn("demand_category", rows[43])
+        self.assertNotIn("node_id", rows[43])
+        self.assertEqual({"override", "message_code"}, {item["match_type"] for item in result["business_matches"]})
+
+    def test_automatic_business_hash_ignores_unrelated_overrides(self):
+        base = plan(cfg={})["profile_hash"]
+        other = {"business_rules": [{"biz_code": "UNUSED", "search_category": "other"}]}
+        self.assertEqual(base, plan(cfg=other)["profile_hash"])
+
+    def test_existing_explicit_only_profile_hash_is_compatible_with_previous_parser(self):
+        # Captured from the original explicit-only parser before automatic matching.
+        self.assertEqual("90fbc4e0162640174882f5752daad4158da10153311cf024f58f0c0413778e4c",
+                         plan()["profile_hash"])
 
     def test_source_without_task_id_or_conflicting_current_biz_is_rejected(self):
         for sources in ([{"sourceBizCode": "A0002"}],
@@ -356,8 +406,7 @@ class XhsParserTests(unittest.TestCase):
             with self.subTest(category=category), self.assertRaisesRegex(IngestError, "search_category"):
                 parser.normalize_xhs_config({"business_rules": [{"biz_code": "xhs_sofa", "search_category": category}]})
         self.assertEqual([], parser.normalize_xhs_config({})["business_rules"])
-        with self.assertRaisesRegex(IngestError, "显式业务配置"):
-            plan(cfg={})
+        self.assertEqual("A0002", plan(cfg={})["rows"]["xhs_note_source"][0]["search_category"])
 
     def test_parser_does_not_mutate_message_or_config(self):
         msg, cfg = message(), config()

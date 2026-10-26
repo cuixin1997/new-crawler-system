@@ -94,6 +94,62 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(json.loads(self.ledger()[0]["table_counts"]), result["table_counts"])
         self.assertEqual(self.ledger()[0]["status"], "imported")
 
+    def test_automatic_business_code_import_without_rules_and_duplicate_receipt(self):
+        automatic = Store(self.conn, {"business_rules": []})
+        result = automatic.import_message(message(), queue_name=QUEUE)
+        self.assertEqual(result["status"], "imported")
+        self.assertEqual(self.ledger()[0]["status"], "imported")
+        sources = self.rows("xhs_note_source")
+        self.assertEqual(len(sources), 2)
+        self.assertTrue(all(row["search_category"] == "A0002" for row in sources))
+        self.assertTrue(all(row["task_code"] == "crawler_v2:42" for row in sources))
+        self.assertTrue(all(row["keyword"] == "沙发" for row in sources))
+        # Absent optional classifications use the existing table defaults.
+        self.assertTrue(all(row["demand_category"] == "" and row["node_id"] == 0 for row in sources))
+        before = {table: self.rows(table) for table in TABLE_META}
+        duplicate = automatic.import_message(message(), queue_name=QUEUE)
+        self.assertEqual((duplicate["status"], duplicate["rows"]), ("duplicate", 0))
+        self.assertEqual(len(self.ledger()), 1)
+        self.assertEqual({table: self.rows(table) for table in TABLE_META}, before)
+
+    def test_automatic_mapping_preserves_existing_optional_source_classifications(self):
+        self.conn.db.execute(
+            "INSERT INTO xhs_note_source "
+            "(note_id,task_id,task_code,platform_code,keyword,search_category,demand_category,node_id) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("fixture-note-1", 42, "crawler_v2:42", "xhs", "沙发", "A0002", "已有需求类别", 17))
+        self.conn.db.commit()
+        automatic = Store(self.conn, {})
+        original = message()
+        automatic.import_message(original, queue_name=QUEUE)
+        automatic.import_message(message("fixture-auto-next", timestamp=1_800_000_100), queue_name=QUEUE)
+        self.assertEqual(automatic.import_message(original, queue_name=QUEUE)["status"], "duplicate")
+        sources = {row["note_id"]: row for row in self.rows("xhs_note_source")}
+        self.assertEqual(sources["fixture-note-1"]["demand_category"], "已有需求类别")
+        self.assertEqual(sources["fixture-note-1"]["node_id"], 17)
+        self.assertEqual(sources["fixture-note-1"]["search_category"], "A0002")
+        self.assertEqual(sources["fixture-note-2"]["demand_category"], "")
+        self.assertEqual(sources["fixture-note-2"]["node_id"], 0)
+        self.assertEqual(len(self.ledger()), 2)
+        self.assertTrue(all(row["status"] == "imported" for row in self.ledger()))
+
+    def test_automatic_mapping_stores_each_source_business_without_legacy_aliases(self):
+        automatic = Store(self.conn, {})
+        msg = message(items=message()["data"]["data"]["items"][:1])
+        msg["sources"].extend([
+            {"sourceTaskId": 43, "sourceBizCode": "A0013", "sourceWord": "床"},
+            {"sourceTaskId": 44, "sourceBizCode": "xhs_sofa", "sourceWord": "旧沙发任务"},
+        ])
+        result = automatic.import_message(msg, queue_name=QUEUE)
+        self.assertEqual(result["status"], "imported")
+        self.assertEqual(len(self.rows("xhs_note")), 1)
+        sources = self.rows("xhs_note_source")
+        self.assertEqual(len(sources), 3)
+        self.assertEqual({row["task_id"]: (row["search_category"], row["keyword"]) for row in sources},
+                         {42: ("A0002", "沙发"), 43: ("A0013", "床"), 44: ("xhs_sofa", "旧沙发任务")})
+        self.assertTrue(all(row["platform_code"] == "xhs" for row in sources))
+        self.assertEqual(self.ledger()[0]["status"], "imported")
+
     def test_replay_is_idempotent_even_with_different_json_whitespace(self):
         m = message()
         self.ingest(m)
@@ -444,6 +500,18 @@ class WorkerTests(unittest.TestCase):
              patch.object(core, "_rabbit_connection", return_value=connection):
             worker._run()
         return worker
+
+    def test_worker_without_business_rules_can_be_constructed_without_connecting(self):
+        with patch.object(xhs_store, "XhsStore", side_effect=AssertionError("unexpected SQL access")) as store, \
+             patch.object(core, "_rabbit_connection", side_effect=AssertionError("unexpected MQ access")) as connect:
+            worker = xhs_store.XhsWorker({}, {}, {}, [QUEUE], self.events.append)
+        self.assertEqual(worker.options["business_rules"], [])
+        self.assertEqual(worker.queues, [QUEUE])
+        self.assertIsNone(worker._thread)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.events, [])
+        store.assert_not_called()
+        connect.assert_not_called()
 
     def test_commit_precedes_ack_and_ack_uses_manual_delivery_tag(self):
         worker = self.run_worker()

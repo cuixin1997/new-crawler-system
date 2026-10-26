@@ -486,7 +486,19 @@ def _context_note(message, data):
     return ""
 
 
-def _sources(message, rules):
+def _business_code(value, field):
+    if not isinstance(value, str):
+        _error(field, "须为非空业务编码字符串")
+    return _text(value, field, 64, True)
+
+
+def _business_rule(biz_code, overrides):
+    # The producer already carries the association key. Unknown business codes
+    # retain their identity rather than borrowing another business's category.
+    return overrides.get(biz_code, {"biz_code": biz_code, "search_category": biz_code})
+
+
+def _sources(message):
     sources = message.get("sources", [])
     if not isinstance(sources, list):
         _error("sources", "须为数组")
@@ -503,9 +515,7 @@ def _sources(message, rules):
     result, seen = [], {}
     for source in sources:
         task = _integer(source.get("sourceTaskId"), "sources.sourceTaskId", 1)
-        biz = source.get("sourceBizCode")
-        if not isinstance(biz, str) or biz not in rules:
-            _error("sources.sourceBizCode", "没有显式业务配置")
+        biz = _business_code(source.get("sourceBizCode"), "sources.sourceBizCode")
         keyword = _pick(source, "sourceWord")
         if keyword is _MISSING:
             keyword = ""
@@ -526,10 +536,8 @@ def build_xhs_plan(message, config):
     if message.get("targetApp") != "com.xingin.xhs":
         _error("targetApp", "须为com.xingin.xhs")
     message_id = _text(message.get("messageId"), "messageId", 255, True)
-    biz = _text(message.get("bizCode"), "bizCode", 64, True)
+    biz = _business_code(message.get("bizCode"), "bizCode")
     rules = {rule["biz_code"]: rule for rule in config["business_rules"]}
-    if biz not in rules:
-        _error("bizCode", "没有显式业务配置")
     used_biz_codes = {biz}
     endpoint = _endpoint(message.get("sourceEndpoint"))
     event_time = _seconds(message.get("createdAt"), "createdAt")
@@ -608,20 +616,24 @@ def build_xhs_plan(message, config):
                                      context_note or (note_ids[0] if len(note_ids) == 1 else ""))
         else:
             # Explicit page sources apply to every note, never by item-array index.
-            source_rows = _sources(message, rules)
+            source_rows = _sources(message)
             used_biz_codes.update(source_biz for _task, source_biz, _keyword in source_rows)
             for note_id in note_ids:
                 for task, source_biz, keyword in source_rows:
-                    rule = rules[source_biz]
+                    rule = _business_rule(source_biz, rules)
                     builder.add("xhs_note_source", {
                         "note_id": note_id, "task_id": task,
                         "task_code": config["source_id"] + ":" + str(task),
                         "platform_code": "xhs", "keyword": keyword,
-                        "node_id": rule["node_id"], "demand_category": rule["demand_category"],
+                        **{key: rule[key] for key in ("node_id", "demand_category") if key in rule},
                         "search_category": rule["search_category"],
                     }, ("note_id", "task_id"))
-    hash_config = {**config, "business_rules": [rule for rule in config["business_rules"]
-                                               if rule["biz_code"] in used_biz_codes]}
+    effective_rules = [_business_rule(code, rules) for code in sorted(used_biz_codes)]
+    hash_config = {**config, "business_rules": effective_rules}
+    business_matches = [{"biz_code": rule["biz_code"], "search_category": rule["search_category"],
+                         "demand_category": rule.get("demand_category"), "node_id": rule.get("node_id"),
+                         "match_type": "override" if rule["biz_code"] in rules else "message_code"}
+                        for rule in effective_rules]
     if builder.preview_notes and "xhs_note" in builder.priorities:
         # The table-level contract cannot describe mixed card quality. The store
         # may raise individual full rows using their explicit detail_fetched=1.
@@ -630,5 +642,6 @@ def build_xhs_plan(message, config):
             "profile_hash": hashlib.sha256(_json({"parser_version": PARSER_VERSION, "config": hash_config}).encode("utf-8")).hexdigest(),
             "kind": _KINDS[endpoint], "biz_code": biz, "message_id": message_id,
             "event_time": event_time, "rows": builder.rows,
+            "business_matches": business_matches,
             "priorities": builder.priorities, "warnings": builder.warnings,
             "empty": not any(builder.rows.values())}

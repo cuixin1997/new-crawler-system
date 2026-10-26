@@ -177,16 +177,37 @@ class XhsGuiTests(unittest.TestCase):
         self.store.assert_not_called()
         self.worker_class.assert_not_called()
 
-    def test_no_auto_mapping_for_historical_biz_code(self):
+    def test_historical_biz_code_is_automatically_preserved_without_manual_mapping(self):
+        self.app.business_rules = []
         message = copy.deepcopy(DEMO_MESSAGE)
         message["bizCode"] = "xhs_sofa"
         message["sources"][0]["sourceBizCode"] = "xhs_sofa"
         self.app._sample_loaded(message, "本地合成样本")
-        self.assertIsNone(self.app.plan)
-        self.assertIsNone(self.app.preview_generation)
-        self.assertIn("显式业务配置", self.app.status.get())
-        self.assertEqual(len(self.app.business_rules), 1)
-        self.assertEqual(self.app.business_rules[0]["biz_code"], "demo_xhs")
+        self.assertIsNotNone(self.app.plan)
+        self.assertEqual(self.app.preview_generation, self.app.generation)
+        self.assertEqual(self.app.business_rules, [])
+        source = self.app.plan["rows"]["xhs_note_source"][0]
+        self.assertEqual(source["search_category"], "xhs_sofa")
+        self.assertNotIn("demand_category", source)
+        self.assertNotIn("node_id", source)
+        values = self.app.rules_tree.item("0", "values")
+        self.assertEqual(values[:2], ("xhs_sofa", "xhs_sofa"))
+        self.assertIn("消息业务编号", values)
+        self.assertEqual(self.app.rule_editor.winfo_manager(), "")
+        self.app.toggle_rule_editor()
+        self.assertEqual(self.app.rule_editor.winfo_manager(), "grid")
+        self.app.toggle_rule_editor()
+        self.assertEqual(self.app.rule_editor.winfo_manager(), "")
+
+    def test_all_message_source_codes_are_displayed_and_optional_override_is_marked(self):
+        message = copy.deepcopy(DEMO_MESSAGE)
+        message["sources"].append({"sourceTaskId": 51, "sourceBizCode": "auto_second", "sourceWord": "床"})
+        self.app._sample_loaded(message, "本地合成样本")
+        self.assertEqual({match["biz_code"] for match in self.app.displayed_matches}, {"demo_xhs", "auto_second"})
+        origins = {match["biz_code"]: match["match_type"] for match in self.app.displayed_matches}
+        self.assertEqual(origins, {"demo_xhs": "override", "auto_second": "message_code"})
+        self.app.mysql_vars["host"].set("changed.invalid")
+        self.assertEqual([match["biz_code"] for match in self.app.displayed_matches], ["demo_xhs"])
 
     def test_rule_editor_updates_mapping_and_invalidates_old_evidence(self):
         self.app.preflight_generation = self.app.generation
@@ -340,6 +361,22 @@ class XhsGuiTests(unittest.TestCase):
         self.app._worker_event({"type": "stopped"})
         self.assertEqual(str(self.app.start_button["state"]), "normal")
         self.assertEqual(str(self.app.stop_button["state"]), "disabled")
+
+    def test_manual_start_needs_no_business_mapping_when_message_has_code(self):
+        self.app.business_rules = []
+        self.app.load_demo()
+        self.app.business_rules = []
+        self.app.preview()
+        self.app.demo = False
+        self.app.preflight_generation = self.app.generation
+        worker = Mock()
+        worker.is_alive.return_value = True
+        self.worker_class.side_effect = None
+        self.worker_class.return_value = worker
+        self.app.start_worker()
+        worker.start.assert_called_once()
+        self.assertEqual(self.worker_class.call_args.args[2]["business_rules"], [])
+        self.assertTrue(self.app.start_button.instate(["disabled"]))
 
     def test_worker_counts_tables_and_redacts_errors(self):
         self.app._secrets = ["session-private"]

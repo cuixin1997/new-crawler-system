@@ -113,6 +113,7 @@ class XhsIngestorApp(tk.Tk):
         self.inbox_rows = []
         self.inbox_offset = 0
         self.business_rules = []
+        self.displayed_matches = []
         self._secrets = []
         self._suspend_changes = True
         self._locked_widgets = []
@@ -141,7 +142,7 @@ class XhsIngestorApp(tk.Tk):
         self.mysql_vars = variables(DEFAULT_MYSQL)
         self.xhs_vars = variables({k: v for k, v in DEFAULT_CONFIG.items() if k != "business_rules"})
         self.rule_vars = variables({"biz_code": "", "search_category": "", "demand_category": "", "node_id": 0})
-        self.status = tk.StringVar(value="离线演示：不会连接 MQ 或 MySQL" if self.demo else "尚未连接。先检查连接、配置业务映射并解析样本。")
+        self.status = tk.StringVar(value="离线演示：不会连接 MQ 或 MySQL" if self.demo else "尚未连接。先检查连接并解析样本，业务编号会自动识别。")
         self.run_status = tk.StringVar(value="已停止")
         self.run_stats = tk.StringVar(value="成功 0 · 重复 0 · 失败 0 · 写入 0 行")
         self.queue_summary = tk.StringVar(value="尚未读取队列")
@@ -174,7 +175,7 @@ class XhsIngestorApp(tk.Tk):
         ttk.Label(self, text="配置可直接保存，下次启动自动恢复；只有手动开始才会消费。", style="Sub.TLabel", padding=(24, 0, 24, 12)).pack(anchor="w")
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=22, pady=(0, 10))
-        for name, title in (("connection", "连接与预检"), ("rules", "业务分类映射"), ("queues", "队列与运行"), ("preview", "七表解析预览"), ("inbox", "收据与重试"), ("log", "运行日志")):
+        for name, title in (("connection", "连接与预检"), ("rules", "业务自动识别"), ("queues", "队列与运行"), ("preview", "七表解析预览"), ("inbox", "收据与重试"), ("log", "运行日志")):
             frame = ttk.Frame(self.tabs, padding=16)
             setattr(self, name + "_tab", frame)
             self.tabs.add(frame, text=title)
@@ -228,8 +229,10 @@ class XhsIngestorApp(tk.Tk):
 
     def _rules(self):
         f = self.rules_tab
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(2, weight=1)
         options = ttk.LabelFrame(f, text="入库约定", padding=12)
-        options.pack(fill="x")
+        options.grid(row=0, column=0, sticky="ew")
         for i, (key, label) in enumerate((("source_id", "来源标识"), ("timezone", "时间偏移"), ("image_urls_format", "图片地址格式"))):
             ttk.Label(options, text=label).grid(row=0, column=i * 2, padx=(0, 8))
             if key == "image_urls_format":
@@ -240,21 +243,29 @@ class XhsIngestorApp(tk.Tk):
                 self._lockable(field)
             field.grid(row=0, column=i * 2 + 1, sticky="ew", padx=(0, 18))
             options.columnconfigure(i * 2 + 1, weight=1)
-        ttk.Label(f, text="消息 bizCode 必须显式对应旧库的分类。历史 xhs_sofa 不会自动套用任一分类。", style="Sub.TLabel").pack(anchor="w", pady=(16, 8))
-        frame, self.rules_tree = self._tree(f, ("biz_code", "search_category", "demand_category", "node_id"), ("消息业务码 bizCode", "搜索分类 search_category", "需求类别 demand_category", "节点编号 node_id"), [250, 240, 260, 160], height=8)
-        frame.pack(fill="both", expand=True)
+        ttk.Label(f, text="载入消息后自动识别：bizCode / sourceBizCode → search_category，无需填写映射。", style="Sub.TLabel").grid(row=1, column=0, sticky="w", pady=(16, 8))
+        frame, self.rules_tree = self._tree(f, ("biz_code", "search_category", "demand_category", "node_id", "match_type"), ("消息业务码", "自动关联分类", "需求类别", "节点编号", "识别依据"), [220, 220, 190, 110, 180], height=8)
+        frame.grid(row=2, column=0, sticky="nsew")
         self.rules_tree.bind("<<TreeviewSelect>>", self._rule_selected)
-        editor = ttk.LabelFrame(f, text="添加或更新一条业务映射", padding=12)
-        editor.pack(fill="x", pady=(14, 0))
+        self._button(f, "高级：历史分类覆盖…", self.toggle_rule_editor).grid(row=3, column=0, sticky="w", pady=(12, 0))
+        editor = self.rule_editor = ttk.LabelFrame(f, text="可选覆盖：仅用于需要沿用其他历史分类的业务", padding=12)
+        editor.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        editor.grid_remove()
         for i, (key, label) in enumerate((("biz_code", "业务码"), ("search_category", "搜索分类"), ("demand_category", "需求类别"), ("node_id", "节点编号"))):
             ttk.Label(editor, text=label).grid(row=0, column=i, sticky="w", pady=(0, 5))
             field = ttk.Entry(editor, textvariable=self.rule_vars[key])
             field.grid(row=1, column=i, sticky="ew", padx=(0, 10))
             editor.columnconfigure(i, weight=1)
             self._lockable(field)
-        self._button(editor, "添加 / 更新", self.apply_rule).grid(row=1, column=4, padx=(4, 6))
-        self._button(editor, "删除所选", self.delete_rule).grid(row=1, column=5)
-        ttk.Label(f, text="preserve 保留原始列格式；json 保存 JSON 数组；newline 每行一张图片。修改连接或规则后需重新载入样本并预检。", style="Sub.TLabel").pack(anchor="w", pady=(12, 2))
+        self._button(editor, "保存覆盖", self.apply_rule).grid(row=1, column=4, padx=(4, 6))
+        self._button(editor, "恢复自动识别", self.delete_rule).grid(row=1, column=5)
+        ttk.Label(f, text="消息未提供的需求类别和节点不猜测、不覆盖；新来源使用数据库默认值。", style="Sub.TLabel").grid(row=5, column=0, sticky="w", pady=(12, 2))
+
+    def toggle_rule_editor(self):
+        if self.rule_editor.winfo_manager():
+            self.rule_editor.grid_remove()
+        else:
+            self.rule_editor.grid()
 
     def _queues(self):
         f = self.queues_tab
@@ -383,6 +394,7 @@ class XhsIngestorApp(tk.Tk):
         self.generation += 1
         self.preflight_generation = self.preview_generation = None
         self.sample = self.sample_origin = self.plan = None
+        self._render_rules()
         self.preflight_status.set("配置已变化 · 预检已失效")
         self.preview_status.set("配置已变化 · 旧样本和预览已清除")
         self._set_text(self.preflight_text, "")
@@ -521,14 +533,22 @@ class XhsIngestorApp(tk.Tk):
 
     def _render_rules(self):
         self.rules_tree.delete(*self.rules_tree.get_children())
-        for i, rule in enumerate(self.business_rules):
-            self.rules_tree.insert("", "end", iid=str(i), values=tuple(rule.get(key, "") for key in ("biz_code", "search_category", "demand_category", "node_id")))
+        matches = {rule["biz_code"]: {**rule, "match_type": "override"} for rule in self.business_rules}
+        if self.plan:
+            matches.update({rule["biz_code"]: rule for rule in self.plan.get("business_matches", [])})
+        self.displayed_matches = [matches[biz] for biz in sorted(matches)]
+        for i, rule in enumerate(self.displayed_matches):
+            values = [rule.get(key) if rule.get(key) is not None else "未提供" for key in ("biz_code", "search_category", "demand_category", "node_id")]
+            values.append("历史分类覆盖" if rule["match_type"] == "override" else "消息业务编号")
+            self.rules_tree.insert("", "end", iid=str(i), values=values)
 
     def _rule_selected(self, _=None):
         selection = self.rules_tree.selection()
         if selection and not self._active():
+            rule = self.displayed_matches[int(selection[0])]
             for key, variable in self.rule_vars.items():
-                variable.set(self.business_rules[int(selection[0])].get(key, ""))
+                value = rule.get(key)
+                variable.set(value if value is not None else 0 if key == "node_id" else "")
 
     def apply_rule(self):
         def run():
@@ -538,7 +558,7 @@ class XhsIngestorApp(tk.Tk):
             rule = normalized["business_rules"][0]
             self.business_rules = [r for r in self.business_rules if r["biz_code"] != rule["biz_code"]] + [rule]
             self._render_rules()
-            self._invalidate("业务映射已更新，请重新载入样本并预检。")
+            self._invalidate("历史分类覆盖已更新，请重新载入样本并预检。")
             return rule
         return self._guard(run)
 
@@ -546,10 +566,13 @@ class XhsIngestorApp(tk.Tk):
         def run():
             self._idle()
             selection = self.rules_tree.selection()
-            if not selection: raise ValueError("请选择要删除的业务映射")
-            del self.business_rules[int(selection[0])]
+            if not selection: raise ValueError("请选择要恢复自动识别的业务")
+            biz = self.displayed_matches[int(selection[0])]["biz_code"]
+            if not any(rule["biz_code"] == biz for rule in self.business_rules):
+                raise ValueError("所选业务已按消息编号自动识别，无需删除映射")
+            self.business_rules = [rule for rule in self.business_rules if rule["biz_code"] != biz]
             self._render_rules()
-            self._invalidate("业务映射已删除，请重新载入样本并预检。")
+            self._invalidate("已恢复按消息编号自动识别，请重新载入样本并预检。")
         self._guard(run)
 
     def refresh_queues(self):
@@ -612,10 +635,12 @@ class XhsIngestorApp(tk.Tk):
             self._idle()
             self.preview_generation = None
             self.plan = None
+            self._render_rules()
             self._render_tables()
             self._set_text(self.preview_text, "")
             if self.sample is None: raise ValueError("请先载入消息样本")
             self.plan = build_xhs_plan(self.sample, self._xhs_config())
+            self._render_rules()
             self.preview_generation = self.generation
             counts = {table: len(rows) for table, rows in self.plan["rows"].items()}
             total = sum(counts.values())
@@ -665,7 +690,6 @@ class XhsIngestorApp(tk.Tk):
             if not selected: raise ValueError("请先刷新并选择要消费的队列")
             rabbit, mysql = self._configs()
             xhs = self._xhs_config()
-            if not xhs["business_rules"]: raise ValueError("请先添加消息业务码的分类映射")
             if self.preview_generation != self.generation or not self.plan:
                 raise ValueError("请先使用当前规则载入有效样本并完成七表解析预览")
             if self.preflight_generation != self.generation:
@@ -761,7 +785,7 @@ class XhsIngestorApp(tk.Tk):
             if self.preflight_generation != self.generation: raise ValueError("请先执行当前连接和规则的只读预检")
             _, mysql = self._configs()
             xhs = self._xhs_config()
-            if not messagebox.askyesno("按当前规则重试", "将使用当前业务映射重新解析此失败消息并写入目标业务表。\n成功后，同一 messageId 的 MQ 重投递会被去重。是否继续？", parent=self):
+            if not messagebox.askyesno("按当前规则重试", "将自动识别业务编号并按当前入库约定重新解析此失败消息，写入目标业务表。\n成功后，同一 messageId 的 MQ 重投递会被去重。是否继续？", parent=self):
                 return
             def done(result):
                 self._log("重试完成 · " + safe_text(result.get("status", ""), self._secrets) + " · " + " · ".join(f"{key} {value}" for key, value in result.get("table_counts", {}).items() if key in TABLES))
@@ -797,7 +821,7 @@ class XhsIngestorApp(tk.Tk):
             data = public_settings(rabbit, mysql, self._xhs_config())
             save_local_settings(local_settings_path(), data,
                                 {"rabbit": rabbit["password"], "mysql": mysql["password"]})
-            self.status.set("已保存到本机，下次启动自动恢复连接、密码和业务映射。")
+            self.status.set("已保存到本机，下次启动自动恢复连接、密码和入库约定。")
         self._guard(run)
 
     def apply_settings(self, data):
