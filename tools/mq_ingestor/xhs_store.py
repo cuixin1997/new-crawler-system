@@ -252,23 +252,56 @@ class XhsStore(core.MySqlStore):
         where = " AND ".join(core._identifier(k) + "=%s" for k in key)
         cursor.execute("SELECT * FROM " + core._identifier(table) + " WHERE " + where + " FOR UPDATE", values)
         existing = cursor.fetchone()
-        record_key = hashlib.sha256(_json(list(values)).encode("utf-8")).hexdigest()
-        cursor.execute("SELECT event_time,quality,field_times FROM `_xhs_ingest_state` "
-                       "WHERE table_name=%s AND record_key=%s FOR UPDATE", (table, record_key))
-        state = cursor.fetchone()
+        incoming_record_key = hashlib.sha256(_json(list(values)).encode("utf-8")).hexdigest()
+        # MySQL may match an equivalent-casing opaque ID. Keep the stored ID as
+        # the authority; lowercasing external IDs would change their semantics.
+        stored_values = tuple(existing[k] for k in key) if existing else values
+        record_key = hashlib.sha256(_json(list(stored_values)).encode("utf-8")).hexdigest()
+        histories = {}
+        for state_key in sorted({record_key, incoming_record_key}):
+            cursor.execute("SELECT event_time,quality,field_times FROM `_xhs_ingest_state` "
+                           "WHERE table_name=%s AND record_key=%s FOR UPDATE", (table, state_key))
+            history = cursor.fetchone()
+            if history:
+                histories[state_key] = history
+        state = histories.get(record_key)
         if table == "xhs_note_source" and existing:
             for field in ("task_code", "platform_code", "keyword", "search_category"):
                 if existing.get(field) not in (None, "") and existing.get(field) != row.get(field):
                     raise PayloadConflict("笔记来源唯一键对应另一任务编码、关键词或业务，已拒绝覆盖旧关系")
         try:
-            field_times = json.loads(state["field_times"]) if state else {}
-            if not isinstance(field_times, dict):
-                raise ValueError()
-            field_times = {str(k): int(v) for k, v in field_times.items()}
+            field_times = {}
+            history_times, history_qualities = [], []
+            for history in histories.values():
+                times = json.loads(history["field_times"])
+                if not isinstance(times, dict):
+                    raise ValueError()
+                for name, value in times.items():
+                    name, value = str(name), int(value)
+                    field_times[name] = max(field_times.get(name, value), value)
+                history_times.append(int(history["event_time"]))
+                history_qualities.append(int(history["quality"]))
         except (ValueError, TypeError):
             raise IngestError("小红书入库版本记录损坏，请先核对工具表") from None
-        baseline = int(state["event_time"]) if state else self._legacy_time(existing or {})
-        previous_quality = int(state["quality"]) if state else (2 if existing and existing.get("detail_fetched") else 0)
+        legacy_time = self._legacy_time(existing or {})
+        known_history_time = max(history_times, default=legacy_time)
+        baseline = max(known_history_time, legacy_time)
+        previous_quality = max([2 if existing and existing.get("detail_fetched") else 0,
+                                *history_qualities])
+        if existing:
+            for name, value in existing.items():
+                if name in key or name in ("id", "create_time", "update_time") or value is None or value == "":
+                    continue
+                # A known value without a field timestamp is not a missing value.
+                # Seed it even for already-created sparse state rows. 0/False are
+                # meaningful and must not be mistaken for absent fields.
+                field_times.setdefault(name, baseline)
+                if legacy_time > known_history_time:
+                    # Older code may have written through another casing's state
+                    # key, or an external writer advanced the persisted row. That
+                    # unseen history cannot be reconstructed from hash-only keys;
+                    # conservatively protect its existing values at the row clock.
+                    field_times[name] = max(field_times[name], legacy_time)
         accepted = {}
         for name, value in row.items():
             if name in key:
@@ -277,7 +310,7 @@ class XhsStore(core.MySqlStore):
             # its older counters must not replace counters from a newer list page.
             upgrade = (table == "xhs_note" and quality >= 2 > previous_quality
                        and name not in NOTE_MUTABLE)
-            threshold = field_times.get(name, baseline if existing and not state else 0)
+            threshold = field_times.get(name, 0)
             if not upgrade and event_time < threshold:
                 continue
             if table == "xhs_note" and quality < 2 <= previous_quality and name not in NOTE_MUTABLE:
@@ -307,6 +340,12 @@ class XhsStore(core.MySqlStore):
         else:
             cursor.execute("INSERT INTO `_xhs_ingest_state` (event_time,quality,field_times,table_name,record_key) "
                            "VALUES (%s,%s,%s,%s,%s)", args)
+        if incoming_record_key != record_key and incoming_record_key in histories:
+            # Merge the encountered legacy alias in the same transaction as its
+            # canonical state. Dormant aliases are protected by the row-clock
+            # fallback above and can be merged when they are encountered later.
+            cursor.execute("DELETE FROM `_xhs_ingest_state` WHERE table_name=%s AND record_key=%s",
+                           (table, incoming_record_key))
         return changed
 
     def import_message(self, message: dict, queue_name: str = "", raw_body: bytes | None = None) -> dict:
@@ -369,7 +408,13 @@ class XhsStore(core.MySqlStore):
             safe.database_outcome = "unknown" if commit_attempted else "not_written"
             if isinstance(safe, TransientIngestError):
                 self.close()
-            self.record_failure(raw, queue_name, _safe_error(safe), message)
+            # This best-effort attempt runs on the DB executor while the owner
+            # thread pumps AMQP. The worker must not repeat it synchronously.
+            try:
+                self.record_failure(raw, queue_name, _safe_error(safe), message)
+            except Exception:
+                pass
+            safe.failure_record_attempted = True
             raise safe from None
 
     def record_failure(self, raw_body: bytes, queue_name: str, error: str, message: dict | None = None):
@@ -467,7 +512,9 @@ class XhsWorker:
         self.on_event = on_event
         self._stop = threading.Event()
         self._thread = None
-        self.stats = {"imported": 0, "duplicates": 0, "rows": 0, "failed": 0, "table_counts": {}}
+        self.stats = {"imported": 0, "duplicates": 0, "rows": 0, "failed": 0,
+                      "failed_attempts": 0, "table_counts": {}}
+        self._failed_identities = set()
 
     def _emit(self, event):
         try:
@@ -487,6 +534,49 @@ class XhsWorker:
 
     def is_alive(self):
         return self._thread is not None and self._thread.is_alive()
+
+    def _count_failure(self, queue, message_id, body):
+        identity = message_id or "invalid:" + hashlib.sha256(body).hexdigest()
+        self._failed_identities.add((queue, identity))
+        self.stats["failed"] = len(self._failed_identities)
+        self.stats["failed_attempts"] += 1
+
+    @staticmethod
+    def _finish_failure(executor, store, connection, body, queue, safe, message, import_future, result):
+        """Settle in-flight DB work and persist at most once, retaining heartbeats."""
+        if result is not None:
+            return result, None
+
+        def settle():
+            import_error = None
+            if import_future is not None:
+                try:
+                    # This job is queued behind import_future on the same serial
+                    # executor. The result is settled before its connection reuse.
+                    return import_future.result(), None
+                except Exception as error:
+                    import_error = error
+                    if getattr(error, "failure_record_attempted", False):
+                        return None, error
+            try:
+                store.record_failure(body, queue, safe, message)
+            except Exception:
+                pass
+            return None, import_error
+
+        pending = executor.submit(settle)
+        pump_available = True
+        while not pending.done():
+            if pump_available:
+                try:
+                    connection.process_data_events(time_limit=.1)
+                except Exception:
+                    # A dead connection cannot be pumped. Still wait for the
+                    # serial DB work to settle before closing/reusing its socket.
+                    pump_available = False
+            else:
+                concurrent.futures.wait((pending,), timeout=.1)
+        return pending.result()
 
     def _run(self):
         connection = None
@@ -527,13 +617,30 @@ class XhsWorker:
                                 continue
                             current_queue, current_mid = queue, ""
                             phase = "mq"
-                            method, _properties, body = channel.basic_get(queue=queue, auto_ack=False)
+                            try:
+                                method, _properties, body = channel.basic_get(queue=queue, auto_ack=False)
+                            except Exception as error:
+                                if getattr(error, "reply_code", None) not in (403, 404):
+                                    raise
+                                paused.add(queue)
+                                self._emit({"type": "failed", "queue": queue, "message_id": "",
+                                            "phase": "queue", "outcome": "not_started",
+                                            "database_outcome": "not_written", "retryable": False,
+                                            "error": "队列不存在或账号没有读取权限，已暂停该队列，其他队列继续",
+                                            "stats": dict(self.stats)})
+                                if len(paused) < len(self.queues):
+                                    # Broker channel exceptions close only their
+                                    # channel. Recreate it and continue good queues.
+                                    channel = connection.channel()
+                                    channel.basic_qos(prefetch_count=1)
+                                continue
                             if method is None:
                                 continue
                             got = True
                             fetched_any = True
                             message = None
                             result = None
+                            import_future = None
                             try:
                                 phase = "message"
                                 message = core.parse_message(body)
@@ -543,7 +650,7 @@ class XhsWorker:
                                                and all(33 <= ord(char) <= 126 for char in candidate_mid) else "")
                                 for attempt in range(3):
                                     phase = "database"
-                                    future = executor.submit(store.import_message, message, queue_name=queue, raw_body=body)
+                                    future = import_future = executor.submit(store.import_message, message, queue_name=queue, raw_body=body)
                                     while not future.done():
                                         phase = "mq"
                                         connection.process_data_events(time_limit=.1)
@@ -575,6 +682,14 @@ class XhsWorker:
                                 self._emit({"type": status, "queue": queue, "message_id": current_mid,
                                             **result, "stats": dict(self.stats)})
                             except Exception as error:
+                                safe = ("MQ连接中断，消息确认状态待核对；恢复后可按消息ID去重重试"
+                                        if phase == "mq" else _safe_error(error))
+                                settled_result, settled_error = self._finish_failure(
+                                    executor, store, connection, body, queue, safe, message, import_future, result)
+                                if settled_result is not None:
+                                    result = settled_result
+                                if settled_error is not None and phase != "mq":
+                                    error = settled_error
                                 failure_phase = getattr(error, "ingest_phase", phase)
                                 if isinstance(error, PayloadConflict) or str(error).startswith("小红书解析："):
                                     failure_phase = "message"
@@ -582,11 +697,7 @@ class XhsWorker:
                                                     getattr(error, "database_outcome", "not_written" if phase == "message" else "unknown"))
                                 outcome = ("unknown" if result is not None else
                                            getattr(error, "ingest_outcome", "message_retained" if phase == "message" else "unknown"))
-                                safe = ("MQ连接中断，消息确认状态待核对；恢复后可按消息ID去重重试"
-                                        if phase == "mq" else _safe_error(error))
-                                # If DB work is still running, let it finish before reusing its connection.
-                                executor.submit(store.record_failure, body, queue, safe, message).result()
-                                self.stats["failed"] += 1
+                                self._count_failure(queue, current_mid, body)
                                 failure_event = {"type": "failed", "queue": queue, "error": safe,
                                                  "message_id": current_mid, "phase": failure_phase,
                                                  "outcome": outcome, "database_outcome": database_outcome,

@@ -68,7 +68,7 @@ class XhsDashboardTests(unittest.TestCase):
         return {"ok": True, "needs_initialization": False, "missing_tables": [],
                 "tables": [], "warnings": []}
 
-    def capture_task(self, label, function, done=None, on_error=None):
+    def capture_task(self, label, function, done=None, on_error=None, write=False, write_kind="business"):
         self.app.job_running = True
         self.tasks.append({"label": label, "function": function,
                            "done": done, "on_error": on_error})
@@ -241,12 +241,12 @@ class XhsDashboardTests(unittest.TestCase):
         self.assertNotIn("obsolete_queue", self.app._pending_start["queues"])
 
     def test_authoritative_worker_stats_do_not_double_count_repeated_failure_events(self):
-        stats = {"imported": 2, "duplicates": 1, "failed": 1, "rows": 10}
+        stats = {"imported": 2, "duplicates": 1, "failed": 1, "failed_attempts": 3, "rows": 10}
         event = {"type": "failed", "queue": "fixture_notes", "error": "synthetic failure",
                  "phase": "message", "database_outcome": "not_written", "stats": stats}
         self.app._worker_event(event)
         self.app._worker_event(event)
-        self.assertEqual(self.app._stats, {"imported": 2, "duplicate": 1, "failed": 1, "rows": 10})
+        self.assertEqual(self.app._stats, {"imported": 2, "duplicate": 1, "failed": 1, "failed_attempts": 3, "rows": 10})
         self.assertEqual(self.app.metric_vars["failed"].get(), "1")
         self.assertIn("失败 1", self.app.run_stats.get())
         self.app._worker_event({**event, "stats": {**stats, "failed": 2}})

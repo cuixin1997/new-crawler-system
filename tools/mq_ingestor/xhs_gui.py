@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import json
 from pathlib import Path
 import queue
@@ -121,6 +122,12 @@ class XhsIngestorApp(tk.Tk):
         self.password_buttons = {}
         self._after_id = None
         self._startup_after_id = None
+        self._poll_after_id = None
+        self._poll_running = False
+        self._poll_serial = 0
+        self._last_queue_update = None
+        self._write_job_running = False
+        self._write_snapshot = None
         self._pending_start = None
         self._start_serial = 0
         self._preparing = False
@@ -129,7 +136,7 @@ class XhsIngestorApp(tk.Tk):
         self._saved_queue_names = []
         self._advanced_open = False
         self._rabbit_snapshot = None
-        self._stats = {"imported": 0, "duplicate": 0, "failed": 0, "rows": 0}
+        self._stats = {"imported": 0, "duplicate": 0, "failed": 0, "failed_attempts": 0, "rows": 0}
         self._style()
         style = ttk.Style(self)
         style.configure("TNotebook", borderwidth=0)
@@ -162,11 +169,12 @@ class XhsIngestorApp(tk.Tk):
         self.rabbit_summary = tk.StringVar(value="尚未设置消息来源")
         self.mysql_summary = tk.StringVar(value="尚未设置目标数据库")
         self.selection_summary = tk.StringVar(value="尚未选择队列")
+        self.queue_update_status = tk.StringVar(value="尚未刷新")
         self.issue_title = tk.StringVar()
         self.issue_detail = tk.StringVar()
         self.issue_outcome = tk.StringVar()
         self.issue_next = tk.StringVar()
-        self.metric_vars = {name: tk.StringVar(value="0") for name in ("imported", "duplicate", "failed", "rows")}
+        self.metric_vars = {name: tk.StringVar(value="0") for name in ("imported", "duplicate", "failed", "failed_attempts", "rows")}
         self.run_stats = tk.StringVar(value="成功 0 · 重复 0 · 失败 0 · 写入 0 行")
         self.queue_summary = tk.StringVar(value="尚未读取队列")
         self.preflight_status = tk.StringVar(value="尚未预检")
@@ -342,11 +350,12 @@ class XhsIngestorApp(tk.Tk):
             ttk.Label(card, textvariable=variable).pack(anchor="w")
         bar = ttk.Frame(f)
         bar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
-        self._button(bar, "刷新队列", self.refresh_queues).pack(side="left")
+        self._button(bar, "刷新队列", self.refresh_queues, lock=False).pack(side="left")
         self._button(bar, "全选", self.select_all_queues).pack(side="left", padx=(8, 0))
         self._button(bar, "清空选择", self.clear_queue_selection).pack(side="left", padx=8)
+        ttk.Label(bar, textvariable=self.queue_update_status, style="Sub.TLabel").pack(side="left", padx=(3, 0))
         ttk.Label(bar, textvariable=self.selection_summary, style="Sub.TLabel").pack(side="right")
-        frame, self.queues_tree = self._tree(f, ("checked", "name", "ready", "unacked", "consumers"), ("同步", "队列名称 · 点击勾选", "待入库", "处理中", "消费者"), [55, 570, 90, 90, 80], height=7, selectmode="extended")
+        frame, self.queues_tree = self._tree(f, ("checked", "name", "ready", "unacked", "total"), ("同步", "队列名称 · 点击勾选", "待入库", "处理中", "总数"), [55, 570, 90, 90, 80], height=7, selectmode="extended")
         frame.grid(row=2, column=0, sticky="nsew")
         self._lockable(self.queues_tree)
         self.queues_tree.bind("<Button-1>", self._queue_clicked)
@@ -365,10 +374,10 @@ class XhsIngestorApp(tk.Tk):
         self.start_button.pack(side="right")
         metrics = ttk.Frame(f)
         metrics.grid(row=4, column=0, sticky="ew", pady=(6, 0))
-        metrics.columnconfigure((0, 1, 2, 3), weight=1)
-        for column, (key, title) in enumerate((("imported", "成功消息"), ("duplicate", "重复消息"), ("failed", "失败消息"), ("rows", "写入行数"))):
+        metrics.columnconfigure((0, 1, 2, 3, 4), weight=1)
+        for column, (key, title) in enumerate((("imported", "成功消息"), ("duplicate", "重复消息"), ("failed", "失败（去重）"), ("failed_attempts", "失败尝试"), ("rows", "写入行数"))):
             card = ttk.Frame(metrics, style="Card.TFrame", padding=(14, 7))
-            card.grid(row=0, column=column, sticky="ew", padx=(0, 6) if column < 3 else 0)
+            card.grid(row=0, column=column, sticky="ew", padx=(0, 6) if column < 4 else 0)
             ttk.Label(card, text=title, style="Card.TLabel").pack(side="left")
             ttk.Label(card, textvariable=self.metric_vars[key], style="Card.TLabel", font=("Microsoft YaHei UI", 17, "bold")).pack(side="right")
         self.issue_frame = ttk.LabelFrame(f, text="需要处理", padding=(12, 8))
@@ -469,6 +478,8 @@ class XhsIngestorApp(tk.Tk):
             raise ValueError("请先停止消费，等待当前消息事务结束")
         if self.closing:
             raise ValueError("窗口正在关闭")
+        if self._write_job_running:
+            raise ValueError("正在写入已锁定的目标，请等待当前操作结束")
         if self._preparing:
             raise ValueError("正在准备入库，请等待检查完成或点击取消检查")
 
@@ -487,6 +498,16 @@ class XhsIngestorApp(tk.Tk):
         return normalize_xhs_config({**{k: v.get() for k, v in self.xhs_vars.items()}, "business_rules": copy.deepcopy(self.business_rules)})
 
     def _connection_changed(self, *_):
+        if self._write_job_running and not self._suspend_changes:
+            self._suspend_changes = True
+            try:
+                for group in ("rabbit", "mysql", "xhs"):
+                    for key, variable in getattr(self, group + "_vars").items():
+                        variable.set(self._write_snapshot[group][key])
+            finally:
+                self._suspend_changes = False
+            self.status.set("写入进行中，目标连接和入库规则已锁定；完成后可修改。")
+            return
         self._secrets = [self.rabbit_vars["password"].get(), self.mysql_vars["password"].get()]
         if not self._suspend_changes:
             snapshot = tuple(self._queue_scope().items())
@@ -518,24 +539,54 @@ class XhsIngestorApp(tk.Tk):
             self.queue_rows = []
             self.queues_tree.delete(*self.queues_tree.get_children())
             self.queue_summary.set("配置已变化 · 请重新刷新队列")
+            self._last_queue_update = None
+            self.queue_update_status.set("连接已变化 · 等待读取")
         self._queue_selection_changed()
         self.status.set(reason)
 
-    def _task(self, label: str, function: Callable, done: Callable | None = None, on_error=None):
+    def _task(self, label: str, function: Callable, done: Callable | None = None, on_error=None, write=False, write_kind="business"):
         if self.job_running or self.closing:
             self.status.set("上一项操作仍在进行，请稍候。")
             return
         self.job_running = True
         generation = self.generation
         secrets = tuple(self._secrets)
+        context = {"write": write, "write_kind": write_kind,
+                   "target": safe_text(self.mysql_summary.get(), secrets, 180)}
+        if write:
+            self._write_snapshot = {group: {key: variable.get() for key, variable in getattr(self, group + "_vars").items()}
+                                    for group in ("rabbit", "mysql", "xhs")}
+            self._write_job_running = True
+            self._set_locked(True)
         self.status.set(label + "…")
+        events = self.events
         def execute():
             try:
-                event = ("done", generation, done, function(), label)
+                event = ("done", generation, done, function(), label, context)
             except Exception as error:
-                event = ("error", generation, safe_text(str(error) or type(error).__name__, secrets), label, on_error)
-            self.events.put(event)
-        threading.Thread(target=execute, daemon=True, name="xhs-ingestor-ui-job").start()
+                safe = safe_text(str(error) or type(error).__name__, secrets)
+                if write:
+                    safe = {"error": safe, "database_outcome": getattr(error, "database_outcome", "unknown"),
+                            "outcome": getattr(error, "ingest_outcome", "unknown"),
+                            "phase": getattr(error, "ingest_phase", "database")}
+                event = ("error", generation, safe, label, on_error, context)
+            events.put(event)
+        try:
+            threading.Thread(target=execute, daemon=True, name="xhs-ingestor-ui-job").start()
+        except Exception as failure:
+            self.job_running = self._write_job_running = False
+            self._write_snapshot = None
+            if not self._active() and not self._preparing:
+                self._set_locked(False)
+            error = safe_text(str(failure) or type(failure).__name__, secrets)
+            payload = {"error": error, "database_outcome": "not_written", "outcome": "not_started", "phase": "startup"} if write else error
+            if on_error:
+                on_error(payload)
+            elif write:
+                self._show_write_failure(label, payload, context)
+            else:
+                self.status.set(label + "未启动：" + error)
+            return False
 
     def _drain(self):
         if self._after_id:
@@ -549,9 +600,22 @@ class XhsIngestorApp(tk.Tk):
             try:
                 if isinstance(event, dict):
                     self._worker_event(event)
+                elif event[0] == "queue_poll":
+                    self._queue_poll_finished(*event[1:])
                 else:
+                    context = event[5] if len(event) > 5 else {}
                     self.job_running = False
-                    if event[1] != self.generation or self.closing:
+                    if context.get("write"):
+                        self._write_job_running = False
+                        self._write_snapshot = None
+                        if not self._active() and not self._preparing:
+                            self._set_locked(False)
+                    if self.closing:
+                        if context.get("write"):
+                            outcome = "已完成" if event[0] == "done" else "结果需核对：" + self._write_outcome_text(event[2], context)
+                            self._log((event[4] if event[0] == "done" else event[3]) + " · " + context.get("target", "") + " · " + outcome)
+                        continue
+                    if event[1] != self.generation and not context.get("write"):
                         if not self.closing:
                             self.status.set("配置已经改变，已忽略旧操作的返回结果。请重新操作。")
                         continue
@@ -566,10 +630,12 @@ class XhsIngestorApp(tk.Tk):
                         callback = event[4] if len(event) > 4 else None
                         if callback:
                             callback(event[2])
+                        elif context.get("write"):
+                            self._show_write_failure(event[3], event[2], context)
                         else:
                             self.status.set(event[3] + "失败：" + event[2])
                             self._show_issue(event[3] + "未完成", event[2], "此检查或诊断操作没有执行新的入库。", "保留当前配置和选择，处理原因后重试。", "连接设置", self.show_connections)
-                        self._log(event[3] + "失败：" + event[2])
+                        self._log(event[3] + "失败：" + (event[2].get("error", "") if isinstance(event[2], dict) else event[2]))
             except Exception as error:
                 self.status.set(self._safe_error(error))
         if self.winfo_exists():
@@ -584,6 +650,21 @@ class XhsIngestorApp(tk.Tk):
             self.log_text.delete("1.0", f"{lines - 1000}.0")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
+
+    def _write_outcome_text(self, error, context=None):
+        if (context or {}).get("write_kind") == "metadata":
+            return "未执行业务写入；辅助表的准备结果将在重试时重新检查。"
+        outcome = error.get("database_outcome", "unknown") if isinstance(error, dict) else "unknown"
+        return {"not_written": "本次未提交业务写入；此前的成功记录保留。",
+                "committed": "业务数据已提交，后续确认未完成；重试会按收据去重。"}.get(outcome,
+                "本次提交结果尚未确认，可能已经写入；重试会核对原消息收据。")
+
+    def _show_write_failure(self, label, error, context):
+        detail = error.get("error", "未知错误") if isinstance(error, dict) else error
+        self.status.set(label + "未完成，请核对原目标的实际结果。")
+        self._show_issue(label + "未完成", detail + " · 目标：" + context.get("target", ""),
+                         self._write_outcome_text(error, context), "处理原因后按原消息收据重试。", "查看收据", lambda: self.show_diagnostic(self.inbox_tab))
+        self.show_home()
 
     def _store_call(self, mysql, xhs, method, *args, **kwargs):
         if self.demo:
@@ -630,7 +711,7 @@ class XhsIngestorApp(tk.Tk):
                 return
             self.preflight_generation = None
             self.preflight_status.set("初始化后需重新预检")
-            self._task("初始化工具表", lambda: self._store_call(mysql, xhs, "initialize"), lambda _: self._log("工具表初始化完成，请执行只读预检"))
+            self._task("初始化工具表", lambda: self._store_call(mysql, xhs, "initialize"), lambda _: self._log("工具表初始化完成，可直接开始入库"), write=True, write_kind="metadata")
         self._guard(run)
 
     def preflight(self):
@@ -695,26 +776,100 @@ class XhsIngestorApp(tk.Tk):
         self._guard(run)
 
     def refresh_queues(self):
-        def run():
-            if self._offline(): return
-            self._idle()
-            rabbit, _ = self._configs()
-            self._task("刷新队列统计", lambda: self._rabbit_call(rabbit, "queues"), self._queues_loaded)
-        self._guard(run)
+        if self._offline(): return
+        self._guard(lambda: self._poll_queue_stats(manual=True))
+
+    def _schedule_queue_poll(self, delay_ms=5000):
+        if self._poll_after_id:
+            self.after_cancel(self._poll_after_id)
+            self._poll_after_id = None
+        if not self.closing and not self.demo and self._complete_connections():
+            self._poll_after_id = self.after(delay_ms, self._poll_queue_stats)
+
+    def _poll_queue_stats(self, manual=False):
+        if self._poll_after_id:
+            self.after_cancel(self._poll_after_id)
+        self._poll_after_id = None
+        if self.demo or self.closing:
+            return
+        if self._poll_running:
+            if manual:
+                self.queue_update_status.set("正在刷新…")
+            return
+        try:
+            rabbit = self._config(self.rabbit_vars)
+        except ValueError as error:
+            self.queue_update_status.set("配置未完成 · 暂缓刷新")
+            if manual:
+                self.status.set(safe_text(error, self._secrets))
+            self._schedule_queue_poll()
+            return
+        if not rabbit.get("host") or not rabbit.get("username"):
+            if manual:
+                self._show_issue("消息来源尚未设置", "填写消息来源后即可读取队列。", "这项操作只读统计，不消费消息。", "连接设置保存后会自动刷新。", "连接设置", self.show_connections)
+            return
+        self._poll_serial += 1
+        serial, generation, scope = self._poll_serial, self.generation, self._queue_scope()
+        self._poll_running = True
+        self.queue_update_status.set("正在刷新…")
+        events, secrets = self.events, tuple(self._secrets)
+        def execute():
+            client = None
+            try:
+                client = RabbitClient(rabbit)
+                rows, error = client.queues(), None
+            except Exception as failure:
+                rows, error = None, safe_text(str(failure) or type(failure).__name__, secrets)
+            finally:
+                if client is not None:
+                    try: client.close()
+                    except Exception: pass
+            events.put(("queue_poll", generation, scope, serial, rows, error))
+        try:
+            threading.Thread(target=execute, daemon=True, name="xhs-queue-statistics").start()
+        except Exception as failure:
+            self._poll_running = False
+            self.queue_update_status.set("刷新未启动 · 保留上次统计")
+            self._log("队列刷新线程未能启动：" + safe_text(failure, secrets))
+            self._schedule_queue_poll()
+            return
+        return serial
+
+    def _queue_poll_finished(self, generation, scope, serial, rows, error):
+        if serial != self._poll_serial:
+            return
+        self._poll_running = False
+        if self.closing:
+            return
+        if generation != self.generation or scope != self._queue_scope():
+            self._schedule_queue_poll()
+            return
+        if error:
+            previous = self._last_queue_update or "尚无成功读取"
+            self.queue_update_status.set("刷新失败 · " + previous)
+            self._log("队列统计刷新失败，保留上次快照：" + error)
+        else:
+            self._queues_loaded(rows)
+            self._last_queue_update = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%H:%M:%S")
+            self.queue_update_status.set("已更新 " + self._last_queue_update)
+        self._schedule_queue_poll()
 
     def _queues_loaded(self, rows):
         selected = set(self._selected_queues()) if self.queue_rows else set(self._saved_queue_names)
         self.queue_rows = rows
         self.queues_tree.delete(*self.queues_tree.get_children())
         for i, row in enumerate(rows):
-            self.queues_tree.insert("", "end", iid=str(i), values=("☐", safe_text(row["name"], self._secrets, 255), row.get("ready", 0), row.get("unacknowledged", 0), row.get("consumers", 0)))
+            total = row.get("messages", row.get("ready", 0) + row.get("unacknowledged", 0))
+            self.queues_tree.insert("", "end", iid=str(i), values=("☐", safe_text(row["name"], self._secrets, 255), row.get("ready", 0), row.get("unacknowledged", 0), total))
         chosen = [str(i) for i, row in enumerate(rows) if row["name"] in selected]
         if chosen:
             self.queues_tree.selection_set(chosen)
         self._queue_selection_changed()
-        self.queue_summary.set(f"{len(rows)} 个队列 · 待消费 {sum(r.get('ready', 0) for r in rows)} · 未确认 {sum(r.get('unacknowledged', 0) for r in rows)} · 消费者 {sum(r.get('consumers', 0) for r in rows)}")
-        self.run_help.set("勾选需要同步的队列，再点击开始；检查会自动完成。" if rows else "当前没有队列，请检查消息来源的虚拟主机和权限。")
-        self.status.set("队列已更新，勾选后可直接开始入库。" if rows else "当前虚拟主机没有可用队列。")
+        self.queue_summary.set(f"{len(rows)} 个队列 · 待入库 {sum(r.get('ready', 0) for r in rows)} · 处理中 {sum(r.get('unacknowledged', 0) for r in rows)}")
+        if not self._active() and not self._preparing and not self._write_job_running:
+            self.run_help.set("勾选需要同步的队列，再点击开始；检查会自动完成。" if rows else "当前没有队列，请检查消息来源的虚拟主机和权限。")
+            if not self.issue_frame.winfo_manager():
+                self.status.set("队列已更新，勾选后可直接开始入库。" if rows else "当前虚拟主机没有可用队列。")
 
     def _queue_selection_changed(self, _=None):
         selected = set(self.queues_tree.selection())
@@ -723,8 +878,10 @@ class XhsIngestorApp(tk.Tk):
         names = self._selected_queues()
         if self.queue_rows:
             self._saved_queue_names = names
-        count = sum(int(self.queue_rows[int(index)].get("ready", 0)) for index in selected)
-        self.selection_summary.set(f"已勾选 {len(names)} 个队列 · 待入库 {count} 条消息")
+        ready = sum(int(self.queue_rows[int(index)].get("ready", 0)) for index in selected)
+        unacked = sum(int(self.queue_rows[int(index)].get("unacknowledged", 0)) for index in selected)
+        total = sum(int(self.queue_rows[int(index)].get("messages", self.queue_rows[int(index)].get("ready", 0) + self.queue_rows[int(index)].get("unacknowledged", 0))) for index in selected)
+        self.selection_summary.set(f"已选 {len(names)} · 待入库 {ready} · 处理中 {unacked} · 总数 {total}")
 
     def _queue_clicked(self, event):
         if self._active() or self._preparing or self.queues_tree.instate(["disabled"]):
@@ -868,7 +1025,7 @@ class XhsIngestorApp(tk.Tk):
         self._pending_start = None
         was_preparing = self._preparing
         self._preparing = False
-        if was_preparing and not self._active():
+        if was_preparing and not self._active() and not self._write_job_running:
             self._set_locked(False)
             self.stop_button.configure(text="停止消费", state="disabled")
 
@@ -940,11 +1097,13 @@ class XhsIngestorApp(tk.Tk):
         self._task("初始化工具表并检查连接",
                    lambda: self._prepare_start_call(pending["rabbit"], pending["mysql"], pending["xhs"], True),
                    lambda result: self._prepared_start(serial, result),
-                   on_error=lambda error: self._preparation_failed(serial, error))
+                   on_error=lambda error: self._preparation_failed(serial, error), write=True, write_kind="metadata")
 
     def _preparation_failed(self, serial, error):
         if not self._pending_is_current(serial):
             return False
+        if isinstance(error, dict):
+            error = error.get("error", "初始化未完成")
         self._cancel_preparation()
         self.run_status.set("检查未通过")
         self.run_help.set("配置和队列选择已保留，处理原因后可以直接重试。")
@@ -957,7 +1116,7 @@ class XhsIngestorApp(tk.Tk):
         pending = self._pending_start
         self._pending_start = None
         self._preparing = False
-        self._stats = {"imported": 0, "duplicate": 0, "failed": 0, "rows": 0}
+        self._stats = {"imported": 0, "duplicate": 0, "failed": 0, "failed_attempts": 0, "rows": 0}
         for variable in self.metric_vars.values():
             variable.set("0")
         self.run_stats.set("成功 0 · 重复 0 · 失败 0 · 写入 0 行")
@@ -1003,15 +1162,17 @@ class XhsIngestorApp(tk.Tk):
         kind = event.get("type", event.get("kind", ""))
         stats = event.get("stats")
         if isinstance(stats, dict):
-            for target, key in (("imported", "imported"), ("duplicate", "duplicates"), ("failed", "failed"), ("rows", "rows")):
+            for target, key in (("imported", "imported"), ("duplicate", "duplicates"), ("failed", "failed"), ("failed_attempts", "failed_attempts"), ("rows", "rows")):
                 if isinstance(stats.get(key), int) and stats[key] >= 0:
                     self._stats[target] = stats[key]
         else:
             if kind in self._stats and kind != "rows" and (kind != "failed" or event.get("queue") or event.get("message_id")):
                 self._stats[kind] += 1
+                if kind == "failed":
+                    self._stats["failed_attempts"] += 1
             if kind == "imported":
                 self._stats["rows"] += int(event.get("rows", 0))
-        self.run_stats.set(f"成功 {self._stats['imported']} · 重复 {self._stats['duplicate']} · 失败 {self._stats['failed']} · 写入 {self._stats['rows']} 行")
+        self.run_stats.set(f"成功 {self._stats['imported']} · 重复 {self._stats['duplicate']} · 失败 {self._stats['failed']}（尝试 {self._stats['failed_attempts']} 次） · 写入 {self._stats['rows']} 行")
         for key, variable in self.metric_vars.items():
             variable.set(str(self._stats[key]))
         labels = {"imported": "已入库", "duplicate": "重复消息", "failed": "失败", "retrying": "正在重试", "stopped": "消费已停止", "ready": "连接就绪"}
@@ -1059,6 +1220,8 @@ class XhsIngestorApp(tk.Tk):
                 self.recover_button.configure(text="重试失败队列", command=self.retry_failed_work)
             if self._retry_requested:
                 self.after(50, self._resume_retry)
+            if not self.demo and not self.closing:
+                self._schedule_queue_poll(100)
 
     def retry_failed_work(self):
         if self.demo or self.closing:
@@ -1139,13 +1302,15 @@ class XhsIngestorApp(tk.Tk):
             if row.get("status") != "failed": raise ValueError("仅失败收据支持手动重试")
             _, mysql = self._configs()
             xhs = self._xhs_config()
+            target = safe_text(f"{mysql.get('host', '')}:{mysql.get('port', '')} / {mysql.get('database', '')}", self._secrets, 180)
             if not messagebox.askyesno("按当前规则重试", "将自动识别业务编号并按当前入库约定重新解析此失败消息，写入目标业务表。\n成功后，同一 messageId 的 MQ 重投递会被去重。是否继续？", parent=self):
                 return
             def done(result):
                 self._log("重试完成 · " + safe_text(result.get("status", ""), self._secrets) + " · " + " · ".join(f"{key} {value}" for key, value in result.get("table_counts", {}).items() if key in TABLES))
                 self.inbox_rows = []
                 self.inbox_tree.delete(*self.inbox_tree.get_children())
-            self._task("按当前规则重试", lambda: self._store_call(mysql, xhs, "retry", row["message_id"]), done)
+                self.status.set("手工重试已完成 · 目标：" + target)
+            self._task("按当前规则重试", lambda: self._store_call(mysql, xhs, "retry", row["message_id"]), done, write=True)
         self._guard(run)
 
     def load_demo(self):
@@ -1274,6 +1439,9 @@ class XhsIngestorApp(tk.Tk):
         if self.closing: return
         self._cancel_preparation()
         self._retry_requested = None
+        if self._poll_after_id:
+            self.after_cancel(self._poll_after_id)
+            self._poll_after_id = None
         self.closing = True
         if self.job_running or self._active():
             self.stop_worker()
@@ -1294,6 +1462,10 @@ class XhsIngestorApp(tk.Tk):
         self.closing = True
         self._cancel_preparation()
         self._retry_requested = None
+        if self._poll_after_id:
+            try: self.after_cancel(self._poll_after_id)
+            except tk.TclError: pass
+            self._poll_after_id = None
         if self._startup_after_id:
             try: self.after_cancel(self._startup_after_id)
             except tk.TclError: pass
