@@ -224,7 +224,7 @@ class XhsGuiTests(unittest.TestCase):
         self.app.delete_rule()
         self.assertEqual(len(self.app.business_rules), 1)
 
-    def test_changing_connection_discards_sample_preflight_and_queue_choices(self):
+    def test_changing_destination_keeps_queue_choices_but_discards_old_diagnostics(self):
         self.app.preflight_generation = self.app.generation
         old_generation = self.app.generation
         self.app.mysql_vars["database"].set("another_fixture")
@@ -232,8 +232,8 @@ class XhsGuiTests(unittest.TestCase):
         self.assertIsNone(self.app.sample)
         self.assertIsNone(self.app.preflight_generation)
         self.assertIsNone(self.app.preview_generation)
-        self.assertEqual(self.app.queue_rows, [])
-        self.assertEqual(self.app.queues_tree.selection(), ())
+        self.assertEqual(len(self.app.queue_rows), 1)
+        self.assertEqual(self.app._selected_queues(), ["demo_xhs_notes"])
 
     def test_stale_async_results_and_errors_are_ignored(self):
         original = self.app.generation
@@ -331,19 +331,21 @@ class XhsGuiTests(unittest.TestCase):
         self.store.assert_not_called()
         self.rabbit.assert_not_called()
 
-    def test_sample_and_preflight_are_required_before_manual_start(self):
+    def _complete_fixture_connections(self):
+        for key, value in {"host": "fixture-mq.invalid", "username": "fixture"}.items():
+            self.app.rabbit_vars[key].set(value)
+        for key, value in {"host": "fixture-db.invalid", "user": "fixture", "database": "fixture_xhs"}.items():
+            self.app.mysql_vars[key].set(value)
+
+    def test_start_explains_missing_connections_without_demanding_diagnostics(self):
         self.app.demo = False
         self.app.start_worker()
-        self.assertIn("预检", self.app.status.get())
-        self.worker_class.assert_not_called()
-        self.app.preflight_generation = self.app.generation
-        self.app.preview_generation = None
-        self.app.start_worker()
-        self.assertIn("样本", self.app.status.get())
+        self.assertIn("连接", self.app.status.get())
         self.worker_class.assert_not_called()
 
     def test_manual_start_passes_selected_queues_and_locks_configuration(self):
         self.app.demo = False
+        self._complete_fixture_connections()
         self.app.preflight_generation = self.app.generation
         self.app._queues_loaded([{"name": "synthetic_a", "ready": 1}, {"name": "synthetic_b", "ready": 1}])
         self.app.queues_tree.selection_set(("0", "1"))
@@ -351,7 +353,10 @@ class XhsGuiTests(unittest.TestCase):
         worker.is_alive.return_value = True
         self.worker_class.side_effect = None
         self.worker_class.return_value = worker
-        self.app.start_worker()
+        with patch.object(self.app, "_task") as task, patch.object(self.app, "save_settings", return_value=True):
+            self.app.start_worker()
+            worker.start.assert_not_called()
+            task.call_args.args[2]({"ok": True, "needs_initialization": False})
         worker.start.assert_called_once()
         self.assertEqual(self.worker_class.call_args.args[3], ["synthetic_a", "synthetic_b"])
         self.assertEqual(str(self.app.start_button["state"]), "disabled")
@@ -363,6 +368,7 @@ class XhsGuiTests(unittest.TestCase):
         self.assertEqual(str(self.app.stop_button["state"]), "disabled")
 
     def test_manual_start_needs_no_business_mapping_when_message_has_code(self):
+        self._complete_fixture_connections()
         self.app.business_rules = []
         self.app.load_demo()
         self.app.business_rules = []
@@ -373,7 +379,9 @@ class XhsGuiTests(unittest.TestCase):
         worker.is_alive.return_value = True
         self.worker_class.side_effect = None
         self.worker_class.return_value = worker
-        self.app.start_worker()
+        with patch.object(self.app, "_task") as task, patch.object(self.app, "save_settings", return_value=True):
+            self.app.start_worker()
+            task.call_args.args[2]({"ok": True, "needs_initialization": False})
         worker.start.assert_called_once()
         self.assertEqual(self.worker_class.call_args.args[2]["business_rules"], [])
         self.assertTrue(self.app.start_button.instate(["disabled"]))
@@ -382,7 +390,7 @@ class XhsGuiTests(unittest.TestCase):
         self.app._secrets = ["session-private"]
         self.app._worker_event({"type": "imported", "rows": 3, "table_counts": {"xhs_user": 1, "xhs_note": 1, "xhs_note_source": 1}})
         self.app._worker_event({"type": "duplicate", "rows": 0})
-        self.app._worker_event({"type": "failed", "error": "token=private session-private"})
+        self.app._worker_event({"type": "failed", "queue": "fixture", "error": "token=private session-private"})
         self.assertIn("成功 1", self.app.run_stats.get())
         self.assertIn("重复 1", self.app.run_stats.get())
         self.assertIn("失败 1", self.app.run_stats.get())

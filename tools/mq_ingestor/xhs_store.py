@@ -115,7 +115,7 @@ class XhsStore(core.MySqlStore):
             result[table] = columns
         return result
 
-    def _metadata(self) -> None:
+    def _metadata(self, tables=None) -> None:
         expected = {
             INBOX: ({"source_id", "message_id", "payload_hash", "profile_hash", "queue_name", "status",
                      "row_count", "table_counts", "body", "error", "created_at", "updated_at"},
@@ -124,6 +124,8 @@ class XhsStore(core.MySqlStore):
                     ("table_name", "record_key")),
         }
         for table, (required, unique) in expected.items():
+            if tables is not None and table not in tables:
+                continue
             columns, indexes = self._schema(table)
             if not required.issubset({c["name"] for c in columns}) or not any(tuple(i) == unique for i in indexes):
                 raise IngestError("小红书工具收据表结构不兼容，请核对初始化版本")
@@ -140,6 +142,33 @@ class XhsStore(core.MySqlStore):
                         raise IngestError("小红书工具收据标识字段容量不兼容")
             if "body" in by_name and core._base_type(by_name["body"]) != "longblob":
                 raise IngestError("小红书消息收据正文须使用LONGBLOB")
+
+    def prepare_start(self, initialize_missing=False) -> dict:
+        """Check readiness without consuming; create missing tool tables only on request."""
+        self._schemas = {}
+        try:
+            schemas = self._business_schemas()
+            rows = self._query(
+                "SELECT TABLE_NAME AS name FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (%s,%s)", (INBOX, STATE))
+            present = {row["name"] for row in rows}
+            self._metadata(present)
+            missing = [table for table in (INBOX, STATE) if table not in present]
+            self._connection().rollback()
+            if missing and initialize_missing:
+                # initialize() validates business tables before its dedicated DDL
+                # and preflights all metadata afterwards. No business DDL occurs.
+                self.initialize()
+                return {"ok": True, "needs_initialization": False,
+                        "initialized_tables": missing, "missing_tables": [],
+                        "tables": list(KEYS), "warnings": []}
+            if not missing:
+                self._schemas = schemas
+            return {"ok": True, "needs_initialization": bool(missing),
+                    "missing_tables": missing, "tables": list(KEYS), "warnings": []}
+        except Exception as error:
+            self._rollback()
+            raise _classified(error, "准备小红书入库") from None
 
     def preflight(self) -> dict:
         """Read-only preflight, completed before any message is fetched."""
@@ -284,11 +313,15 @@ class XhsStore(core.MySqlStore):
         raw = raw_body if raw_body is not None else core._encoded(message)
         if not isinstance(raw, bytes) or len(raw) > core.MAX_MESSAGE_BYTES:
             raise IngestError("完整消息超过64MiB上限或消息类型无效")
-        mid, digest = self._identity(message, raw)
+        commit_attempted = False
+        operation_phase = "message"
         try:
+            mid, digest = self._identity(message, raw)
             plan = build_xhs_plan(message, self.options)
             if not self._schemas:
+                operation_phase = "preflight"
                 self.preflight()
+            operation_phase = "database"
             connection = self._connection()
             connection.begin()
             deadline = time.monotonic() + 120
@@ -325,11 +358,15 @@ class XhsStore(core.MySqlStore):
                 cursor.execute("UPDATE `_xhs_ingest_inbox` SET status='imported',profile_hash=%s,row_count=%s,"
                                "table_counts=%s,error='',updated_at=%s WHERE source_id=%s AND message_id=%s",
                                (plan["profile_hash"], total, _json(counts), now, self.source_id, mid))
+            commit_attempted = True
             connection.commit()
             return {"status": "imported", "rows": total, "table_counts": counts, "warnings": plan.get("warnings", [])}
         except Exception as error:
             self._rollback()
             safe = _classified(error, "小红书事务入库")
+            safe.ingest_phase = operation_phase
+            safe.ingest_outcome = "unknown" if commit_attempted else "message_retained"
+            safe.database_outcome = "unknown" if commit_attempted else "not_written"
             if isinstance(safe, TransientIngestError):
                 self.close()
             self.record_failure(raw, queue_name, _safe_error(safe), message)
@@ -458,6 +495,10 @@ class XhsWorker:
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="xhs-db")
         paused = set()
         connection_failures = 0
+        phase = "preflight"
+        current_queue = ""
+        current_mid = ""
+        fetched_any = False
         try:
             for attempt in range(3):
                 try:
@@ -466,14 +507,17 @@ class XhsWorker:
                 except TransientIngestError:
                     if attempt == 2 or self._stop.is_set():
                         raise
-                    self._emit({"type": "retrying", "error": "数据库连接暂时不可用，正在重试预检", "attempt": attempt + 1})
+                    self._emit({"type": "retrying", "phase": "preflight", "outcome": "not_started",
+                                "database_outcome": "not_written", "retryable": True,
+                                "error": "数据库连接暂时不可用，正在重试检查", "attempt": attempt + 1})
                     self._stop.wait(2 ** attempt)
+            phase = "mq"
             while not self._stop.is_set() and len(paused) < len(self.queues):
                 try:
                     connection = core._rabbit_connection(self.rabbit_config)
                     channel = connection.channel()
                     channel.basic_qos(prefetch_count=1)
-                    self._emit({"type": "ready", **self.stats})
+                    self._emit({"type": "ready", "phase": "mq", **self.stats})
                     while not self._stop.is_set() and len(paused) < len(self.queues):
                         got = False
                         for queue in self.queues:
@@ -481,29 +525,46 @@ class XhsWorker:
                                 break
                             if queue in paused:
                                 continue
+                            current_queue, current_mid = queue, ""
+                            phase = "mq"
                             method, _properties, body = channel.basic_get(queue=queue, auto_ack=False)
                             if method is None:
                                 continue
                             got = True
+                            fetched_any = True
                             message = None
+                            result = None
                             try:
+                                phase = "message"
                                 message = core.parse_message(body)
-                                result = None
+                                candidate_mid = message.get("messageId")
+                                current_mid = (candidate_mid if isinstance(candidate_mid, str)
+                                               and 1 <= len(candidate_mid) <= 255
+                                               and all(33 <= ord(char) <= 126 for char in candidate_mid) else "")
                                 for attempt in range(3):
+                                    phase = "database"
                                     future = executor.submit(store.import_message, message, queue_name=queue, raw_body=body)
                                     while not future.done():
+                                        phase = "mq"
                                         connection.process_data_events(time_limit=.1)
+                                        phase = "database"
                                     try:
                                         result = future.result()
                                         break
                                     except TransientIngestError:
                                         if attempt == 2 or self._stop.is_set():
                                             raise
-                                        self._emit({"type": "retrying", "queue": queue, "attempt": attempt + 1,
+                                        self._emit({"type": "retrying", "queue": queue,
+                                                    "message_id": current_mid, "phase": "database",
+                                                    "outcome": "unknown", "database_outcome": "unknown",
+                                                    "retryable": True, "attempt": attempt + 1,
                                                     "error": "数据库暂时不可用，正在按同一消息ID重试"})
                                         until = time.monotonic() + 2 ** attempt
                                         while time.monotonic() < until and not self._stop.is_set():
+                                            phase = "mq"
                                             connection.process_data_events(time_limit=.1)
+                                            phase = "database"
+                                phase = "mq"
                                 channel.basic_ack(delivery_tag=method.delivery_tag)
                                 connection_failures = 0
                                 status = result["status"]
@@ -511,20 +572,35 @@ class XhsWorker:
                                 self.stats["rows"] += int(result.get("rows", 0))
                                 for table, count in result.get("table_counts", {}).items():
                                     self.stats["table_counts"][table] = self.stats["table_counts"].get(table, 0) + count
-                                self._emit({"type": status, "queue": queue, "message_id": str(message.get("messageId", ""))[:24],
+                                self._emit({"type": status, "queue": queue, "message_id": current_mid,
                                             **result, "stats": dict(self.stats)})
                             except Exception as error:
-                                safe = _safe_error(error)
+                                failure_phase = getattr(error, "ingest_phase", phase)
+                                if isinstance(error, PayloadConflict) or str(error).startswith("小红书解析："):
+                                    failure_phase = "message"
+                                database_outcome = ("committed" if result is not None else
+                                                    getattr(error, "database_outcome", "not_written" if phase == "message" else "unknown"))
+                                outcome = ("unknown" if result is not None else
+                                           getattr(error, "ingest_outcome", "message_retained" if phase == "message" else "unknown"))
+                                safe = ("MQ连接中断，消息确认状态待核对；恢复后可按消息ID去重重试"
+                                        if phase == "mq" else _safe_error(error))
                                 # If DB work is still running, let it finish before reusing its connection.
                                 executor.submit(store.record_failure, body, queue, safe, message).result()
                                 self.stats["failed"] += 1
+                                failure_event = {"type": "failed", "queue": queue, "error": safe,
+                                                 "message_id": current_mid, "phase": failure_phase,
+                                                 "outcome": outcome, "database_outcome": database_outcome,
+                                                 "retryable": phase == "mq" or outcome == "unknown" or isinstance(error, TransientIngestError),
+                                                 "stats": dict(self.stats)}
                                 try:
                                     channel.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
                                 except Exception:
+                                    failure_event["outcome"] = "unknown"
+                                    failure_event["retryable"] = True
+                                    self._emit(failure_event)
                                     raise
                                 paused.add(queue)
-                                self._emit({"type": "failed", "queue": queue, "error": safe,
-                                            "message_id": str((message or {}).get("messageId", ""))[:24], "stats": dict(self.stats)})
+                                self._emit(failure_event)
                             connection.process_data_events(time_limit=.05)
                         if not got:
                             connection.process_data_events(time_limit=.2)
@@ -532,9 +608,15 @@ class XhsWorker:
                 except Exception as error:
                     connection_failures += 1
                     if connection_failures >= 3 or self._stop.is_set():
-                        self._emit({"type": "failed", "error": "MQ连接中断或重试次数已用尽，未确认消息保留在队列", "stats": dict(self.stats)})
+                        self._emit({"type": "failed", "phase": "mq", "queue": current_queue,
+                                    "message_id": current_mid, "outcome": "unknown" if fetched_any else "not_started",
+                                    "database_outcome": "unknown" if fetched_any else "not_written", "retryable": True,
+                                    "error": "MQ连接中断或重试次数已用尽，请恢复连接后核对消息收据", "stats": dict(self.stats)})
                         break
-                    self._emit({"type": "retrying", "error": "MQ连接中断，正在重新连接", "attempt": connection_failures})
+                    self._emit({"type": "retrying", "phase": "mq", "outcome": "unknown" if fetched_any else "not_started",
+                                "database_outcome": "unknown" if fetched_any else "not_written", "retryable": True,
+                                "queue": current_queue, "message_id": current_mid,
+                                "error": "MQ连接中断，正在重新连接", "attempt": connection_failures})
                     self._stop.wait(2 ** (connection_failures - 1))
                 finally:
                     if connection is not None:
@@ -544,7 +626,12 @@ class XhsWorker:
                             pass
                         connection = None
         except Exception as error:
-            self._emit({"type": "failed", "error": _safe_error(error), "stats": dict(self.stats)})
+            self._emit({"type": "failed", "phase": phase,
+                        "outcome": "not_started" if phase == "preflight" else "unknown",
+                        "database_outcome": "not_written" if phase == "preflight" else "unknown",
+                        "retryable": isinstance(error, TransientIngestError),
+                        "queue": current_queue, "message_id": current_mid,
+                        "error": _safe_error(error), "stats": dict(self.stats)})
         finally:
             executor.submit(store.close).result()
             executor.shutdown(wait=True)

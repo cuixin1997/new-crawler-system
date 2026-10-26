@@ -489,6 +489,81 @@ class PreflightTests(unittest.TestCase):
                     with self.assertRaises(core.IngestError): self.preflight()
 
 
+class PrepareStartTests(unittest.TestCase):
+    """Readiness detection must never treat a malformed existing table as missing."""
+    def setUp(self):
+        self.store = Store()
+        self.addCleanup(self.store.db.close)
+
+    def test_existing_tables_are_checked_read_only_with_bound_current_database_names(self):
+        with patch.object(self.store, "_query", return_value=[{"name": xhs_store.INBOX}, {"name": xhs_store.STATE}]) as query, \
+             patch.object(self.store, "initialize") as initialize:
+            result = self.store.prepare_start()
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["needs_initialization"])
+        self.assertEqual(result["missing_tables"], [])
+        sql, params = query.call_args.args
+        self.assertTrue(sql.startswith("SELECT "))
+        self.assertIn("TABLE_SCHEMA=DATABASE()", sql)
+        self.assertEqual(params, (xhs_store.INBOX, xhs_store.STATE))
+        self.assertEqual(set(self.store._schemas), set(TABLE_META))
+        self.assertEqual(self.store._conn.executed, [])
+        initialize.assert_not_called()
+
+    def test_missing_tool_tables_offer_initialization_without_creating_anything(self):
+        with patch.object(self.store, "_query", return_value=[]), \
+             patch.object(self.store, "initialize") as initialize:
+            result = self.store.prepare_start()
+        self.assertTrue(result["needs_initialization"])
+        self.assertEqual(result["missing_tables"], [xhs_store.INBOX, xhs_store.STATE])
+        self.assertEqual(self.store._schemas, {})
+        self.assertEqual(self.store._conn.executed, [])
+        initialize.assert_not_called()
+
+    def test_explicit_initialization_continues_after_business_and_existing_metadata_checks(self):
+        order = []
+        original = self.store._business_schemas
+        def business():
+            order.append("business_checked")
+            return original()
+        def initialize():
+            order.append("tools_initialized")
+            self.store.preflight()
+        with patch.object(self.store, "_query", return_value=[{"name": xhs_store.INBOX}]), \
+             patch.object(self.store, "_business_schemas", side_effect=business), \
+             patch.object(self.store, "initialize", side_effect=initialize) as create:
+            result = self.store.prepare_start(initialize_missing=True)
+        self.assertEqual(order[:2], ["business_checked", "tools_initialized"])
+        self.assertFalse(result["needs_initialization"])
+        self.assertEqual(result["initialized_tables"], [xhs_store.STATE])
+        self.assertEqual(result["missing_tables"], [])
+        create.assert_called_once_with()
+
+    def test_business_problem_never_offers_or_runs_initialization(self):
+        with patch.object(self.store, "_business_schemas", side_effect=core.IngestError("fixture invalid business schema")), \
+             patch.object(self.store, "_query") as query, patch.object(self.store, "initialize") as initialize:
+            with self.assertRaises(core.IngestError):
+                self.store.prepare_start(initialize_missing=True)
+        query.assert_not_called()
+        initialize.assert_not_called()
+        self.assertEqual(self.store._schemas, {})
+
+    def test_incompatible_existing_table_is_rejected_even_when_other_tool_table_is_missing(self):
+        original = self.store._schema
+        def schema(table):
+            columns, keys = original(table)
+            if table == xhs_store.INBOX:
+                next(column for column in columns if column["name"] == "body")["type"] = "blob"
+            return columns, keys
+        with patch.object(self.store, "_query", return_value=[{"name": xhs_store.INBOX}]), \
+             patch.object(self.store, "_schema", side_effect=schema), \
+             patch.object(self.store, "initialize") as initialize:
+            with self.assertRaises(core.IngestError):
+                self.store.prepare_start(initialize_missing=True)
+        initialize.assert_not_called()
+        self.assertEqual(self.store._schemas, {})
+
+
 class Channel:
     def __init__(self, events, worker, body, ack_fail=False):
         self.events, self.worker, self.body = events, worker, body
@@ -589,6 +664,10 @@ class WorkerTests(unittest.TestCase):
             self.run_worker()
         self.assertFalse(any(isinstance(e, tuple) and e[0] in ("get", "ack_attempt") for e in self.events))
         self.assertEqual(self.conn.rows("_xhs_ingest_inbox"), [])
+        failure = next(event for event in self.events if isinstance(event, dict) and event.get("type") == "failed")
+        self.assertEqual((failure["phase"], failure["outcome"], failure["database_outcome"]),
+                         ("preflight", "not_started", "not_written"))
+        self.assertFalse(failure["retryable"])
 
     def test_commit_failure_does_not_acknowledge_delivery(self):
         self.conn.fail_commit = True
@@ -599,6 +678,10 @@ class WorkerTests(unittest.TestCase):
 
     def test_ack_loss_redelivery_is_duplicate_and_logs_never_expose_driver_error(self):
         self.run_worker(ack_fail=True)
+        failure = next(event for event in self.events if isinstance(event, dict) and event.get("type") == "failed")
+        self.assertEqual((failure["phase"], failure["outcome"], failure["database_outcome"]),
+                         ("mq", "unknown", "committed"))
+        self.assertTrue(failure["retryable"])
         self.assertEqual(self.conn.rows("_xhs_ingest_inbox")[0]["status"], "imported")
         worker = self.run_worker()
         self.assertEqual(worker.stats["duplicates"], 1)
@@ -614,6 +697,40 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertTrue(rows[0]["message_id"].startswith("invalid:"))
         self.assertEqual(rows[0]["status"], "failed")
+        failure = next(event for event in self.events if isinstance(event, dict) and event.get("type") == "failed")
+        self.assertEqual((failure["phase"], failure["outcome"], failure["database_outcome"]),
+                         ("message", "message_retained", "not_written"))
+        self.assertFalse(failure["retryable"])
+
+    def test_parser_failure_preserves_full_message_id_and_reports_no_business_write(self):
+        m = message("fixture-message-" + "a" * 230)
+        m["targetApp"] = "fixture.unsupported.app"
+        self.run_worker(core._encoded(m))
+        failure = next(event for event in self.events if isinstance(event, dict) and event.get("type") == "failed")
+        self.assertEqual(failure["message_id"], m["messageId"])
+        self.assertEqual((failure["phase"], failure["outcome"], failure["database_outcome"]),
+                         ("message", "message_retained", "not_written"))
+        self.assertEqual(self.conn.rows("xhs_note"), [])
+
+    def test_ambiguous_commit_reports_unknown_instead_of_claiming_rollback(self):
+        self.conn.ambiguous_commit = True
+        self.run_worker()
+        failure = next(event for event in self.events if isinstance(event, dict) and event.get("type") == "failed")
+        self.assertEqual((failure["phase"], failure["outcome"], failure["database_outcome"]),
+                         ("database", "unknown", "unknown"))
+        self.assertTrue(failure["retryable"])
+        self.assertEqual(self.conn.rows("_xhs_ingest_inbox")[0]["status"], "imported")
+        self.assertTrue(self.conn.rows("xhs_note"))
+
+    def test_invalid_message_identifier_is_not_rendered_as_raw_payload(self):
+        m = message()
+        m["messageId"] = {"password": SECRET}
+        self.run_worker(core._encoded(m))
+        failure = next(event for event in self.events if isinstance(event, dict) and event.get("type") == "failed")
+        self.assertEqual(failure["message_id"], "")
+        self.assertNotIn(SECRET, json.dumps(failure))
+        self.assertEqual((failure["phase"], failure["database_outcome"]), ("message", "not_written"))
+        self.assertEqual(self.conn.rows("xhs_note"), [])
 
 
 if __name__ == "__main__":
