@@ -14,6 +14,7 @@ from typing import Callable
 from core import RabbitClient, parse_message
 from gui import IngestorApp, settings_path
 from xhs_parser import build_xhs_plan, normalize_xhs_config
+from xhs_settings import load_local_settings, save_local_settings
 from xhs_store import XhsStore, XhsWorker
 
 
@@ -82,6 +83,10 @@ def public_settings(rabbit: dict, mysql: dict, xhs: dict) -> dict:
             "xhs": normalize_xhs_config(copy.deepcopy(xhs))}
 
 
+def local_settings_path() -> Path:
+    return settings_path().with_name("xhs-settings.json")
+
+
 class XhsIngestorApp(tk.Tk):
     _style = IngestorApp._style
     _config = IngestorApp._config
@@ -111,6 +116,8 @@ class XhsIngestorApp(tk.Tk):
         self._secrets = []
         self._suspend_changes = True
         self._locked_widgets = []
+        self.password_entries = {}
+        self.password_buttons = {}
         self._after_id = None
         self._stats = {"imported": 0, "duplicate": 0, "failed": 0, "rows": 0}
         self._style()
@@ -124,6 +131,8 @@ class XhsIngestorApp(tk.Tk):
         self._after_id = self.after(80, self._drain)
         if demo:
             self.load_demo()
+        else:
+            self.restore_settings()
 
     def _variables(self):
         def variables(values):
@@ -157,9 +166,12 @@ class XhsIngestorApp(tk.Tk):
         header.pack(fill="x")
         ttk.Label(header, text="小红书数据入库", style="Title.TLabel").pack(side="left")
         ttk.Label(header, text="  MQ → 目标 MySQL · 七张业务表", style="Sub.TLabel").pack(side="left", pady=(7, 0))
-        self._button(header, "保存设置", self.save_settings).pack(side="right", padx=(6, 0))
-        self._button(header, "载入设置", self.load_settings).pack(side="right")
-        ttk.Label(self, text="按消息业务码配置分类，再预览和预检；只有手动开始才会消费。密码不保存。", style="Sub.TLabel", padding=(24, 0, 24, 12)).pack(anchor="w")
+        self.save_button = self._button(header, "保存", self.save_settings)
+        self.save_button.pack(side="right", padx=(6, 0))
+        if self.demo:
+            self.save_button.state(["disabled"])
+        self._button(header, "导入配置…", self.load_settings).pack(side="right")
+        ttk.Label(self, text="配置可直接保存，下次启动自动恢复；只有手动开始才会消费。", style="Sub.TLabel", padding=(24, 0, 24, 12)).pack(anchor="w")
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=22, pady=(0, 10))
         for name, title in (("connection", "连接与预检"), ("rules", "业务分类映射"), ("queues", "队列与运行"), ("preview", "七表解析预览"), ("inbox", "收据与重试"), ("log", "运行日志")):
@@ -174,7 +186,7 @@ class XhsIngestorApp(tk.Tk):
         self.log_text = self._text(self.log_tab)
         ttk.Label(self, textvariable=self.status, style="Sub.TLabel", padding=(24, 0, 24, 10)).pack(fill="x")
 
-    def _fields(self, frame, specs, variables):
+    def _fields(self, frame, specs, variables, connection):
         frame.columnconfigure(1, weight=1)
         for i, (key, label) in enumerate(specs):
             ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", padx=(0, 16), pady=8)
@@ -184,6 +196,17 @@ class XhsIngestorApp(tk.Tk):
                 widget = ttk.Entry(frame, textvariable=variables[key], show="●" if key == "password" else "")
             widget.grid(row=i, column=1, sticky="ew", pady=8)
             self._lockable(widget)
+            if key == "password":
+                self.password_entries[connection] = widget
+                button = self._button(frame, "显示", lambda name=connection: self.toggle_password(name), width=6)
+                button.grid(row=i, column=2, padx=(8, 0), pady=8)
+                self.password_buttons[connection] = button
+
+    def toggle_password(self, connection):
+        entry = self.password_entries[connection]
+        visible = bool(entry.cget("show"))
+        entry.configure(show="" if visible else "●")
+        self.password_buttons[connection].configure(text="隐藏" if visible else "显示")
 
     def _connections(self):
         f = self.connection_tab
@@ -192,9 +215,9 @@ class XhsIngestorApp(tk.Tk):
         rabbit.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         mysql = ttk.LabelFrame(f, text="目标 MySQL · 已有业务库", padding=16)
         mysql.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
-        self._fields(rabbit, [("host", "主机"), ("port", "AMQP 端口"), ("username", "用户名"), ("password", "密码"), ("virtualHost", "虚拟主机"), ("tls", "AMQP TLS"), ("managementPort", "管理端口"), ("managementTls", "管理 HTTPS")], self.rabbit_vars)
-        self._fields(mysql, [("host", "主机"), ("port", "端口"), ("user", "用户名"), ("password", "密码"), ("database", "数据库名")], self.mysql_vars)
-        ttk.Label(mysql, text="业务表必须已经存在。\n初始化只创建工具的收据表和版本状态表。\n不会创建或修改七张业务表的结构。\n密码只在本次窗口会话中使用。", style="Sub.TLabel", justify="left").grid(row=5, column=0, columnspan=2, sticky="w", pady=(18, 0))
+        self._fields(rabbit, [("host", "主机"), ("port", "AMQP 端口"), ("username", "用户名"), ("password", "密码"), ("virtualHost", "虚拟主机"), ("tls", "AMQP TLS"), ("managementPort", "管理端口"), ("managementTls", "管理 HTTPS")], self.rabbit_vars, "rabbit")
+        self._fields(mysql, [("host", "主机"), ("port", "端口"), ("user", "用户名"), ("password", "密码"), ("database", "数据库名")], self.mysql_vars, "mysql")
+        ttk.Label(mysql, text="业务表必须已经存在。\n初始化只创建工具的收据表和版本状态表。\n不会创建或修改七张业务表的结构。\n点击保存后，下次自动恢复连接与密码。", style="Sub.TLabel", justify="left").grid(row=6, column=0, columnspan=3, sticky="w", pady=(18, 0))
         bar = ttk.Frame(f)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(18, 10))
         for text, command in (("测试 MQ", self.test_rabbit), ("测试 MySQL", self.test_mysql), ("只读预检", self.preflight), ("初始化工具表…", self.initialize_store)):
@@ -767,37 +790,67 @@ class XhsIngestorApp(tk.Tk):
     def save_settings(self):
         def run():
             self._idle()
+            if self.demo:
+                self.status.set("离线演示不保存本机配置，请正常启动工具后填写并保存。")
+                return
             rabbit, mysql = self._configs()
             data = public_settings(rabbit, mysql, self._xhs_config())
-            path = filedialog.asksaveasfilename(parent=self, title="保存小红书入库设置（不含密码）", initialdir=str(settings_path().parent), initialfile="xhs-settings.json", defaultextension=".json", filetypes=[("JSON 文件", "*.json")])
-            if not path: return
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.status.set("设置已保存，未保存两个连接密码")
+            save_local_settings(local_settings_path(), data,
+                                {"rabbit": rabbit["password"], "mysql": mysql["password"]})
+            self.status.set("已保存到本机，下次启动自动恢复连接、密码和业务映射。")
         self._guard(run)
 
     def apply_settings(self, data):
+        self._apply_settings(data)
+
+    def _apply_settings(self, data, passwords=None):
         self._idle()
         if not isinstance(data, dict) or not isinstance(data.get("xhs"), dict): raise ValueError("请选择小红书专用设置文件")
         xhs = normalize_xhs_config(data["xhs"])
         for key in ("rabbit", "mysql"):
             if not isinstance(data.get(key, {}), dict): raise ValueError("连接设置格式不正确")
+        connections = {}
+        for key, variables, defaults in (("rabbit", self.rabbit_vars, DEFAULT_RABBIT),
+                                         ("mysql", self.mysql_vars, DEFAULT_MYSQL)):
+            values = {}
+            for name, variable in variables.items():
+                value = (passwords or {}).get(key, "") if name == "password" else data.get(key, {}).get(name, defaults[name])
+                if isinstance(variable, tk.BooleanVar):
+                    if not isinstance(value, bool):
+                        raise ValueError("连接设置中的开关必须为 true 或 false")
+                elif not isinstance(value, (str, int)) or isinstance(value, bool):
+                    raise ValueError("连接设置中的文本和端口格式不正确")
+                values[name] = value
+            connections[key] = values
         self._suspend_changes = True
         try:
-            for key, variables, defaults in (("rabbit", self.rabbit_vars, DEFAULT_RABBIT),
-                                             ("mysql", self.mysql_vars, DEFAULT_MYSQL)):
+            for key, variables in (("rabbit", self.rabbit_vars), ("mysql", self.mysql_vars)):
                 for name, variable in variables.items():
                     # A partial import is a fresh connection profile, never a patch
                     # over the previous host/database/vhost or authentication flags.
-                    value = defaults[name] if name == "password" else data.get(key, {}).get(name, defaults[name])
-                    variable.set(value)
+                    variable.set(connections[key][name])
             for key, variable in self.xhs_vars.items(): variable.set(xhs[key])
             self.business_rules = copy.deepcopy(xhs["business_rules"])
         finally:
             self._suspend_changes = False
-        self._secrets = []
+        self._secrets = [self.rabbit_vars["password"].get(), self.mysql_vars["password"].get()]
+        for connection, entry in self.password_entries.items():
+            entry.configure(show="●")
+            self.password_buttons[connection].configure(text="显示")
         self._render_rules()
         self._invalidate("设置已载入，已忽略文件中的密码。请重新填写密码、载入样本并预检。", clear_queues=True)
+
+    def restore_settings(self):
+        if self.demo:
+            return
+        def run():
+            path = local_settings_path()
+            if not path.exists():
+                return
+            data, passwords = load_local_settings(path)
+            self._apply_settings(data, passwords)
+            self.status.set("已自动恢复本机配置。载入样本并预检后即可手动开始。")
+        self._guard(run)
 
     def load_settings(self):
         def run():

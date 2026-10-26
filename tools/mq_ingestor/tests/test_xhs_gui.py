@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -46,6 +48,12 @@ class XhsSettingsTests(unittest.TestCase):
 @unittest.skipIf(XhsIngestorApp is None, "Tkinter is unavailable")
 class XhsGuiTests(unittest.TestCase):
     def setUp(self):
+        self.settings_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.settings_directory.cleanup)
+        self.settings_file = Path(self.settings_directory.name) / "xhs-settings.json"
+        self.path_patch = patch("xhs_gui.local_settings_path", return_value=self.settings_file)
+        self.path_patch.start()
+        self.addCleanup(self.path_patch.stop)
         self.rabbit_patch = patch("xhs_gui.RabbitClient", side_effect=AssertionError("unexpected MQ connection"))
         self.store_patch = patch("xhs_gui.XhsStore", side_effect=AssertionError("unexpected SQL connection"))
         self.worker_patch = patch("xhs_gui.XhsWorker", side_effect=AssertionError("unexpected consumer"))
@@ -72,6 +80,87 @@ class XhsGuiTests(unittest.TestCase):
         self.rabbit.assert_not_called()
         self.store.assert_not_called()
         self.worker_class.assert_not_called()
+
+    def test_password_buttons_reveal_independently_without_invalidating_preflight(self):
+        self.app.rabbit_vars["password"].set("synthetic-mq-password")
+        self.app.mysql_vars["password"].set("synthetic-db-password")
+        self.app.load_demo()
+        generation = self.app.generation
+        plan = self.app.plan
+        self.app.preflight_generation = generation
+        for connection in ("rabbit", "mysql"):
+            entry = self.app.password_entries[connection]
+            button = self.app.password_buttons[connection]
+            self.assertTrue(entry.cget("show"))
+            button.invoke()
+            self.assertEqual(entry.cget("show"), "")
+            self.assertEqual(button.cget("text"), "隐藏")
+            self.assertIn("synthetic-", entry.get())
+            other = "mysql" if connection == "rabbit" else "rabbit"
+            self.assertTrue(self.app.password_entries[other].cget("show"))
+            button.invoke()
+            self.assertTrue(entry.cget("show"))
+            self.assertEqual(button.cget("text"), "显示")
+        self.assertEqual(self.app.generation, generation)
+        self.assertEqual(self.app.preflight_generation, generation)
+        self.assertIs(self.app.plan, plan)
+
+    def test_demo_never_reads_or_overwrites_local_settings(self):
+        self.settings_file.write_text("existing synthetic settings", encoding="utf-8")
+        with patch("xhs_gui.load_local_settings") as load, patch("xhs_gui.save_local_settings") as save:
+            self.app.restore_settings()
+            self.app.save_settings()
+            load.assert_not_called()
+            save.assert_not_called()
+        self.assertEqual(self.settings_file.read_text(encoding="utf-8"), "existing synthetic settings")
+        self.assertIn("离线演示", self.app.status.get())
+        self.assertTrue(self.app.save_button.instate(["disabled"]))
+
+    @unittest.skipUnless(os.name == "nt", "Saved passwords use Windows DPAPI")
+    def test_save_is_direct_and_fresh_window_restores_connections_and_passwords(self):
+        self.app.demo = False
+        self.app.rabbit_vars["host"].set("synthetic-mq.invalid")
+        self.app.rabbit_vars["password"].set("synthetic-mq-password")
+        self.app.mysql_vars["database"].set("synthetic_xhs")
+        self.app.mysql_vars["password"].set("synthetic-db-password")
+        with patch("xhs_gui.filedialog.asksaveasfilename", side_effect=AssertionError("unexpected Save As")):
+            self.app.save_settings()
+        self.assertTrue(self.settings_file.exists(), self.app.status.get())
+        text = self.settings_file.read_text(encoding="utf-8")
+        self.assertNotIn("synthetic-mq-password", text)
+        self.assertNotIn("synthetic-db-password", text)
+        restored = XhsIngestorApp(demo=False)
+        try:
+            restored.withdraw()
+            self.assertEqual(restored.rabbit_vars["host"].get(), "synthetic-mq.invalid")
+            self.assertEqual(restored.rabbit_vars["password"].get(), "synthetic-mq-password")
+            self.assertEqual(restored.mysql_vars["database"].get(), "synthetic_xhs")
+            self.assertEqual(restored.mysql_vars["password"].get(), "synthetic-db-password")
+            self.assertEqual(restored.business_rules, self.app.business_rules)
+            self.assertIsNone(restored.sample)
+            self.assertIsNone(restored.preflight_generation)
+            self.assertIsNone(restored.worker)
+            self.assertIn("自动恢复", restored.status.get())
+            self.assertEqual(restored._secrets, ["synthetic-mq-password", "synthetic-db-password"])
+            self.assertTrue(all(entry.cget("show") for entry in restored.password_entries.values()))
+        finally:
+            restored.destroy()
+        self.rabbit.assert_not_called()
+        self.store.assert_not_called()
+        self.worker_class.assert_not_called()
+
+    def test_corrupt_local_settings_do_not_prevent_opening_or_expose_contents(self):
+        self.settings_file.write_text('{"password": "synthetic-private-leak", bad}', encoding="utf-8")
+        restored = XhsIngestorApp(demo=False)
+        try:
+            restored.withdraw()
+            self.assertIn("损坏", restored.status.get())
+            self.assertNotIn("synthetic-private-leak", restored.status.get())
+            self.assertEqual(restored.rabbit_vars["host"].get(), "")
+            self.assertIsNone(restored.worker)
+        finally:
+            restored.destroy()
+        self.assertIn("synthetic-private-leak", self.settings_file.read_text(encoding="utf-8"))
 
     def test_demo_rejects_every_network_or_write_action(self):
         for method in (self.app.test_rabbit, self.app.test_mysql, self.app.initialize_store,
@@ -174,6 +263,26 @@ class XhsGuiTests(unittest.TestCase):
         self.assertEqual(rabbit["managementPort"], 15672)
         self.assertFalse(rabbit["tls"])
         self.assertFalse(rabbit["managementTls"])
+
+    def test_invalid_import_is_rejected_before_changing_any_connection_or_evidence(self):
+        self.app.rabbit_vars["host"].set("original-mq.invalid")
+        self.app.mysql_vars["host"].set("original-db.invalid")
+        self.app.load_demo()
+        generation = self.app.generation
+        self.app.preflight_generation = generation
+        sample, plan = self.app.sample, self.app.plan
+        for key, value in (("tls", "not-a-boolean"), ("host", {"invalid": "synthetic"})):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    self.app.apply_settings({"rabbit": {"host": "changed-mq.invalid", key: value},
+                                             "mysql": {"host": "changed-db.invalid"},
+                                             "xhs": copy.deepcopy(DEMO_CONFIG)})
+                self.assertEqual(self.app.rabbit_vars["host"].get(), "original-mq.invalid")
+                self.assertEqual(self.app.mysql_vars["host"].get(), "original-db.invalid")
+                self.assertEqual(self.app.generation, generation)
+                self.assertEqual(self.app.preflight_generation, generation)
+                self.assertIs(self.app.sample, sample)
+                self.assertIs(self.app.plan, plan)
 
     def test_preview_renders_twenty_rows_and_sanitizes_nested_values(self):
         self.app._secrets = ["session-private"]
