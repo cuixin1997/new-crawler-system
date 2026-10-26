@@ -46,6 +46,8 @@ _COLUMNS = {
 }
 _SCHEMA = {table: dict(pair.split(":", 1) for pair in spec.split())
            for table, spec in _COLUMNS.items()}
+# Legacy JSON-bearing TEXT columns do not all use the *_json naming convention.
+_STRUCTURED_TEXT_FIELDS = {("xhs_note", "video_info_v2")}
 
 
 def _error(field, reason="类型或取值无效"):
@@ -230,7 +232,8 @@ def _direct(row, obj, table, exclude=()):
             continue
         value = _pick(obj, field)
         if value is not _MISSING:
-            row[field] = value
+            row[field] = (_json(value) if (table, field) in _STRUCTURED_TEXT_FIELDS
+                          and isinstance(value, (dict, list)) else value)
 
 
 def _json_fields(row, obj, table, aliases=None):

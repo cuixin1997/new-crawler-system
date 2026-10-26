@@ -367,6 +367,35 @@ class XhsParserTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(IngestError):
                 plan(message(data={"items": [{"note": {"id": "n1", **fields}}]}))
 
+    def test_video_info_structures_are_json_text_and_raw_card_remains_structured(self):
+        for video in ({"duration": 12, "streams": [{"codec": "h264", "width": 1080}]},
+                      [{"codec": "h265"}], {}, []):
+            with self.subTest(video_type=type(video).__name__):
+                row = plan(message(data={"items": [{"note": {"id": "n1", "video_info_v2": video}}]}))["rows"]["xhs_note"][0]
+                self.assertIsInstance(row["video_info_v2"], str)
+                self.assertEqual(json.loads(row["video_info_v2"]), video)
+                self.assertEqual(json.loads(row["raw_json"])["video_info_v2"], video)
+
+    def test_existing_video_text_is_preserved_and_missing_video_is_sparse(self):
+        for video in (' { "duration": 12, "streams": [] } ', "legacy video text"):
+            row = plan(message(data={"items": [{"note": {"id": "n1", "video_info_v2": video}}]}))["rows"]["xhs_note"][0]
+            self.assertEqual(row["video_info_v2"], video)
+        row = plan(message(data={"items": [{"note": {"id": "n1", "video_info_v2": None}}]}))["rows"]["xhs_note"][0]
+        self.assertNotIn("video_info_v2", row)
+
+    def test_video_json_still_enforces_utf8_text_capacity_without_truncation(self):
+        video = {"blob": "中" * 21841}
+        row = plan(message(data={"items": [{"note": {"id": "n1", "video_info_v2": video}}]}))["rows"]["xhs_note"][0]
+        self.assertEqual(json.loads(row["video_info_v2"]), video)
+        self.assertLessEqual(len(row["video_info_v2"].encode("utf-8")), 65535)
+        with self.assertRaisesRegex(IngestError, "video_info_v2.*UTF-8字节长度"):
+            plan(message(data={"items": [{"note": {"id": "n1", "video_info_v2": {"blob": "中" * 21842}}}]}))
+
+    def test_video_compatibility_does_not_stringify_arbitrary_text_objects(self):
+        for field in ("content", "video_duration", "debug_info_str"):
+            with self.subTest(field=field), self.assertRaisesRegex(IngestError, field):
+                plan(message(data={"items": [{"note": {"id": "n1", field: {"invalid": "object"}}}]}))
+
     def test_click_score_rounds_to_eight_places_and_preserves_original_raw_json(self):
         for value, expected in ((0.12345678912345, "0.12345679"),
                                 (0.1 + 0.2, "0.30000000"),

@@ -129,6 +129,44 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(note["title"], "新标题")
         self.assertNotIn("click_score", json.loads(note["raw_json"]))
 
+    def test_structured_video_metadata_is_json_text_with_original_raw_value_and_duplicate_receipt(self):
+        cases = ({"duration": 12, "streams": [{"codec": "h264", "label": "合成视频"}]},
+                 [{"codec": "h265", "duration": 9}], {}, [])
+        msg = message(items=[{"note": {"id": f"fixture-video-{index}", "video_info_v2": value}}
+                             for index, value in enumerate(cases)])
+        result = self.ingest(msg)
+        self.assertEqual(result["status"], "imported")
+        notes = {row["note_id"]: row for row in self.rows("xhs_note")}
+        for index, original in enumerate(cases):
+            note = notes[f"fixture-video-{index}"]
+            self.assertIsInstance(note["video_info_v2"], str)
+            self.assertEqual(json.loads(note["video_info_v2"]), original)
+            self.assertEqual(json.loads(note["raw_json"])["video_info_v2"], original)
+        self.assertEqual(core.parse_message(bytes(self.ledger()[0]["body"])), msg)
+        before = {table: self.rows(table) for table in TABLE_META}
+        duplicate = self.ingest(msg)
+        self.assertEqual((duplicate["status"], duplicate["rows"]), ("duplicate", 0))
+        self.assertEqual({table: self.rows(table) for table in TABLE_META}, before)
+
+    def test_video_metadata_existing_string_keeps_exact_text_without_double_encoding(self):
+        original = ' { "codec" : "h264", "label" : "旧格式" } '
+        result = self.ingest(message(items=[{"note": {"id": "fixture-video-string", "video_info_v2": original}}]))
+        self.assertEqual(result["status"], "imported")
+        note = self.rows("xhs_note")[0]
+        self.assertEqual(note["video_info_v2"], original)
+        self.assertEqual(json.loads(note["raw_json"])["video_info_v2"], original)
+
+    def test_absent_video_metadata_does_not_erase_previously_stored_object(self):
+        original = {"duration": 15, "streams": [{"codec": "h264"}]}
+        self.ingest(message(items=[{"note": {"id": "fixture-video-sparse", "video_info_v2": original}}]))
+        result = self.ingest(message("fixture-video-sparse-next", timestamp=1_800_000_100,
+                                    items=[{"note": {"id": "fixture-video-sparse", "title": "新标题"}}]))
+        self.assertEqual(result["status"], "imported")
+        note = self.rows("xhs_note")[0]
+        self.assertEqual(json.loads(note["video_info_v2"]), original)
+        self.assertEqual(note["title"], "新标题")
+        self.assertNotIn("video_info_v2", json.loads(note["raw_json"]))
+
     def test_automatic_business_code_import_without_rules_and_duplicate_receipt(self):
         automatic = Store(self.conn, {"business_rules": []})
         result = automatic.import_message(message(), queue_name=QUEUE)
