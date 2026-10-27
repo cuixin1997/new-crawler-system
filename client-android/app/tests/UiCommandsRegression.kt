@@ -154,6 +154,19 @@ fun main(args: Array<String>) {
     check(root.actions.isEmpty())
     noHandles()
 
+    // Real XHS geometry: the comment RecyclerView extends behind a fixed bar at y=2116.
+    val comments = NodeData(className="androidx.recyclerview.widget.RecyclerView",scrollable=true,bounds=Rect(0,1509,1080,2400))
+    service.root = NodeData(className="android.widget.FrameLayout",bounds=Rect(0,0,1080,2400))
+        .add(comments).add(NodeData(className="android.widget.FrameLayout",bounds=Rect(0,2116,1080,2400)))
+    check(ui.scroll_down(0))
+    val commentSwipe = service.gestures.last().strokes.single().path.points
+    check(commentSwipe.first()==539f to 2043f && commentSwipe.last()==539f to 1687f)
+    check(commentSwipe.all { it.second in 1509f..2115f })
+    check(ui.scroll_up(0))
+    check(service.gestures.last().strokes.single().path.points.first().second==1687f)
+    noHandles()
+    service.root=root
+
     Looper.main = true
     try { rejected<IllegalStateException> { ui.tap(20, 20) } }
     finally { Looper.main = false }

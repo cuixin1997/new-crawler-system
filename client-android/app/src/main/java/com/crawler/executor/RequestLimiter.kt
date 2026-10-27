@@ -18,6 +18,7 @@ class RequestLimitException(
     "ACCOUNT_REQUIRED" -> "请确认目标 APP 当前登录账号"
     "ACCOUNT_DETECTING" -> "正在自动识别目标 APP 的本地账号"
     "ACCOUNT_UNAVAILABLE" -> "目标账号读取失败或资料正在切换，请等待重新识别"
+    "ACCOUNT_SWITCHING" -> "目标账号资料不一致，疑似正在换号，本轮已停止"
     "ACCOUNT_LOGGED_OUT" -> "目标 APP 本地标记为未登录，请人工登录"
     "ACCOUNT_CHANGED" -> "目标账号已变化，本轮已停止，等待新账号计数同步"
     "DAILY_LIMIT" -> "目标账号今日额度已耗尽，请人工换号"
@@ -147,7 +148,7 @@ object RequestLimiter {
 
     @Synchronized fun autoAccountUnavailable(app: String, state: String) {
         if (app != "com.xingin.xhs" || !identities.containsKey(app)) return
-        identities[app] = Identity(if (state == "LOGGED_OUT") state else "UNAVAILABLE", System.nanoTime())
+        identities[app] = Identity(if (state in setOf("LOGGED_OUT", "SWITCHING")) state else "UNAVAILABLE", System.nanoTime())
     }
 
     @Synchronized fun detectAccount(app: String, account: String, nickname: String, redId: String) {
@@ -165,6 +166,7 @@ object RequestLimiter {
         val identity = identities[app] ?: return ""
         if (identity.state == "CHECKING") return "ACCOUNT_DETECTING"
         if (identity.state == "LOGGED_OUT") return "ACCOUNT_LOGGED_OUT"
+        if (identity.state == "SWITCHING") return "ACCOUNT_SWITCHING"
         if (identity.state != "READY" || identity.account != accountFor(app) ||
             System.nanoTime() - identity.checkedNanos !in 0..12_000_000_000L)
             return "ACCOUNT_UNAVAILABLE"
@@ -174,7 +176,7 @@ object RequestLimiter {
     /** Pins an executing run to its original account; quota itself does not block result uploads. */
     @Synchronized fun checkIdentity(app: String, expectedBinding: String) {
         if (!identities.containsKey(app)) return
-        val reason = identityReason(app).ifEmpty { if (bindingFor(app) != expectedBinding) "ACCOUNT_CHANGED" else "" }
+        val reason = if (bindingFor(app) != expectedBinding) "ACCOUNT_CHANGED" else identityReason(app)
         if (reason.isNotEmpty()) throw RequestLimitException(app, reason,
             account = cell("SELECT account FROM bindings WHERE binding = ? AND app = ?", expectedBinding, app).orEmpty())
     }

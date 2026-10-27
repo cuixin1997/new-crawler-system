@@ -11,7 +11,7 @@ from base_task import BaseTask
 from pages.note import NotePage
 from pages.search import SearchPage
 from pages.user import UserPage
-from services.capture import CaptureSession
+from services.capture import CaptureSession, describe_primary_failure
 from services.delivery import ResponseDelivery
 from services.parser import DETAIL, IMAGEFEED, POSTED, SEARCH, USER
 from services.scheduling import DetailScheduler
@@ -177,6 +177,8 @@ class XhsSofaTask(BaseTask):
             ",".join(summary["parsed"]) or "无",
             ",".join(summary["missing"]) or "无",
         ))
+        if summary.get("target_rejections"):
+            self.log("目标关联诊断：%s" % json.dumps(summary["target_rejections"], ensure_ascii=False))
         if summary["body_omitted"] or summary["parse_errors"]:
             self.log("响应体省略/解析错误：%s" % json.dumps({
                 "body_omitted": summary["body_omitted"],
@@ -191,7 +193,7 @@ class XhsSofaTask(BaseTask):
         required = REQUIRED_ENDPOINTS[action]
         if not any(session.has_parsed(endpoint) for endpoint in required):
             if any(session.has_seen(endpoint) for endpoint in required):
-                raise RuntimeError("目标接口已有镜像，但响应体缺失或结构未识别；请检查任务日志")
+                raise RuntimeError("未取得本任务目标的有效主记录：" + describe_primary_failure(summary, required))
             raise RuntimeError("未收到目标接口镜像；请核对 Vector 作用域、小红书页面与 HOOK 通道")
         if not has_target_record(records, action, target):
             raise RuntimeError("目标接口已解析，但记录中的笔记或用户 ID 与本任务目标不符")

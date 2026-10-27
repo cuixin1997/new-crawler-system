@@ -125,6 +125,24 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn("PRIVATE_SENTINEL", json.dumps(capture))
             self.assertEqual(kwargs["source_word"], "沙发")
 
+    def test_empty_or_unrelated_primary_reports_exact_reason_without_completing_note(self):
+        for data, expected in [({"note_list": []}, "空笔记列表或笔记缺少ID"),
+                               ({"note_list": [{"title": "missing ID"}]}, "空笔记列表或笔记缺少ID"),
+                               ({"note_list": [{"id": "other-note"}]}, "笔记ID与本任务不匹配")]:
+            with self.subTest(data=data):
+                tasks = Tasks()
+                events = [mirror(IMAGEFEED, data, {"note_id": "note-1"}),
+                          mirror(COMMENTS, {"comments": [], "has_more": False}, {"note_id": "note-1"})]
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    self.execute({"action": "note", "note_id": "note-1"}, events, tasks=tasks)
+                self.assertNotIn("note-1", [kwargs["resource_id"] for _, kwargs in tasks.uploads])
+
+    def test_unrelated_prefetch_does_not_poison_later_matching_primary(self):
+        events = [mirror(IMAGEFEED, {"note_list": [{"id": "other-note"}]}, {"note_id": "note-1"})]
+        result, tasks, _ = self.execute({"action": "note", "note_id": "note-1"}, events + self.note_events())
+        self.assertTrue(result["bottom_reached"])
+        self.assertEqual([kwargs["resource_id"] for _, kwargs in tasks.uploads][-1], "note-1")
+
     def test_incomplete_note_never_marks_note_collected(self):
         tasks = Tasks()
         with self.assertRaisesRegex(RuntimeError, "未确认到底"):

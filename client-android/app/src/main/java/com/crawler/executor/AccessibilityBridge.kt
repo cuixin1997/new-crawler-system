@@ -643,8 +643,10 @@ class UiBridge @JvmOverloads constructor(
         if (!bounds.valid()) return false
         val height = bounds.bottom - bounds.top
         val x = bounds.centerX()
-        val upper = bounds.top + (height * 0.3).toInt()
-        val lower = bounds.top + (height * 0.7).toInt()
+        // Accessibility can report a comment list underneath a fixed bottom bar.
+        // Keep the same 40% travel, but begin in the inner content instead of its lower edge.
+        val upper = bounds.top + (height * 0.2).toInt()
+        val lower = bounds.top + (height * 0.6).toInt()
         return swipeGesture(randomPoint(x, if (down) lower else upper, jitter, bounds),
             randomPoint(x, if (down) upper else lower, jitter, bounds), 300, jitter, bounds)
     }

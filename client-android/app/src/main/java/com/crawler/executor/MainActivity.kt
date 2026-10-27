@@ -305,6 +305,7 @@ private fun TargetAccountCards(taskRunning: Boolean) {
                 "ACCOUNT_REQUIRED" -> "待选择真实目标账号"
                 "ACCOUNT_DETECTING" -> "正在读取小红书本地账号"
                 "ACCOUNT_UNAVAILABLE" -> "账号读取失败或正在切换，自动任务已暂缓"
+                "ACCOUNT_SWITCHING" -> "账号资料不一致，等待换号完成后重新识别"
                 "ACCOUNT_LOGGED_OUT" -> "小红书本地标记为未登录，请先登录"
                 "ACCOUNT_CHANGED" -> "账号已变化，等待新账号计数同步"
                 "DAILY_LIMIT" -> "今日额度已用完，请人工换号"
@@ -519,7 +520,7 @@ fun LogTab(state: ExecutorState.Ui, padding: PaddingValues) {
 }
 
 private fun isProblemLog(line: String): Boolean =
-    listOf("失败", "异常", "错误", "超时", "拒绝", "未就绪", "警告", "error", "exception", "warning", "failed").any { line.contains(it, ignoreCase = true) }
+    ExecutorLogSeverity.isProblem(line)
 
 @Composable
 fun ConfigTab(padding: PaddingValues) {

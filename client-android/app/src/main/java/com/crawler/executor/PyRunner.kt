@@ -41,6 +41,7 @@ class RunContext(
     private val lease: TaskLeaseState? = null,
     private val beforeAppPreparation: (() -> Boolean)? = null,
     private val onProgress: (String, Long, Long) -> Unit = { _, _, _ -> },
+    private val onIdentityFailure: (RequestLimitException) -> Unit = {},
 ) {
     private val active = AtomicBoolean(true)
     @Volatile private var scriptDirectory: File? = null
@@ -72,15 +73,23 @@ class RunContext(
         active.set(false)
     }
 
+    private fun <T> identityRetry(commandDeadlineNanos: Long = Long.MAX_VALUE, check: () -> T): T = IdentityRetry.run(
+        active = { !timeoutReached() }, deadline = { minOf(currentDeadlineNanos(), commandDeadlineNanos) },
+        mayWait = { Looper.myLooper() != Looper.getMainLooper() },
+        waiting = { log("[WARN] 目标账号识别暂不可用，最多等待8秒重新识别；等待计入原操作时限") },
+        terminal = { if (IdentityRetry.transient(it.reason)) onIdentityFailure(it) }, check = check,
+    )
+
     /** Used by cached action bridges too, so a quota change cannot be bypassed by caching self.ui. */
     fun actionAllowed(): Boolean {
         if (timeoutReached() || Thread.currentThread().isInterrupted) return false
         while (true) {
             requireActive()
             try {
-                beforeAction()
+                identityRetry { beforeAction() }
                 return !timeoutReached()
             } catch (limit: RequestLimitException) {
+                if (IdentityRetry.transient(limit.reason) && Looper.myLooper() == Looper.getMainLooper()) return false
                 if (limit.reason != "COOLDOWN") throw limit
                 // The same supplier can be checked by an Android callback: never sleep on its main thread.
                 if (Looper.myLooper() == Looper.getMainLooper()) return false
@@ -120,8 +129,9 @@ class RunContext(
         val preparation = beforeAppPreparation ?: return actionAllowed()
         while (true) {
             requireActive()
-            try { return preparation() }
+            try { return identityRetry(commandDeadlineNanos) { preparation() } }
             catch (limit: RequestLimitException) {
+                if (IdentityRetry.transient(limit.reason) && Looper.myLooper() == Looper.getMainLooper()) return false
                 if (limit.reason != "COOLDOWN") throw limit
                 check(Looper.myLooper() != Looper.getMainLooper()) { "应用启动准备必须在后台线程调用" }
                 while (System.currentTimeMillis() < limit.retryAt) {
@@ -181,7 +191,7 @@ class RunContext(
 
     private fun requireCloudWrite() {
         requireActive()
-        beforeIdentityWrite()
+        identityRetry { beforeIdentityWrite() }
         check(taskId > 0 && runCount > 0) { "后端未提供当前任务 runCount，无法安全创建详情任务或上传；请更新后端" }
     }
 
@@ -222,7 +232,7 @@ class RunContext(
     /** 在父任务仍处于执行期内时，向云端申报一个一级或二级子任务。 */
     fun spawnChild(name: String, bizCode: String, paramsJson: String, intervalSeconds: Long): Long {
         requireActive()
-        beforeIdentityWrite()
+        identityRetry { beforeIdentityWrite() }
         val id = onSpawn(name, bizCode, paramsJson, intervalSeconds)
         requireActive()
         return id

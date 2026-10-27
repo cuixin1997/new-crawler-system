@@ -3,7 +3,8 @@
 import re
 import time
 
-from services.parser import COMMENTS, SEARCH
+from services.parser import COMMENTS, SEARCH, DETAIL, IMAGEFEED
+from services.capture import describe_primary_failure
 from pages.search import XHS_PACKAGE, _node_bounds, page_signature, read_ui_nodes
 
 
@@ -63,6 +64,19 @@ class NotePage:
 
         if session is not None:
             session.collect_for(6)
+            if not any(session.has_parsed(endpoint) for endpoint in (DETAIL, IMAGEFEED)):
+                if self._comment_time_exhausted():
+                    return False, 0
+                self.task.log("[WARN] 尚未取得目标笔记主记录，重新打开同一笔记并等待一次，不继续空滑")
+                if not ui.open_xhs_deeplink("xhsdiscover://item/" + note_id):
+                    raise RuntimeError("重试打开目标笔记失败")
+                session.collect_for(6)
+                retry_nodes = read_ui_nodes(self.task)
+                if self._invalid_note(retry_nodes):
+                    raise RuntimeError("笔记不存在、已删除或不可见")
+                if not any(session.has_parsed(endpoint) for endpoint in (DETAIL, IMAGEFEED)):
+                    raise RuntimeError("重试后仍未取得目标笔记主记录：" + describe_primary_failure(
+                        session.summary(), (DETAIL, IMAGEFEED)))
         limit = max(0, min(int(max_scrolls), MAX_NOTE_SLIDES))
         attempt_limit = max(COMMENT_GESTURE_RETRIES, limit)
         slides = 0
@@ -71,6 +85,7 @@ class NotePage:
         fold_recoveries = 0
         gesture_failures = 0
         stalled_attempts = 0
+        advanced_slides = 0
         next_nodes = None
         while True:
             if self._comment_time_exhausted():
@@ -125,8 +140,6 @@ class NotePage:
                 self._wait_comments(None, 0.4)
             if self._comment_time_exhausted():
                 return False, slides
-            if moved:
-                self.task.progress("note", scrolls=slides, records=before_records)
             self._wait_comments(session, 2)
             if self._comment_time_exhausted():
                 return False, slides
@@ -146,6 +159,10 @@ class NotePage:
                 # False can mean the gesture callback was cancelled even though
                 # delayed content arrived or the viewport actually advanced.
                 gesture_failures = 0
+                if moved:
+                    advanced_slides += 1
+                if moved or after_records > before_records:
+                    self.task.progress("note", scrolls=advanced_slides, records=after_records)
             if not moved and gesture_failures >= COMMENT_GESTURE_RETRIES:
                 raise RuntimeError("笔记评论区连续%d次滑动未完成，重试后仍未确认到底" % COMMENT_GESTURE_RETRIES)
             if stalled_attempts >= COMMENT_STALL_ATTEMPTS:
@@ -154,14 +171,18 @@ class NotePage:
                 self.task.log("评论区%s，等待延迟响应后补滚（滑动失败 %d/%d，连续无变化 %d/%d）" % (
                     "滑动未完成" if not moved else "未加载新内容", gesture_failures,
                     COMMENT_GESTURE_RETRIES, stalled_attempts, COMMENT_STALL_ATTEMPTS))
+                retry_page = page_signature(fresh)
+                retry_records = after_records
                 self._wait_comments(session, COMMENT_RETRY_WAIT_SECONDS)
                 if self._comment_time_exhausted():
                     return False, slides
                 fresh = read_ui_nodes(self.task)
-                if (page_signature(fresh) != before_page or
-                        (session is not None and len(session.records()) > before_records)):
+                if (page_signature(fresh) != retry_page or
+                        (session is not None and len(session.records()) > retry_records)):
                     stalled_attempts = 0
                     gesture_failures = 0
+                    if session is not None and len(session.records()) > retry_records:
+                        self.task.progress("note", scrolls=advanced_slides, records=len(session.records()))
             next_nodes = fresh
             if moved and slides % 20 == 0:
                 self.task.log("笔记评论已滚动 %d 次" % slides)

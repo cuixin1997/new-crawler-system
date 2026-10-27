@@ -124,7 +124,8 @@ internal object ExecutorOverlayText {
     private fun reason(value: String) = when (value) {
         "" -> ""; "COUNTER_NOT_READY" -> "等待请求计量可靠同步"; "DAILY_LIMIT" -> "当日请求额度已用完"
         "COOLDOWN" -> "请求冷却中"; "ACCOUNT_REQUIRED" -> "等待选择目标账号"; "ACCOUNT_DETECTING" -> "正在识别目标账号"
-        "ACCOUNT_CHANGED" -> "目标账号已变化"; "ACCOUNT_LOGGED_OUT" -> "目标账号已下线"; "ACCOUNT_UNAVAILABLE" -> "目标账号暂不可确认"
+        "ACCOUNT_CHANGED" -> "目标账号已变化"; "ACCOUNT_SWITCHING" -> "目标账号资料不一致"
+        "ACCOUNT_LOGGED_OUT" -> "目标账号已下线"; "ACCOUNT_UNAVAILABLE" -> "目标账号暂不可确认"
         else -> "请求暂受限制：${safe(value, 60)}"
     }
 }

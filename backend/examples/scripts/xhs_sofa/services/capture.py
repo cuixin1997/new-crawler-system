@@ -10,6 +10,24 @@ from services.parser import ALIASES, COMMENTS, DETAIL, ENDPOINTS, IMAGEFEED, POS
 TARGET_APP = "com.xingin.xhs"
 
 
+def describe_primary_failure(summary, endpoints):
+    """Static reasons only; never include response bodies, request headers or account data."""
+    details = []
+    for endpoint in endpoints:
+        name = ALIASES[endpoint]
+        if name in summary.get("parsed", []):
+            continue
+        reason = summary.get("parse_errors", {}).get(name)
+        if name in summary.get("body_omitted", []):
+            reason = "响应正文被省略或截断"
+        if not reason:
+            reason = summary.get("target_rejections", {}).get(name)
+        if not reason:
+            reason = "已命中但没有可关联目标的有效记录" if name in summary.get("seen", []) else "未收到接口响应"
+        details.append("%s：%s" % (name, reason))
+    return "；".join(details)
+
+
 class CaptureSession:
     endpoints = ENDPOINTS
 
@@ -26,6 +44,7 @@ class CaptureSession:
         self._omitted = set()
         self._omitted_bytes = {}
         self._errors = {}
+        self._rejections = {}
         self._records = {}
         self._hits = {endpoint: 0 for endpoint in ENDPOINTS}
         self._list_data = {endpoint: 0 for endpoint in (SEARCH, POSTED)}
@@ -102,6 +121,7 @@ class CaptureSession:
             return
         target_values = self._target_request_values(endpoint, request, url)
         if target_values and any(value != self.target_id for value in target_values):
+            self._rejections[endpoint] = "请求中的目标ID与本任务不匹配"
             return
         self._seen.add(endpoint)
         self._hits[endpoint] += 1
@@ -138,6 +158,12 @@ class CaptureSession:
             self._errors[endpoint] = "JSON 字段结构未识别"
             return
         if not self._response_belongs_to_target(endpoint, target_values, records):
+            if endpoint in (DETAIL, IMAGEFEED):
+                notes = [row for row in records if row.get("kind") == "note"]
+                self._rejections[endpoint] = ("主响应返回空笔记列表或笔记缺少ID" if not notes
+                                             else "主响应中的笔记ID与本任务不匹配")
+            else:
+                self._rejections[endpoint] = "响应中没有可关联本任务目标的记录"
             return
         self._parsed.add(endpoint)
         # 后续一页成功不能掩盖先前漏掉的页，否则会错误确认整条详情已采。
@@ -320,6 +346,7 @@ class CaptureSession:
             "body_omitted": names(self._omitted),
             "omitted_bytes": {ALIASES[key]: size for key, size in self._omitted_bytes.items()},
             "parse_errors": {ALIASES[key]: error for key, error in self._errors.items()},
+            "target_rejections": {ALIASES[key]: reason for key, reason in self._rejections.items()},
             "hits": {ALIASES[key]: count for key, count in self._hits.items() if count},
             "records": len(self._records),
             "note_count": len(self.notes()),

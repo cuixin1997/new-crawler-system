@@ -267,6 +267,8 @@ fun main() {
     check(binding(xhs)==autoBinding&&RequestLimiter.status(xhs).getLong("used")==1L)
     RequestLimiter.autoAccountUnavailable(xhs,"LOGGED_OUT");identityDenied("ACCOUNT_LOGGED_OUT")
     RequestLimiter.autoAccountUnavailable(xhs,"UNAVAILABLE");identityDenied("ACCOUNT_UNAVAILABLE")
+    RequestLimiter.autoAccountUnavailable(xhs,"SWITCHING");identityDenied("ACCOUNT_SWITCHING")
+    RequestLimiter.autoAccountUnavailable(xhs,"UNAVAILABLE")
     check(RequestLimiter.accountFor(xhs)==uidA) // Late old events retain attribution; cannot authorize actions.
     RequestLimiter.detectAccount(xhs,uidB,"昵称B","456")
     identityDenied("ACCOUNT_CHANGED",autoBinding)

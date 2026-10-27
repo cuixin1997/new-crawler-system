@@ -70,6 +70,7 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
                         str(source / "TaskCandidates.kt"), str(source / "TaskDiscoveryHints.kt"), str(tests / "TaskCandidatesRegression.kt"),
                         str(tests / "InstalledAppsRegression.kt"), str(source / "LogBuffer.kt"), str(tests / "LogBufferRegression.kt"),
                         str(source / "TaskAwait.kt"), str(source / "TaskRunProgress.kt"), str(source / "TaskLeaseState.kt"), str(source / "ExecutorDiagnostics.kt"), str(tests / "TaskLoggingRegression.kt"), str(tests / "TaskLeaseRegression.kt"),
+                        str(source / "IdentityRetry.kt"), str(source / "ExecutorLogSeverity.kt"), str(tests / "IdentityRetryRegression.kt"),
                         str(source / "TaskStatusChannel.kt"), str(tests / "TaskStatusChannelRegression.kt"),
                         str(source / "DeviceOperationArbiter.kt"), str(source / "DeviceControlChannel.kt"), str(source / "DebugCoordinateTransform.kt"), str(tests / "DeviceControlRegression.kt"),
                         *map(str, sorted((tests / "catalog_stubs").glob("*.kt"))),
@@ -77,6 +78,8 @@ fun app(ctx:RunContext):Any?=null; fun vision(ctx:RunContext):Any?=null }
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp",
                         os.pathsep.join([output, classpath]), "com.crawler.executor.TaskCloudRegression"],
                        check=True, timeout=35)
+        subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([output, classpath]),
+                        "com.crawler.executor.IdentityRetryRegression"], check=True, timeout=15)
         subprocess.run(["java", "-Dfile.encoding=UTF-8", "--add-modules", "jdk.httpserver", "-cp",
                         os.pathsep.join([output, classpath]), "com.crawler.executor.DevicePresenceRegression"],
                        check=True, timeout=25)

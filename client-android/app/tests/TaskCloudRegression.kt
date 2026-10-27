@@ -365,6 +365,25 @@ object TaskCloudRegression {
                     "main-thread callback never waits for cooldown")
             } finally { android.os.Looper.setMainForTest(false) }
             val preparationReady = AtomicBoolean(false)
+            val identityAttempts = AtomicInteger()
+            val identityTerminal = AtomicInteger()
+            val identityRecovering = RunContext(3, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAction = { if (identityAttempts.incrementAndGet() == 1) throw RequestLimitException("com.example.app", "ACCOUNT_UNAVAILABLE") },
+                onIdentityFailure = { identityTerminal.incrementAndGet() })
+            verify(identityRecovering.actionAllowed() && identityAttempts.get() == 2 && identityTerminal.get() == 0,
+                "transient identity blocks action until rechecked, recovered retry does not latch failure")
+            android.os.Looper.setMainForTest(true)
+            try {
+                val mainIdentity = RunContext(3, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
+                    beforeAction = { throw RequestLimitException("com.example.app", "ACCOUNT_DETECTING") },
+                    onIdentityFailure = { identityTerminal.incrementAndGet() })
+                verify(!mainIdentity.actionAllowed() && identityTerminal.get() == 0, "main callback denies unknown identity without sleeping or latching a failure")
+            } finally { android.os.Looper.setMainForTest(false) }
+            val identityCommandBudget = RunContext(3, "demo", "{}", 10, emptySet(), {}, { _, _, _, _ -> 1L },
+                beforeAppPreparation = { throw RequestLimitException("com.example.app", "ACCOUNT_UNAVAILABLE") })
+            started = System.nanoTime()
+            fails<CancellationException> { identityCommandBudget.appPreparationAllowed(started + 150_000_000L) }
+            verify(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) in 100..450, "identity retry respects shorter native app command budget")
             val preparingContext = RunContext(3, "demo", "{}", 3, emptySet(), {}, { _, _, _, _ -> 1L },
                 beforeAction = { if (!preparationReady.get()) throw RequestLimitException("com.example.app", "COUNTER_NOT_READY") },
                 beforeAppPreparation = { preparationReady.get() })

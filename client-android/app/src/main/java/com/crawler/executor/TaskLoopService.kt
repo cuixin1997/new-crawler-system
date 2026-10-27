@@ -653,9 +653,18 @@ class TaskLoopService : Service() {
             }
             fun checkTaskIdentity() {
                 try { RequestLimiter.checkIdentity(targetApp, accountBinding) }
-                catch (failure: RequestLimitException) { limitFailure.set(failure); throw failure }
+                catch (failure: RequestLimitException) {
+                    if (!IdentityRetry.transient(failure.reason)) limitFailure.set(failure)
+                    throw failure
+                }
             }
-            checkTaskIdentity()
+            fun awaitTaskIdentity() = IdentityRetry.run(
+                active = { loopFlag.get() && lease?.expired() != true },
+                deadline = { lease?.deadlineNanos() ?: Long.MAX_VALUE },
+                waiting = { taskLog("[WARN] 目标账号识别暂不可用，等待同账号重新识别，最多8秒") },
+                terminal = { limitFailure.set(it) }, check = ::checkTaskIdentity,
+            )
+            awaitTaskIdentity()
             val paramsJson = task.optJSONObject("params")?.toString() ?: "{}"
             val ctx = RunContext(
                 taskId, bizCode, paramsJson, timeout, caps,
@@ -725,7 +734,7 @@ class TaskLoopService : Service() {
                             if (notificationKeys.add(key)) thread(name = "task-cooldown-notify", isDaemon = true) {
                                 notifyFailure(client, taskId, runCount, device, "cooldown", failure.app, failure.account)
                             }
-                        } else limitFailure.set(failure)
+                        } else if (!IdentityRetry.transient(failure.reason)) limitFailure.set(failure)
                         throw failure
                     }
                 },
@@ -737,15 +746,16 @@ class TaskLoopService : Service() {
                         checkTaskIdentity()
                         RequestLimiter.checkAppPreparation(targetApp)
                     } catch (failure: RequestLimitException) {
-                        if (failure.reason != "COOLDOWN") limitFailure.set(failure)
+                        if (failure.reason != "COOLDOWN" && !IdentityRetry.transient(failure.reason)) limitFailure.set(failure)
                         throw failure
                     }
                 },
+                onIdentityFailure = { limitFailure.set(it) },
             )
             taskLog("[INFO] 运行环境就绪，开始执行 Python 脚本")
             val r = PyRunner.runTask(store.scriptDir(bizCode), store.rootDir(), meta.optString("entry", "main.py"), ctx, timeout,
                 onProgress = { progress.pulse() })
-            checkTaskIdentity()
+            awaitTaskIdentity()
             check(lease == null || !lease.expired()) { "任务WS确认或进展租期已失效" }
             if (r.optBoolean("ok")) {
                 status = "success"
