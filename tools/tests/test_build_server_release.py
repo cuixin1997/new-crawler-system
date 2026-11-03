@@ -24,10 +24,8 @@ REQUIRED_FILES = (
     'backend/api/Site.java',
     'backend/data/db.example.json',
     'frontend/dist/index.html',
-    'deploy/linux/compose.yaml',
-    'deploy/linux/Dockerfile',
-    'deploy/linux/Dockerfile.dockerignore',
     'deploy/linux/start.sh',
+    'deploy/linux/crawler.service.example',
     'docs/Linux宝塔部署.md',
     'shared/script-sdk.json',
 )
@@ -104,13 +102,23 @@ class RuntimeAllowlistTests(unittest.TestCase):
             'backend/App.java', 'backend/framework/Db.java',
             'backend/out/framework/Db$Exec.class', 'backend/README.md',
             'frontend/dist/assets/index-abcd.js', 'frontend/dist/assets/index-abcd.css',
-            'deploy/linux/.env.example', 'deploy/linux/nginx.conf.example',
+            'deploy/linux/.gitattributes',
             'deploy/linux/HealthCheck.java', 'deploy/linux/README.md',
             'README.md', 'RELEASE.json', 'SHA256SUMS',
         )
         for name in names:
             with self.subTest(name=name):
                 self.assertTrue(release.allowed_runtime_path(PurePosixPath(name)))
+
+    def test_native_bundle_rejects_docker_and_nginx_templates(self):
+        names = (
+            'deploy/linux/Dockerfile', 'deploy/linux/Dockerfile.dockerignore',
+            'deploy/linux/compose.yaml', 'deploy/linux/.env.example',
+            'deploy/linux/nginx.conf.example',
+        )
+        for name in names:
+            with self.subTest(name=name):
+                self.assertFalse(release.allowed_runtime_path(PurePosixPath(name)))
 
     def test_rejects_credentials_logs_local_tools_and_unbuilt_sources(self):
         names = (
@@ -184,6 +192,19 @@ class PayloadVerificationTests(unittest.TestCase):
             (root / 'backend/data/db.json').write_text('{}', encoding='utf-8')
             with self.assertRaisesRegex(RuntimeError, 'Unexpected release file'):
                 release.verify_payload(root)
+
+    def test_native_payload_rejects_docker_and_nginx_templates(self):
+        names = (
+            'deploy/linux/Dockerfile', 'deploy/linux/Dockerfile.dockerignore',
+            'deploy/linux/compose.yaml', 'deploy/linux/.env.example',
+            'deploy/linux/nginx.conf.example',
+        )
+        for name in names:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                root = make_payload(Path(temporary))
+                (root / name).write_text('excluded fixture\n', encoding='utf-8')
+                with self.assertRaisesRegex(RuntimeError, 'Unexpected release file'):
+                    release.verify_payload(root)
 
 
 class ArchiveContractTests(unittest.TestCase):

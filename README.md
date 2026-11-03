@@ -256,5 +256,5 @@ python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
 | [MCP 接入](backend/docs/MCP接入与能力说明.md) | 账号通讯 Token、工具、幂等与确认 |
 | [SDK 与技能](backend/docs/脚本技能与命令查询.md) | 命令查询、共享目录、生成与技能维护 |
 | [RabbitMQ 编排](deploy/rabbitmq/README.md) | 现有 Docker 环境的配置参考 |
-| [Linux / 宝塔部署](docs/Linux宝塔部署.md) | 服务端发布包、Docker、双 TLS 入口、迁移、验收与回滚 |
+| [Linux / 宝塔部署](docs/Linux宝塔部署.md) | Java 17 直接运行、systemd、迁移、验收与回滚 |
 | [开发约定](AGENTS.md) / [项目记忆](PROJECT_MEMORY.md) | 约束、历史决策与验证边界；旧描述以当前源码为准 |

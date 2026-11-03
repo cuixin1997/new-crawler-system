@@ -1,0 +1,28 @@
+[Unit]
+Description=Crawler Java backend
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=crawler
+Group=crawler
+# Change this directory and the Java executable to match the server installation.
+WorkingDirectory=/www/server/crawler/backend
+ExecStartPre=/usr/bin/test -r data/db.json
+ExecStartPre=/usr/bin/test -r out/App.class
+ExecStartPre=/usr/bin/test -w data
+ExecStart=/usr/bin/java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Duser.timezone=Asia/Shanghai -cp out App 8080 8081
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=crawler
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

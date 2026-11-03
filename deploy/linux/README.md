@@ -1,26 +1,35 @@
-# Linux 发布资产
+# Linux Java 服务端发布包
 
-完整步骤见 [Linux 宝塔部署说明](../../docs/Linux宝塔部署.md)。本目录不包含真实数据库或 RabbitMQ 配置，也不会创建、迁移或清空这些服务。
+完整步骤见 [Linux 宝塔部署说明](../../docs/Linux宝塔部署.md)。发布包已经包含 Java 17 编译产物和前端页面，服务器安装 JRE/JDK 17 后即可运行。
 
-- `Dockerfile`：运行发布包中已编译的 Java 17 class，保留 API 源文件、前端及共享 SDK 的相对目录。
-- `Dockerfile.dockerignore`：构建上下文白名单；真实 `backend/data`、日志及本机文件不发送到 Docker 构建端。
-- `compose.yaml`：固定项目名 `crawler-platform`，服务名 `crawler`；只映射宿主回环 `18080/18081`，数据绑定到独立的宿主目录。
-- `.env.example`：只配置宿主持久化目录路径。复制为 `.env` 后，填写已有的绝对路径。
-- `nginx.conf.example`：宝塔 Nginx 的 HTTPS 443 与 WSS 8081 模板，应用前替换域名及证书路径，并合并既有站点配置。
-- `start.sh`：备用前台启动器，执行 `sh deploy/linux/start.sh [HTTP_PORT] [WS_PORT]`；不自动填写配置、不迁移数据库、不后台启动。
+解压后保留 `backend/`、`frontend/`、`shared/`、`deploy/` 的相对位置。运行目录必须是 `backend/`；其中 `api/*.java` 的文件名用于接口发现，不能只保留 class 或将整个包改成单个 JAR。
 
-容器固定以 UID/GID `10001:10001` 运行。宿主数据目录必须预先建立并允许该 UID 读写；推荐目录权限 `700`、真实配置文件权限 `600`。不要把数据目录设为整个发布目录，或把同一数据库同时交给两套后端调度。
+先在 `backend/data/db.json` 配置实际数据库，在需要采集投递时配置 `backend/data/collector.json`。真实配置和数据库内容由部署人员单独迁移；发布包不含这些数据。运行账号必须能读取配置并写入整个 `backend/data/` 目录，配置文件推荐权限 `600`、数据目录推荐权限 `700`。
 
-从发布包根目录检查及启动：
+从发布包根目录前台运行：
 
 ```sh
-cp deploy/linux/.env.example deploy/linux/.env
-# 编辑 .env，准备独立数据目录和真实配置后执行：
-docker compose --env-file deploy/linux/.env -f deploy/linux/compose.yaml config --quiet
-docker compose --env-file deploy/linux/.env -f deploy/linux/compose.yaml up -d --build crawler
-docker compose --env-file deploy/linux/.env -f deploy/linux/compose.yaml ps
+java -version
+sh deploy/linux/start.sh
 ```
 
-Compose 不定义 MySQL 或 RabbitMQ。容器中的 `127.0.0.1` 是容器自身；连接宿主可使用 `host.docker.internal`（需要 Docker 20.10+ 的 `host-gateway` 支持），前提是数据库监听可达的私网/宿主桥接接口并授权相应来源。仅监听宿主回环的数据库不能通过此别名访问。
+默认 HTTP 为 `8080`、执行器 WebSocket 为 `8081`，可传入两个不同端口：
 
-官方参考：[Docker 构建上下文](https://docs.docker.com/build/concepts/context/)、[Compose 服务配置](https://docs.docker.com/reference/compose-file/services/)、[Temurin 官方镜像](https://hub.docker.com/_/eclipse-temurin)、[Nginx WebSocket 代理](https://nginx.org/en/docs/http/websocket.html)。
+```sh
+sh deploy/linux/start.sh 8080 8081
+```
+
+启动器先检查编译产物、前端和配置，再通过 `exec java` 前台运行。它不会生成真实配置、迁移数据库、创建后台进程或停止其他 Java 程序。使用 `http://服务器地址:8080/ui/` 打开管理台；APP 的服务端地址填写 `http://服务器地址:8080`，并确保手机能访问同一服务器的 `8081` 端口。
+
+需要开机启动和进程托管时，使用 `crawler.service.example`。先建立专用 `crawler` 用户及同名组，保证它能读取发布文件并读写数据目录；将模板复制为 `/etc/systemd/system/crawler.service`，按实际位置修改 `WorkingDirectory` 和 `ExecStart` 中的 Java 路径。模板使用 `/www/server/crawler/backend`、`/usr/bin/java`，以 UTF-8 和北京时间运行，日志交给 journal；60 秒内最多尝试启动 3 次，退出后等待 5 秒再试。
+
+```sh
+systemctl daemon-reload
+systemctl enable --now crawler.service
+systemctl status crawler.service --no-pager
+journalctl -u crawler.service -n 100 --no-pager
+```
+
+服务状态显示运行后，仍应检查 `/docs`、`/ui/` 和两个端口。已有采集任务的切换、数据库备份与回退步骤按完整部署说明执行，避免两套后端同时调度同一数据库。
+
+官方参考：[systemd 服务配置](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)、[systemd 启动频率限制](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)。

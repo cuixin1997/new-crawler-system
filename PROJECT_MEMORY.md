@@ -1030,3 +1030,12 @@ Worker读取403/404仅暂停对应队列并重建通道，继续其他队列；�
 docs/Linux宝塔部署.md说明目录、上传校验、私有配置权限、MySQL和已发布脚本迁移、现有MQ与手机数据边界、旧端先停与原设备状态恢复、首次回环改密、WSS和已有任务验收、诊断与回滚。MySQL客户端不支持TLS，应使用同机受控网络/私网/安全隧道；容器内127.0.0.1不是宿主，host.docker.internal也不能穿透仅回环监听的MySQL。代码回滚不等于schema、MQ和采集数据回滚。
 
 验证：干净已提交后端连同探针Java17编译通过（77个class）；打包白名单/ZIP路径/权限/归档与探针回环HTTP合成测试21项通过，当前后台只读探针READY。Compose YAML模型、Linux文件LF和shell语法/非法端口检查通过。本机无Docker或可用WSL Linux，不把这些称为docker build、compose config、nginx -t或云端实测；本轮不访问真实云端、不迁移数据、不安装APK、不重启当前服务或运行真实业务任务。原Task/Tasks/TaskChildren/事故测试、wrapper、用户PNG与15行事故记忆继续保留在提交和发布包之外。
+
+
+## 2026-11-03 用户改为直接 Java 部署
+
+用户明确不使用Docker或Nginx，此指令替代上一节的推荐部署方案。默认打包改为crawler-server-native-日期-提交号，只包含编译class、API源码名、前端dist、SDK和native启动/服务文件；Dockerfile、Compose、.env模板与Nginx配置继续保留仓库历史，但严格拒绝进入新发布包。RELEASE.json记录deploymentMode=native-java及HTTP8080/WS8081。服务端只需Java17与可达MySQL；管理台http://服务器IP:8080/ui/，手机服务端填写http://服务器IP:8080，Android现有清单允许HTTP。
+
+deploy/linux/start.sh保持前台exec Java，Ctrl+C停止；新增crawler.service.example以crawler专用账号、/www/server/crawler/backend工作目录运行，journal日志，Restart=always/5秒及60秒3次限制，覆盖App初始化异常退出码0的情况。docs/Linux宝塔部署.md和部署README已改为解压、配置backend/data/db.json、前台检查、systemd启停/开机自启、HTTP/WS端口验收的直接部署流程；明确明文链路用受控网络保护、先停旧实例、保留MySQL/MQ/手机数据及原任务状态，代码回滚不等于schema回滚。
+
+验证：native发布白名单/归档和Java HTTP探针共23项隔离测试通过（新增两层拒绝容器/反代文件），服务模板静态配置、LF和启动脚本语法检查通过。打包仍从已提交Git快照独立编译Java17并执行44项前端/SDK回归与生产构建，不混入原Task/Tasks/TaskChildren/事故测试、wrapper、PNG和15行事故记忆。未启动Linux服务、迁移数据库、重启本机后台或运行真实业务任务；目标Linux实机仍需按文档验收。

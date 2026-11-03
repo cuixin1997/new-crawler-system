@@ -18,6 +18,7 @@ import zipfile
 
 
 REPO = Path(__file__).resolve().parents[1]
+DEPLOY_FILES = {'start.sh', 'crawler.service.example', 'HealthCheck.java', 'README.md', '.gitattributes'}
 SOURCE_PATHS = [
     'backend/App.java', 'backend/api', 'backend/framework',
     'backend/data/db.example.json', 'backend/README.md', 'backend/examples/scripts',
@@ -70,7 +71,7 @@ def allowed_runtime_path(relative):
     if relative.name in {'db.json', 'collector.json', 'auth.json', 'auth.json.bak', 'backend.lock', 'zcode.json'}:
         return False
     if any(part.startswith('.') for part in parts):
-        return relative.as_posix() in {'deploy/linux/.env.example', 'deploy/linux/.gitattributes'}
+        return relative.as_posix() == 'deploy/linux/.gitattributes'
     if parts[:2] == ('backend', 'data'):
         return relative.as_posix() == 'backend/data/db.example.json'
     if parts[:2] == ('backend', 'out'):
@@ -81,8 +82,7 @@ def allowed_runtime_path(relative):
         return relative.suffix.lower() in {'.html', '.js', '.css', '.ttf', '.woff', '.woff2', '.png',
                                            '.svg', '.jpg', '.jpeg', '.gif', '.ico', '.wasm', '.json', '.map'}
     if parts[:2] == ('deploy', 'linux'):
-        return relative.name in {'Dockerfile', 'Dockerfile.dockerignore', 'compose.yaml', '.env.example',
-                                 'nginx.conf.example', 'start.sh', 'HealthCheck.java', 'README.md'}
+        return len(parts) == 3 and relative.name in DEPLOY_FILES
     if parts[0] == 'shared':
         return relative.name == 'script-sdk.json'
     return relative.as_posix() in {
@@ -94,8 +94,8 @@ def allowed_runtime_path(relative):
 def verify_payload(root):
     required = ['backend/out/App.class', 'backend/out/release/HealthCheck.class',
                 'backend/api/Site.java', 'backend/data/db.example.json', 'frontend/dist/index.html',
-                'deploy/linux/compose.yaml', 'deploy/linux/Dockerfile', 'deploy/linux/start.sh',
-                'deploy/linux/Dockerfile.dockerignore', 'docs/Linux宝塔部署.md', 'shared/script-sdk.json']
+                'deploy/linux/start.sh', 'deploy/linux/crawler.service.example',
+                'docs/Linux宝塔部署.md', 'shared/script-sdk.json']
     for name in required:
         if not (root / name).is_file():
             raise RuntimeError(f'Missing release file: {name}')
@@ -115,8 +115,12 @@ def verify_payload(root):
 
 
 def copy_payload(stage, output):
-    for name in ['backend/api', 'backend/framework', 'backend/out', 'frontend/dist', 'deploy/linux']:
+    for name in ['backend/api', 'backend/framework', 'backend/out', 'frontend/dist']:
         shutil.copytree(stage / name, output / name)
+    deploy = output / 'deploy/linux'
+    deploy.mkdir(parents=True)
+    for name in sorted(DEPLOY_FILES):
+        shutil.copy2(stage / 'deploy/linux' / name, deploy / name)
     for name in ['backend/App.java', 'backend/README.md', 'backend/data/db.example.json',
                  'shared/script-sdk.json', 'docs/Linux宝塔部署.md']:
         target = output / name
@@ -152,7 +156,7 @@ def write_archives(root, zip_path, tar_path):
 def build(source_ref, output_root):
     commit = run(['git', 'rev-parse', '--verify', f'{source_ref}^{{commit}}'], REPO, capture=True)
     now = datetime.now(timezone.utc)
-    name = f'crawler-server-{now:%Y%m%d}-{commit[:8]}'
+    name = f'crawler-server-native-{now:%Y%m%d}-{commit[:8]}'
     output_root = output_root.resolve()
     output = output_root / name
     zip_path, tar_path = output_root / f'{name}.zip', output_root / f'{name}.tar.gz'
@@ -187,21 +191,26 @@ def build(source_ref, output_root):
     copy_payload(stage, output)
     readme = ('# 爬虫系统服务端发布包\n\n'
               f'源码提交：`{commit}`。已包含 Java 17 class 与前端生产构建，无需服务器安装 Node.js。\n\n'
-              '完整步骤见 [Linux／宝塔部署文档](docs/Linux宝塔部署.md)。推荐 Docker + 宝塔 Nginx；'
-              '先准备独立持久化配置和数据库，再启动单个服务。包内没有真实口令、任务数据、已发布脚本或 APK。\n\n'
+              '完整步骤见 [Linux／宝塔部署文档](docs/Linux宝塔部署.md)。直接运行 Java，无需容器或反向代理。'
+              '先填写 backend/data/db.json 并确认数据库可达，在包根执行 `sh deploy/linux/start.sh 8080 8081`。'
+              '管理台为 `http://服务器IP:8080/ui/`，手机服务器地址为 `http://服务器IP:8080`。\n\n'
+              '开机自启和停止方法见部署文档及 `deploy/linux/crawler.service.example`。'
+              '包内没有真实口令、任务数据、已发布脚本或 APK。\n\n'
               '上传前可用包旁 `.sha256` 校验压缩包；解压后在本目录执行 `sha256sum -c SHA256SUMS`。'
               '不要删除 backend/api/*.java，直接 Java 启动时工作目录必须为 backend。\n')
     (output / 'README.md').write_text(readme, encoding='utf-8', newline='\n')
     manifest = {
         'name': name, 'sourceCommit': commit, 'sourceSelection': 'committed Git snapshot only',
-        'builtAtUtc': now.isoformat(), 'javaTarget': 17,
+        'builtAtUtc': now.isoformat(), 'javaTarget': 17, 'deploymentMode': 'native-java',
+        'httpPort': 8080, 'webSocketPort': 8081,
         'javaCompiler': run(['javac', '-version'], REPO, capture=True),
         'nodeVersion': run(['node', '--version'], REPO, capture=True),
         'frontendLockSha256': sha256(stage / 'frontend/package-lock.json'),
         'regression': '44 parser/editor/SDK checks passed',
-        'validationBoundary': 'Windows build; Linux shell syntax checked if Bash available; no Docker or cloud runtime test',
+        'validationBoundary': 'Windows build; Linux shell syntax checked if Bash available; no Linux cloud runtime test',
         'excluded': ['runtime credentials/configuration', 'database/message data', 'uncommitted edits',
-                     'Android APKs', 'node_modules', 'local MCP configuration', 'logs'],
+                     'Android APKs', 'node_modules', 'local MCP configuration', 'logs',
+                     'container and reverse-proxy deployment files'],
     }
     (output / 'RELEASE.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
     files = verify_payload(output)
