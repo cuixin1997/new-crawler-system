@@ -1,0 +1,43 @@
+name: crawler-platform
+
+services:
+  crawler:
+    build:
+      context: ../..
+      dockerfile: deploy/linux/Dockerfile
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    working_dir: /opt/crawler/backend
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:18081:8081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - type: bind
+        source: ${CRAWLER_DATA_DIR:?Set an existing absolute CRAWLER_DATA_DIR in deploy/linux/.env}
+        target: /opt/crawler/backend/data
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "java", "-cp", "out", "release.HealthCheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

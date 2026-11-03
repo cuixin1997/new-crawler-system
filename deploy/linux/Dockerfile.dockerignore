@@ -1,0 +1,19 @@
+# Paths are relative to the release root (the Docker build context).
+# Do not send configuration, logs, Git history, APKs or local tools to the daemon.
+**
+!backend
+!backend/out
+!backend/out/App.class
+!backend/out/framework
+!backend/out/framework/*.class
+!backend/out/api
+!backend/out/api/*.class
+!backend/out/release
+!backend/out/release/HealthCheck.class
+!backend/api
+!backend/api/*.java
+!frontend
+!frontend/dist
+!frontend/dist/**
+!shared
+!shared/script-sdk.json

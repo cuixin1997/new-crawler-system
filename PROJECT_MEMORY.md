@@ -1019,3 +1019,14 @@ Worker读取403/404仅暂停对应队列并重建通道，继续其他队列；�
 验证：独立发布目录以HEAD前端/SDK/示例为基线，只覆盖本轮文件，排除本地Tasks.jsx等无关修改；44项命令编辑、Python转换及SDK契约回归通过，包含CPython AST、合成求值顺序/短路、旧草稿和非法参数。production build通过，仅既有大块提示。浏览器隔离页不导入平台API，验证截图函数11处原始表达式均结构化、嵌套表单、双错误逐个恢复、有效兄弟修改保留、测试稿保存刷新与旧列表升级；1280视口中320像素参数列无输入横向越界。截图和构建证据仅在忽略目录backend/out/python-parser-20261103，临时页面在frontend/out/python-command-qa。
 
 本次仅更新前端静态资源，不改后端Java/APP/伴生模块或发布业务脚本，不新建、重置或运行真实任务。原Task/Tasks/TaskChildren/事故测试、wrapper、用户PNG及15行事故记忆保留，不混入本次提交。正式资源更新后的HTTP与进程状态以本轮部署核验结果为准。
+
+
+## 2026-11-03 Linux / 宝塔服务端发布包
+
+用户要求编译打包服务端发布版本并提供部署文档。新增tools/build_server_release.py：从固定Git提交的白名单源码独立构建，Java用--release 17，前端复用并检查现有锁文件依赖后运行44项回归和production build；输出releases/crawler-server-日期-提交号目录、ZIP/TAR.GZ、RELEASE.json、内部SHA256SUMS及压缩包校验值。未提交的Task/Tasks/TaskChildren等现有工作不进入包，真实db/collector/auth、锁、日志、根zcode、APKs、node_modules与数据库/MQ数据均排除。api/*.java必须保留用于接口发现，启动cwd仍为backend，UI保持../frontend/dist；SDK与技能已内嵌class，shared作为维护契约随包保留。
+
+推荐部署资产为deploy/linux：Java容器内部8080/8081不变，宿主只映射127.0.0.1:18080/18081，宿主宝塔Nginx分别以443与8081提供TLS。这样保持现有APP从HTTPS主机名和后台公告8081生成WSS的契约，无需改后端或安卓协议。Compose只定义crawler，固定项目crawler-platform、UID/GID10001，独立CRAWLER_DATA_DIR绑定可写data，镜像根只读；不定义或重建MySQL/RabbitMQ。Dockerfile专用ignore限制构建上下文，不发送真实配置。HealthCheck为标准JDK HTTP探针，检查docs、已构建UI和主JS，不初始化App或访问数据库。start.sh为备用前台启动器，不承担Docker的双TLS拓扑。
+
+docs/Linux宝塔部署.md说明目录、上传校验、私有配置权限、MySQL和已发布脚本迁移、现有MQ与手机数据边界、旧端先停与原设备状态恢复、首次回环改密、WSS和已有任务验收、诊断与回滚。MySQL客户端不支持TLS，应使用同机受控网络/私网/安全隧道；容器内127.0.0.1不是宿主，host.docker.internal也不能穿透仅回环监听的MySQL。代码回滚不等于schema、MQ和采集数据回滚。
+
+验证：干净已提交后端连同探针Java17编译通过（77个class）；打包白名单/ZIP路径/权限/归档与探针回环HTTP合成测试21项通过，当前后台只读探针READY。Compose YAML模型、Linux文件LF和shell语法/非法端口检查通过。本机无Docker或可用WSL Linux，不把这些称为docker build、compose config、nginx -t或云端实测；本轮不访问真实云端、不迁移数据、不安装APK、不重启当前服务或运行真实业务任务。原Task/Tasks/TaskChildren/事故测试、wrapper、用户PNG与15行事故记忆继续保留在提交和发布包之外。
