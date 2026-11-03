@@ -77,3 +77,42 @@ test('initialization and page helpers use their correct receiver; malformed or o
   const state = pythonToWorkspace(source, 'Demo.run').workspace; state.blocks.blocks.push({ type: 'py_pass' });
   assert.throws(() => workspaceToList(state), /未连接/);
 });
+
+test('Python operations have specific row titles and nested condition and return labels', () => {
+  const source = 'def demo(task):\n    """说明"""\n    details = []\n    details.append("item")\n    value = summary.get("key", None)\n    if task.timeout_reached():\n        return ";".join(details)\n';
+  const items = workspaceToList(pythonToWorkspace(source, 'demo').workspace);
+  assert.equal(describeCommand(items[0].block).title, '函数说明');
+  assert.equal(describeCommand(items[2].block).title, '追加元素');
+  assert.equal(describeCommand(items[3].block).title, '设置变量 · 读取键值');
+  assert.equal(describeCommand(items[4].block).title, '条件判断 · 任务已超时');
+  assert.equal(describeCommand(items[4].branches.DO[0].block).title, '结束函数并返回 · 连接文本');
+  const reread = workspaceToList(pythonToWorkspace(`def demo(task):\n${code(items).split('\n').map((line) => line ? `    ${line}` : '').join('\n')}`, 'demo').workspace);
+  assert.equal(describeCommand(reread[4].block).title, '条件判断 · 任务已超时');
+});
+
+test('generic calls and function descriptions can be inserted and arguments edited without losing order', () => {
+  const block = createCommand('py_call'), call = inputBlock(block, 'VALUE');
+  call.fields = { COUNT: 2, KIND0: 'keyword', NAME0: 'y', KIND1: 'keyword', NAME1: 'x' };
+  setInput(call, 'CALLEE', rawExpression('ui.tap'));
+  setInput(call, 'ARG0', rawExpression('first()'));
+  setInput(call, 'ARG1', expressionBlock('number', '20'));
+  const items = editList([], { type: 'insert', block }).items;
+  assert.equal(code(items), 'ui.tap(y=first(), x=20)\n');
+  const saved = workspaceToList(JSON.parse(JSON.stringify(listToWorkspace(items))));
+  assert.equal(code(saved), code(items));
+  assert.match(code(editList([], { type: 'insert', block: createCommand('py_docstring') }).items), /函数说明/);
+});
+
+test('edited call arguments reject Python-invalid ordering and duplicate keyword names', () => {
+  for (const kinds of [['keyword', 'positional'], ['kwstar', 'positional'], ['kwstar', 'star'], ['keyword', 'keyword']]) {
+    const block = createCommand('py_call'), call = inputBlock(block, 'VALUE');
+    call.fields = { COUNT: 2, KIND0: kinds[0], NAME0: 'x', KIND1: kinds[1], NAME1: 'x' };
+    setInput(call, 'ARG0', rawExpression('first'));
+    setInput(call, 'ARG1', rawExpression('second'));
+    assert.throws(() => code(editList([], { type: 'insert', block }).items), /参数|展开/);
+  }
+  const source = 'def demo(task):\n    work(x=1, *items, **options, y=2)\n';
+  const items = workspaceToList(pythonToWorkspace(source, 'demo').workspace);
+  execFileSync('python', ['-X', 'utf8', '-c', 'import sys; compile(sys.stdin.read(),"generated","exec")'],
+    { input: `def demo(task):\n    ${code(items)}` });
+});

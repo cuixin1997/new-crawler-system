@@ -19,6 +19,18 @@ function sameAst(before, after) {
     { input: JSON.stringify([before, after]), encoding: 'utf8' });
 }
 
+function allBlocks(workspace) {
+  const result = [];
+  function visit(block) {
+    if (!block) return;
+    result.push(block);
+    for (const link of Object.values(block.inputs || {})) visit(link.block || link.shadow);
+    visit(block.next?.block || block.next?.shadow);
+  }
+  workspace.blocks.blocks.forEach(visit);
+  return result;
+}
+
 test('functions are edited independently and surrounding imports/classes/entry stay exact', () => {
   const source = wrap('self.log("开始")\nreturn {"ok": True}');
   const result = roundtrip(source);
@@ -117,4 +129,151 @@ test('existing repository scripts either roundtrip supported functions or clearl
   for (const target of listPythonTargets(source)) {
     sameAst(source, roundtrip(source, target.id).code);
   }
+});
+
+test('the screenshot helper has structured documentation and common Python operations without changing its AST', () => {
+  const source = readFileSync(new URL('../../backend/examples/scripts/xhs_sofa/services/capture.py', import.meta.url), 'utf8');
+  const converted = roundtrip(source, 'describe_primary_failure');
+  const blocks = allBlocks(converted.workspace);
+  assert(blocks.some((block) => block.type === 'py_docstring'));
+  assert(blocks.some((block) => block.type === 'py_call'));
+  assert(blocks.some((block) => block.type === 'py_subscript'));
+  assert(blocks.some((block) => block.type === 'py_compare'));
+  assert(blocks.some((block) => block.type === 'py_unary'));
+  for (const block of blocks.filter((item) => item.type === 'py_expression')) {
+    assert.equal(typeof block.fields.REASON, 'string');
+    assert(block.fields.REASON.trim(), 'a preserved expression needs a readable explanation');
+  }
+  sameAst(source, converted.code);
+});
+
+test('dictionary, list, aliases, custom helpers and chained calls retain structured arguments', () => {
+  const source = wrap('ui = self.ui\nresult = ui.tap(1, 2)\nitems = summary.get("items", []).copy()\nitems.append(custom(result))\nreturn "；".join(items).strip()');
+  const converted = roundtrip(source);
+  const blocks = allBlocks(converted.workspace);
+  assert(blocks.filter((block) => block.type === 'py_call').length >= 7);
+  assert(blocks.filter((block) => block.type === 'py_member').length >= 5);
+  assert(!blocks.some((block) => block.type === 'py_expression'));
+  sameAst(source, converted.code);
+});
+
+test('SDK calls nested in builtins and conditions remain visible in expression trees', () => {
+  const source = wrap('if not bool(self.timeout_reached()):\n    self.log(str(self.remaining_seconds()))\nreturn bool(self.ui.find_all({"text": "target"}))');
+  const converted = roundtrip(source);
+  const types = allBlocks(converted.workspace).map((block) => block.type);
+  for (const type of ['py_call', 'py_unary', 'sdk_task_timeout_reached', 'sdk_task_remaining_seconds', 'sdk_ui_find_all']) {
+    assert(types.includes(type), `missing nested ${type}`);
+  }
+  sameAst(source, converted.code);
+});
+
+test('keyword order and argument expansion preserve side effects and call results', () => {
+  const source = 'def demo(self):\n'
+    + '    first = self.ui.tap(y=mark("y"), x=mark("x"))\n'
+    + '    second = invoke(mark("pos"), *mark("star", [2]), label=mark("keyword"), **mark("mapping", {"tail": 3}))\n'
+    + '    third = invoke(label=mark("keyword_before_star"), *mark("later_star", [4]))\n'
+    + '    return (first, second, third)\n';
+  const converted = roundtrip(source, 'demo');
+  sameAst(source, converted.code);
+  assert(allBlocks(converted.workspace).filter((block) => block.type === 'py_call').length >= 10);
+  const verify = String.raw`import json,sys,types
+a,b=json.load(sys.stdin)
+out=[]
+for code in [a,b]:
+    events=[]
+    def mark(label,value=None):
+        events.append(label)
+        return label if value is None else value
+    def invoke(*args,**kwargs): return [list(args),list(kwargs.items())]
+    receiver=types.SimpleNamespace(ui=types.SimpleNamespace(tap=lambda **kwargs:list(kwargs.items())))
+    scope={"mark":mark,"invoke":invoke};exec(code,scope)
+    out.append([scope["demo"](receiver),events])
+assert out[0]==out[1],out
+assert out[0][1][:2]==["y","x"],out
+assert out[0][1][-2:]==["later_star","keyword_before_star"],out`;
+  execFileSync('python', ['-X', 'utf8', '-c', verify], { input: JSON.stringify([source, converted.code]) });
+});
+
+test('arithmetic, membership and logical operations preserve precedence and short circuiting', () => {
+  const source = 'def demo():\n'
+    + '    value = (mark("left", 2) + mark("right", 3)) * 4\n'
+    + '    condition = mark("false", False) and mark("never", True)\n'
+    + '    condition = condition or mark("fallback", True)\n'
+    + '    member = 2 in [1, 2]\n'
+    + '    inverse = not False\n'
+    + '    negative = -(2 ** 2)\n'
+    + '    return (value, condition, member, inverse, negative)\n';
+  const converted = roundtrip(source, 'demo');
+  sameAst(source, converted.code);
+  const types = allBlocks(converted.workspace).map((block) => block.type);
+  for (const type of ['py_binary', 'py_logic', 'py_compare', 'py_unary']) assert(types.includes(type));
+  const verify = String.raw`import json,sys
+a,b=json.load(sys.stdin)
+out=[]
+for code in [a,b]:
+    events=[]
+    def mark(label,value): events.append(label);return value
+    scope={"mark":mark};exec(code,scope);out.append([scope["demo"](),events])
+assert out[0]==out[1],out
+assert "never" not in out[0][1],out`;
+  execFileSync('python', ['-X', 'utf8', '-c', verify], { input: JSON.stringify([source, converted.code]) });
+});
+
+test('single-line docstrings preserve raw escapes and are not treated as executable calls', () => {
+  for (const literal of ['"""说明：dictionary.get / list.append。"""', "'''quotes and \\\\ path'''", 'r"""raw \\n stays literal"""']) {
+    const source = wrap(`${literal}\nreturn 1`);
+    const converted = roundtrip(source);
+    assert(allBlocks(converted.workspace).some((block) => block.type === 'py_docstring'));
+    sameAst(source, converted.code);
+  }
+});
+
+test('comparison chains and grouped boolean operators retain their Python AST', () => {
+  const source = wrap('comparison = first() < middle() < last()\ncombined = first() and middle() and last()\ngrouped = (first() and middle()) and last()\nreturn (comparison, combined, grouped)');
+  const converted = roundtrip(source);
+  sameAst(source, converted.code);
+});
+
+test('explicit groups around boolean and comparison chains survive nested operations', () => {
+  for (const expression of ['(a or b or c) and d', '(a < b < c) == d']) {
+    const source = wrap(`return ${expression}`);
+    const converted = roundtrip(source);
+    assert(allBlocks(converted.workspace).some((block) => block.type === 'py_group'));
+    sameAst(source, converted.code);
+    let repeated = converted.code;
+    for (let index = 0; index < 5; index++) {
+      const next = roundtrip(repeated).code;
+      assert.equal(next, repeated, 're-reading must not accumulate parentheses');
+      repeated = next;
+    }
+  }
+});
+
+test('a UI-created binary operation keeps a raw boolean operand grouped', () => {
+  const state = { blocks: { blocks: [{ type: 'py_start', inputs: { DO: { block: {
+    type: 'py_execute', inputs: { VALUE: { block: {
+      type: 'py_binary', fields: { OP: '*' }, inputs: {
+        A: { block: { type: 'py_expression', fields: { CODE: 'a or b' } } },
+        B: { block: { type: 'py_expression', fields: { CODE: 'c' } } },
+      },
+    } } },
+  } } } }] } };
+  const generated = workspaceToPython(listToWorkspace(workspaceToList(state))).trim();
+  sameAst(wrap('(a or b) * c'), wrap(generated));
+  execFileSync('python', ['-X', 'utf8', '-c', 'import sys; assert eval(sys.stdin.read(), {"a":2,"b":3,"c":4}) == 8'], { input: generated });
+});
+
+test('parenthesized generator and lambda call operands stay valid Python', () => {
+  for (const expression of ['sum((x for x in values))', '(lambda x: x + 1)(2)', 'apply(callback=lambda x: x)']) {
+    const source = wrap(`return ${expression}`);
+    sameAst(source, roundtrip(source).code);
+  }
+});
+
+test('legacy raw expressions stay loadable after structured expression support is added', () => {
+  const legacy = { blocks: { languageVersion: 0, blocks: [{ type: 'py_start', inputs: { DO: { block: {
+    type: 'py_execute', inputs: { VALUE: { block: { type: 'py_expression', fields: { CODE: 'summary.get("items", [])' } } } },
+  } } } }] } };
+  const saved = listToWorkspace(workspaceToList(JSON.parse(JSON.stringify(legacy))));
+  assert.equal(workspaceToPython(saved), 'summary.get("items", [])\n');
 });

@@ -1,44 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { parameterLabels } from './scriptCommandLabels.js';
-import { describeCommand, expressionBlock, expressionDraft, inputBlock, setInput, defaultValue, branchKeys } from './scriptCommandList.js';
-
-const modes = [['text', '文本'], ['number', '数字'], ['boolean', '是 / 否'], ['none', '空值'], ['expression', '变量 / 表达式']];
-
-function ValueField({ label, block, optional, fallback, description, disabled, onChange }) {
-  const present = !!block;
-  const initial = expressionDraft(block || fallback);
-  const [draft, setDraft] = useState(initial);
-  const [error, setError] = useState('');
-  const change = (next) => {
-    setDraft(next);
-    try { onChange(expressionBlock(next.mode, next.value)); setError(''); }
-    catch (failure) { setError(failure.message); onChange(null, failure.message); }
-  };
-  return <Box sx={{ py: 0.5 }}>
-    {optional && <FormControlLabel sx={{ m: 0, mb: 0.5 }} control={<Checkbox size="small" checked={present} disabled={disabled}
-      onChange={(_, checked) => {
-        if (!checked) { setDraft(expressionDraft(block || fallback)); setError(''); onChange(undefined); return; }
-        try { onChange(expressionBlock(draft.mode, draft.value)); setError(''); }
-        catch (failure) { setError(failure.message); onChange(null, failure.message); }
-      }} />}
-      label={<Typography variant="caption">设置{label}（不勾选则使用默认值）</Typography>} />}
-    <Box sx={{ display: 'flex', gap: 0.7 }}>
-      <TextField select size="small" label="值类型" value={draft.mode} disabled={disabled || (optional && !present)} sx={{ width: 112, flexShrink: 0 }}
-        onChange={(event) => change({ mode: event.target.value, value: event.target.value === 'boolean' ? 'True' : event.target.value === 'number' ? '1' : draft.value })}>
-        {modes.map(([id, title]) => <MenuItem key={id} value={id}>{title}</MenuItem>)}
-      </TextField>
-      <TextField size="small" fullWidth label={label} value={draft.mode === 'none' ? 'None' : draft.value}
-        select={draft.mode === 'boolean'} disabled={disabled || draft.mode === 'none' || (optional && !present)} error={!!error}
-        onChange={(event) => change({ ...draft, value: event.target.value })}>
-        {draft.mode === 'boolean' ? [<MenuItem key="True" value="True">是（True）</MenuItem>, <MenuItem key="False" value="False">否（False）</MenuItem>] : null}
-      </TextField>
-    </Box>
-    <Typography variant="caption" sx={{ display: 'block', mt: 0.4, lineHeight: 1.5, overflowWrap: 'anywhere' }} color={error ? 'error' : 'text.secondary'}>
-      {error || description || (draft.mode === 'text' ? '直接填写文字，无需引号。' : draft.mode === 'expression' ? '填写 Python 变量或一行表达式。' : '')}
-    </Typography>
-  </Box>;
-}
+import { describeCommand, inputBlock, setInput, defaultValue, branchKeys } from './scriptCommandList.js';
+import ScriptExpressionField from './ScriptExpressionField.jsx';
 
 export default function ScriptCommandForm({ initial, existing, readOnly, onAccept, onCancel, registerFlush, onError }) {
   const [block, setBlock] = useState(() => structuredClone(initial));
@@ -70,7 +34,7 @@ export default function ScriptCommandForm({ initial, existing, readOnly, onAccep
     select={!!options} onChange={(event) => change((next) => { next.fields ||= {}; next.fields[key] = event.target.value; })}>
     {options?.map((option) => <MenuItem key={option} value={option}>{option}</MenuItem>)}
   </TextField>;
-  const value = (key, label, optional = false, fallback, description, owner = false) => <ValueField key={`${command?.id || block.type}-${key}`} label={label}
+  const value = (key, label, optional = false, fallback, description, owner = false) => <ScriptExpressionField key={`${command?.id || block.type}-${key}`} label={label}
     block={inputBlock(owner ? call : block, key)} optional={optional} fallback={fallback} description={description} disabled={readOnly}
     onChange={(nextValue, failure) => change((next) => { if (!failure) setInput(owner ? describeCommand(next).call : next, key, nextValue); }, key, failure)} />;
   return <Box sx={{ p: 1.5, minWidth: 0 }}>

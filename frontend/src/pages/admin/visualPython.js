@@ -12,7 +12,7 @@ const children = (node) => { const out = []; for (let child = node.firstChild; c
 const text = (source, node) => source.slice(node.from, node.to);
 const identifier = /^[A-Za-z_]\w*$/;
 const keywords = new Set('False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield'.split(' '));
-const nameValid = (value) => identifier.test(value) && !keywords.has(value);
+const nameValid = (value) => typeof value === 'string' && identifier.test(value) && !keywords.has(value);
 function fail(message) { throw new Error(message); }
 function checkedTree(source) {
   const tree = parser.parse(source);
@@ -79,8 +79,12 @@ export function listPythonTargets(source) {
   return targets;
 }
 
-const expr = (value) => ({ type: 'py_expression', fields: { CODE: value } });
+const expr = (value, reason = '此表达式暂未提供专用编辑表单，已保留 Python 原文。') => ({ type: 'py_expression', fields: { CODE: value, REASON: reason } });
 const input = (block) => ({ block });
+const compareOps = new Set(['==', '!=', '<', '<=', '>', '>=', 'in', 'not in', 'is', 'is not']);
+const binaryOps = new Set(['+', '-', '*', '/', '//', '%', '**', '@', '<<', '>>', '&', '|', '^']);
+const unaryOps = new Set(['not', '+', '-', '~']);
+const binaryOperator = (source, node) => children(node).slice(1, -1).map((part) => text(source, part)).join(' ');
 function chain(blocks) {
   const items = blocks.filter(Boolean);
   for (let i = 0; i < items.length - 1; i++) items[i].next = input(items[i + 1]);
@@ -88,12 +92,17 @@ function chain(blocks) {
 }
 function commandForCall(value) {
   const match = value.match(/^(self\.task|self|task|ctx)(?:\.(ui|hook|app|vision|tasks))?\.(\w+)$/);
-  if (!match) return null;
+  if (!match || (match[1] === 'ctx' && match[2])) return null;
   const group = match[1] === 'ctx' ? 'init' : match[2] || 'task';
   const command = VISUAL_COMMANDS.find((item) => item.group === group && item.name === match[3]);
   return command ? { command, receiver: match[1] } : null;
 }
 function expressionState(source, node) {
+  const original = text(source, node);
+  if (node.name === 'String' && /^(?:[rRuU]{0,2})(?:"""|''')/.test(original)) {
+    if (/[\r\n]/.test(original)) fail('多行文档说明请在 Python 代码视图编辑，避免修改字符串中的原有缩进。源码已保留。');
+    return { type: 'py_docstring', fields: { CODE: original } };
+  }
   const code = expressionCode(text(source, node));
   if (node.name === 'String' && /^("[^"\\]*"|'[^'\\]*')$/.test(code)) return { type: 'py_string', fields: { TEXT: code.slice(1, -1) } };
   if (node.name === 'Number' && /^\d+(?:\.\d+)?$/.test(code) && Number.isSafeInteger(Number(code))) return { type: 'py_number', fields: { NUM: Number(code) } };
@@ -101,34 +110,85 @@ function expressionState(source, node) {
   if (code === 'None') return { type: 'py_none' };
   if (node.name === 'VariableName' && nameValid(code)) return { type: 'py_variable', fields: { NAME: code } };
   if (node.name === 'DictionaryExpression' || node.name === 'ArrayExpression') return { type: node.name === 'ArrayExpression' ? 'py_list' : 'py_dict', fields: { CODE: code } };
+  if (node.name === 'ParenthesizedExpression') {
+    const parts = children(node);
+    if (parts.length === 3) {
+      try { expressionCode(text(source, parts[1])); }
+      catch { return expr(code, '括号中的生成器或特殊表达式暂按 Python 原文保留。'); }
+      return { type: 'py_group', inputs: { VALUE: input(expressionState(source, parts[1])) } };
+    }
+  }
   if (node.name === 'CallExpression') {
     const parts = children(node), match = commandForCall(text(source, parts[0]));
+    const args = children(parts.find((part) => part.name === 'ArgList')).slice(1, -1);
+    const segments = []; let segment = [];
+    for (const arg of args) { if (arg.name === ',') { segments.push(segment); segment = []; } else segment.push(arg); }
+    if (segment.length) segments.push(segment);
     if (match?.command.kind === 'method') {
-      const args = children(parts.find((part) => part.name === 'ArgList')).slice(1, -1);
-      const segments = []; let segment = [];
-      for (const arg of args) { if (arg.name === ',') { segments.push(segment); segment = []; } else segment.push(arg); }
-      if (segment.length) segments.push(segment);
       const state = { type: sdkBlockType(match.command), fields: { RECEIVER: match.receiver }, inputs: {} };
-      let position = 0; const used = new Set();
+      let position = 0, compatible = true; const used = new Set();
       for (const nodes of segments) {
         let index, valueNode;
         if (nodes.length === 3 && nodes[1].name === 'AssignOp' && text(source, nodes[1]) === '=') {
           index = match.command.parameters.findIndex((parameter) => parameter.name === text(source, nodes[0])); valueNode = nodes[2];
         } else if (nodes.length === 1 && nodes[0].name !== '*') { index = position++; valueNode = nodes[0]; }
-        else return expr(code);
+        else { compatible = false; break; }
         if (index < 0 || index >= match.command.parameters.length || used.has(index)
-          || (used.size && index < Math.max(...used))) return expr(code);
+          || (used.size && index < Math.max(...used))) { compatible = false; break; }
+        if (valueNode.name === 'ComprehensionExpression') { compatible = false; break; }
         used.add(index); state.inputs[`ARG${index}`] = input(expressionState(source, valueNode));
       }
       // Omitted arguments must stay omitted, including optional arguments with observable defaults.
-      return state;
+      if (compatible) return state;
     }
+    const state = { type: 'py_call', fields: { COUNT: segments.length }, inputs: { CALLEE: input(expressionState(source, parts[0])) } };
+    for (let index = 0; index < segments.length; index++) {
+      const nodes = segments[index]; let kind = 'positional', valueNode;
+      if (nodes.length === 3 && nodes[1].name === 'AssignOp' && text(source, nodes[1]) === '=') {
+        kind = 'keyword'; state.fields[`NAME${index}`] = text(source, nodes[0]); valueNode = nodes[2];
+      } else if (nodes.length === 2 && ['*', '**'].includes(nodes[0].name)) {
+        kind = nodes[0].name === '*' ? 'star' : 'kwstar'; valueNode = nodes[1];
+      } else if (nodes.length === 1) valueNode = nodes[0];
+      else return expr(code, '此调用包含暂未支持的参数写法，已按原顺序保留 Python 原文。');
+      if (valueNode.name === 'ComprehensionExpression') return expr(code, '生成器参数暂按 Python 原文保留，避免改变求值方式。');
+      state.fields[`KIND${index}`] = kind;
+      state.inputs[`ARG${index}`] = input(expressionState(source, valueNode));
+    }
+    return state;
   }
   if (node.name === 'MemberExpression') {
     const match = commandForCall(code);
     if (match?.command.kind === 'property') return { type: sdkBlockType(match.command), fields: { RECEIVER: match.receiver } };
+    const parts = children(node);
+    if (parts.length === 3 && parts[1].name === '.' && nameValid(text(source, parts[2])))
+      return { type: 'py_member', fields: { NAME: text(source, parts[2]) }, inputs: { OBJECT: input(expressionState(source, parts[0])) } };
+    if (parts.length === 4 && parts[1].name === '[' && parts[3].name === ']')
+      return { type: 'py_subscript', inputs: { OBJECT: input(expressionState(source, parts[0])), INDEX: input(expressionState(source, parts[2])) } };
+    return expr(code, '切片或多维下标暂按 Python 原文保留。');
+  }
+  if (node.name === 'UnaryExpression') {
+    const parts = children(node), op = text(source, parts[0]);
+    if (parts.length === 2 && unaryOps.has(op)) return { type: 'py_unary', fields: { OP: op }, inputs: { VALUE: input(expressionState(source, parts[1])) } };
+  }
+  if (node.name === 'BinaryExpression') {
+    const parts = children(node), op = binaryOperator(source, node), left = parts[0], right = parts.at(-1);
+    const comparisonChain = compareOps.has(op) && left.name === 'BinaryExpression' && compareOps.has(binaryOperator(source, left));
+    const booleanChain = ['and', 'or'].includes(op) && [left, right].some((part) => part.name === 'BinaryExpression' && binaryOperator(source, part) === op);
+    if (comparisonChain || booleanChain) return expr(code, '连续比较或连续逻辑运算暂保留原文，确保求值顺序和分组保持一致。');
+    const type = compareOps.has(op) ? 'py_compare' : ['and', 'or'].includes(op) ? 'py_logic' : binaryOps.has(op) ? 'py_binary' : null;
+    if (type) return { type, fields: { OP: op }, inputs: { A: input(expressionState(source, left)), B: input(expressionState(source, right)) } };
+  }
+  if (node.name === 'ConditionalExpression') {
+    const parts = children(node);
+    if (parts.length === 5 && parts[1].name === 'if' && parts[3].name === 'else') return { type: 'py_conditional', inputs: {
+      THEN: input(expressionState(source, parts[0])), TEST: input(expressionState(source, parts[2])), ELSE: input(expressionState(source, parts[4])) } };
   }
   return expr(code);
+}
+
+export function parsePythonExpression(code) {
+  const source = expressionCode(code), statement = children(checkedTree(source))[0];
+  return expressionState(source, statement.firstChild);
 }
 
 function statements(source, body, loopDepth = 0) {
@@ -201,6 +261,7 @@ export function pythonToWorkspace(source, targetId) {
 }
 
 const coreTypes = new Set(['py_start', 'py_expression', 'py_string', 'py_number', 'py_boolean', 'py_none', 'py_variable', 'py_param', 'py_compare', 'py_logic',
+  'py_call', 'py_member', 'py_subscript', 'py_unary', 'py_binary', 'py_conditional', 'py_docstring', 'py_group',
   'py_list', 'py_dict', 'py_execute', 'py_assign', 'py_update', 'py_if', 'py_for', 'py_while', 'py_return', 'py_raise', 'py_try', 'py_comment', 'py_pass', 'py_break', 'py_continue']);
 export function validateWorkspace(state) {
   const blocks = state?.blocks?.blocks;
@@ -244,11 +305,52 @@ export function workspaceToPython(state) {
       });
       const namedOnly = command.group === 'tasks' && ['upload', 'upload_capture'].includes(command.name);
       let last = supplied.findLastIndex((arg) => arg.present || !arg.parameter.label.includes('='));
-      const args = supplied.slice(0, last + 1).map((arg) => namedOnly && arg.index > 0 ? `${arg.parameter.name}=${arg.code}` : arg.code);
+      const args = supplied.slice(0, last + 1).map((arg) => namedOnly && arg.index > 0 ? `${arg.parameter.name}=${operand(arg.code)}` : operand(arg.code));
       return `${callee}(${args.join(', ')})`;
     }
     switch (block.type) {
       case 'py_expression': return expressionCode(fields.CODE);
+      case 'py_docstring': {
+        const code = expressionCode(fields.CODE);
+        if (!/^(?:[rRuU]{0,2})(?:"""|''')/.test(code) || children(checkedTree(code))[0]?.firstChild?.name !== 'String') fail('函数说明须为单行三引号字符串。');
+        return code;
+      }
+      case 'py_call': {
+        const count = Number(fields.COUNT);
+        if (!Number.isInteger(count) || count < 0 || count > 1000) fail('调用参数数量无效。');
+        let hasKeyword = false, hasKeywordExpansion = false;
+        const keywordNames = new Set();
+        const args = Array.from({ length: count }, (_, index) => {
+          const kind = fields[`KIND${index}`], code = operand(value(block, `ARG${index}`));
+          if (kind === 'positional') {
+            if (hasKeyword || hasKeywordExpansion) fail('位置参数必须放在关键字参数和 **展开之前。');
+            return code;
+          }
+          if (kind === 'keyword') {
+            const name = fields[`NAME${index}`];
+            if (!nameValid(name)) fail('关键字参数名无效。');
+            if (keywordNames.has(name)) fail(`关键字参数 ${name} 重复。`);
+            keywordNames.add(name); hasKeyword = true;
+            return `${name}=${code}`;
+          }
+          if (kind === 'star') {
+            if (hasKeywordExpansion) fail('*展开必须放在 **展开之前。');
+            return `*${code}`;
+          }
+          if (kind === 'kwstar') { hasKeywordExpansion = true; return `**${code}`; }
+          fail('调用参数类型无效。');
+        });
+        return expressionCode(`${postfix(value(block, 'CALLEE'))}(${args.join(', ')})`);
+      }
+      case 'py_member': if (!nameValid(fields.NAME)) fail('属性名称无效。'); return `${postfix(value(block, 'OBJECT'))}.${fields.NAME}`;
+      case 'py_subscript': return `${postfix(value(block, 'OBJECT'))}[${operand(value(block, 'INDEX'))}]`;
+      case 'py_unary': if (!unaryOps.has(fields.OP)) fail('一元运算符无效。'); return `(${fields.OP}${fields.OP === 'not' ? ' ' : ''}${operand(value(block, 'VALUE'))})`;
+      case 'py_binary': if (!binaryOps.has(fields.OP)) fail('算术运算符无效。'); return `(${operand(value(block, 'A'))} ${fields.OP} ${operand(value(block, 'B'))})`;
+      case 'py_conditional': return `(${operand(value(block, 'THEN'))} if ${operand(value(block, 'TEST'))} else ${operand(value(block, 'ELSE'))})`;
+      case 'py_group': {
+        const code = value(block, 'VALUE');
+        return children(checkedTree(code))[0]?.firstChild?.name === 'ParenthesizedExpression' ? code : `(${code})`;
+      }
       case 'py_string': return JSON.stringify(String(fields.TEXT || ''));
       case 'py_number': return expressionCode(String(fields.NUM ?? '0'));
       case 'py_boolean': return fields.VALUE === 'TRUE' ? 'True' : 'False';
@@ -257,12 +359,20 @@ export function workspaceToPython(state) {
       case 'py_param': if (!['self', 'self.task', 'task'].includes(fields.RECEIVER || 'self')) fail('任务参数接收者无效。');
         return `${fields.RECEIVER || 'self'}.params.get(${JSON.stringify(fields.KEY || '')}, ${value(block, 'DEFAULT', 'None')})`;
       case 'py_compare': if (!['==', '!=', '<', '<=', '>', '>=', 'in', 'not in', 'is', 'is not'].includes(fields.OP)) fail('比较符号无效。');
-        return `(${value(block, 'A')} ${fields.OP} ${value(block, 'B')})`;
-      case 'py_logic': if (!['and', 'or'].includes(fields.OP)) fail('逻辑符号无效。'); return `(${value(block, 'A')} ${fields.OP} ${value(block, 'B')})`;
+        return `(${operand(value(block, 'A'))} ${fields.OP} ${operand(value(block, 'B'))})`;
+      case 'py_logic': if (!['and', 'or'].includes(fields.OP)) fail('逻辑符号无效。'); return `(${operand(value(block, 'A'))} ${fields.OP} ${operand(value(block, 'B'))})`;
       case 'py_list': { const code = expressionCode(fields.CODE); if (checkedTree(code).firstChild?.firstChild?.name !== 'ArrayExpression') fail('列表须使用 [...] 字面量；其它表达式使用 Python 表达式。'); return code; }
       case 'py_dict': { const code = expressionCode(fields.CODE); if (checkedTree(code).firstChild?.firstChild?.name !== 'DictionaryExpression') fail('字典须使用 {...} 字面量；其它表达式使用 Python 表达式。'); return code; }
       default: fail('此命令不是表达式。');
     }
+  }
+  function postfix(code) {
+    const node = children(checkedTree(code))[0]?.firstChild;
+    return ['VariableName', 'MemberExpression', 'CallExpression', 'ParenthesizedExpression', 'ArrayExpression', 'DictionaryExpression', 'String'].includes(node?.name) ? code : `(${code})`;
+  }
+  function operand(code) {
+    const node = children(checkedTree(code))[0]?.firstChild;
+    return ['VariableName', 'MemberExpression', 'CallExpression', 'ParenthesizedExpression', 'ArrayExpression', 'DictionaryExpression', 'String', 'FormatString', 'Number', 'Boolean', 'None'].includes(node?.name) ? code : `(${code})`;
   }
   function suite(block, key, depth) {
     const next = block.inputs?.[key]?.block;

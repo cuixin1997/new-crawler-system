@@ -6,12 +6,14 @@ import { commandLibrary, createCommand, describeCommand, commandSummary, branchK
 import { listPythonTargets, pythonToWorkspace, workspaceToPython, replaceTargetBody, visualPath, readVisualMetadata } from './visualPython.js';
 
 const branchLabels = { DO: '执行内容', ELSE: '否则', EXCEPT: '发生异常', FINALLY: '最后执行' };
+const parserVersion = 2;
 
 export default function ScriptCommandEditor({ path, value, files, readOnly, onCommit, registerFlush }) {
   const confirm = useConfirm();
   const live = useRef({ value, files, onCommit }); live.current = { value, files, onCommit };
   const listRef = useRef([]), baseRef = useRef(''), formFlushRef = useRef(null), loadedRef = useRef(false);
   const [items, setItems] = useState([]), [error, setError] = useState(''), [pending, setPending] = useState(false);
+  const [legacyExpressions, setLegacyExpressions] = useState(false);
   const [selection, setSelection] = useState({ id: '', branch: '' }), [form, setForm] = useState(null), [revision, setRevision] = useState(0);
   const [search, setSearch] = useState(''), [libraryOpen, setLibraryOpen] = useState(false);
   const parsed = useMemo(() => { try { return { targets: listPythonTargets(value) }; } catch (failure) { return { targets: [], error: failure.message }; } }, [value]);
@@ -26,7 +28,7 @@ export default function ScriptCommandEditor({ path, value, files, readOnly, onCo
   useEffect(() => { registerFlush?.(() => flushRef.current()); return () => registerFlush?.(null); }, [registerFlush]);
   function metadata() { return readVisualMetadata(live.current.files.find((file) => file.path === visualPath(path))?.content); }
   useEffect(() => {
-    loadedRef.current = false; listRef.current = []; setItems([]); setForm(null); setSelection({ id: '', branch: '' }); setPending(false); setError('');
+    loadedRef.current = false; listRef.current = []; setItems([]); setForm(null); setSelection({ id: '', branch: '' }); setPending(false); setError(''); setLegacyExpressions(false);
     try {
       if (!targetId) return;
       const current = listPythonTargets(live.current.value).find((item) => item.id === targetId);
@@ -35,6 +37,12 @@ export default function ScriptCommandEditor({ path, value, files, readOnly, onCo
       if (stored && typeof stored.baseBody !== 'string') throw new Error('旧草稿缺少源码基线，请保留代码并清除命令草稿。');
       const workspace = stored?.workspace || pythonToWorkspace(live.current.value, targetId).workspace;
       const next = workspaceToList(workspace);
+      function hasLegacyExpression(block) {
+        return block?.type === 'py_expression' && !block.fields?.REASON
+          || Object.values(block?.inputs || {}).some((input) => hasLegacyExpression(input.block || input.shadow))
+          || !!block?.next && hasLegacyExpression(block.next.block || block.next.shadow);
+      }
+      setLegacyExpressions(!!stored && stored.parserVersion !== parserVersion && workspace.blocks.blocks.some(hasLegacyExpression));
       baseRef.current = stored ? stored.baseBody : current.body;
       listRef.current = next; loadedRef.current = true; setItems(next); setPending(!!stored?.pending);
     } catch (failure) { setError(failure.message); }
@@ -48,7 +56,7 @@ export default function ScriptCommandEditor({ path, value, files, readOnly, onCo
       const workspace = listToWorkspace(next), generated = workspaceToPython(workspace);
       const replaced = replaceTargetBody(live.current.value, targetId, baseRef.current, generated);
       const meta = metadata();
-      meta.targets[targetId] = { baseBody: replaced.body, generated, workspace, pending: false };
+      meta.targets[targetId] = { baseBody: replaced.body, generated, workspace, pending: false, parserVersion: legacyExpressions ? 1 : parserVersion };
       if (!live.current.onCommit({ path, expectedCode: live.current.value, code: replaced.code, metadata: meta })) return false;
       // Parent state updates are synchronous through refs; keep our source fresh before another flush in the same event.
       live.current = { ...live.current, value: replaced.code,
@@ -89,7 +97,7 @@ export default function ScriptCommandEditor({ path, value, files, readOnly, onCo
     if ((pending || form) && !(await confirm({ title: '从 Python 重新读取', content: '将使用当前 Python 重新生成此函数的命令列表。尚未插入的参数和旧的未应用草稿会被放弃。', confirmText: '重新读取' }))) return;
     try {
       const converted = pythonToWorkspace(live.current.value, targetId), meta = metadata();
-      meta.targets[targetId] = { baseBody: converted.target.body, generated: workspaceToPython(converted.workspace), workspace: converted.workspace, pending: false };
+      meta.targets[targetId] = { baseBody: converted.target.body, generated: workspaceToPython(converted.workspace), workspace: converted.workspace, pending: false, parserVersion };
       if (live.current.onCommit({ path, expectedCode: live.current.value, metadata: meta })) setRevision((number) => number + 1);
     } catch (failure) { setError(failure.message); }
   }
@@ -130,6 +138,9 @@ export default function ScriptCommandEditor({ path, value, files, readOnly, onCo
       <Box component="details"><Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>更多</Typography><Button size="small" onClick={clear} disabled={readOnly}>保留代码并清除草稿</Button></Box>
     </Box>
     {(parsed.error || error) && <Alert severity="warning" sx={{ py: 0 }}>{parsed.error || error}</Alert>}
+    {legacyExpressions && !stale && <Alert severity="info" sx={{ py: 0 }} action={<Button size="small" disabled={readOnly} onClick={rebuild}>重新识别</Button>}>
+      此列表使用旧版识别结果。重新识别可展开常用 Python 操作；尚未应用的草稿会先提示确认。
+    </Alert>}
     {!parsed.error && !parsed.targets.length && <Alert severity="info">当前文件没有可编辑的多行函数，请切换 Python 代码编辑。</Alert>}
     {stale && <Alert severity="warning">Python 已修改，请点击“从 Python 读取”刷新命令列表。</Alert>}
     {pending && !stale && <Alert severity="info">已恢复旧的未应用草稿。<Button size="small" disabled={!canEdit} onClick={() => commit(listRef.current)}>应用到 Python</Button></Alert>}
