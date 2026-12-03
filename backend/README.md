@@ -26,6 +26,8 @@
 
 服务器 Docker 部署见 [Docker 全栈与宝塔步骤](../docs/Docker部署.md)，编排内含前端、后端、MySQL 和 RabbitMQ；开发机执行 `python tools/build_server_release.py --mode docker` 生成已编译发布包。
 
+服务器直接 Git 拉取部署使用仓库根 `compose.yaml`，执行 `sh deploy/docker/init-env.sh` 后 `docker compose up -d --build` 即可构建整套服务，详见 [Git 拉取部署步骤](../docs/Git拉取部署.md)。
+
 双击 `run.bat`（或在本目录命令行执行它），看到下面的输出即成功：
 
 ```

@@ -1,5 +1,7 @@
 # Docker 全栈部署与宝塔操作步骤
 
+直接从 GitHub 拉取源码部署，使用根目录 `compose.yaml` 和 [Git 拉取部署步骤](Git拉取部署.md)。下面继续说明本地已编译发布包的上传方式。
+
 一套 Compose 同时运行 Java 后端（内含前端页面）、MySQL 和 RabbitMQ。Android 执行器继续在手机上运行。服务器只需 Docker Engine 和 Compose 插件，无需安装 Java、Node.js 或编译工具。
 
 默认文件是 `deploy/linux/compose.stack.yaml`。镜像为 Temurin Java 17、MySQL 8.4、RabbitMQ 4.4 management；数据库和 AMQP 只通过容器网络互通。三个命名卷分别保存数据库、队列和应用配置，更新应用容器会继续使用原卷。
