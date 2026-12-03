@@ -9,7 +9,7 @@
 !backend/out/api
 !backend/out/api/*.class
 !backend/out/release
-!backend/out/release/HealthCheck.class
+!backend/out/release/*.class
 !backend/api
 !backend/api/*.java
 !frontend
@@ -17,3 +17,6 @@
 !frontend/dist/**
 !shared
 !shared/script-sdk.json
+!deploy
+!deploy/linux
+!deploy/linux/docker-entrypoint.sh

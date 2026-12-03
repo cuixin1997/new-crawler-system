@@ -1,5 +1,7 @@
 # Linux / 宝塔：直接运行 Java 17 发布包
 
+需要使用 Docker 完整编排（包含 MySQL、RabbitMQ）时，改用 [Docker／宝塔部署步骤](Docker部署.md)，并打包 `--mode docker`。本文继续对应原 native Java 发布包。
+
 服务器安装 Java 17，上传已编译发布包、配置数据库后即可运行。前端已构建，服务器无需 Node，也无需重新编译后端。Android 执行器继续在手机运行。
 
 版本和源码提交以包根 `RELEASE.json` 为准；目标 Linux 服务器尚未实测，文件构建通过不等于远程部署或真实采集验收。

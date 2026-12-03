@@ -1039,3 +1039,15 @@ docs/Linux宝塔部署.md说明目录、上传校验、私有配置权限、MySQ
 deploy/linux/start.sh保持前台exec Java，Ctrl+C停止；新增crawler.service.example以crawler专用账号、/www/server/crawler/backend工作目录运行，journal日志，Restart=always/5秒及60秒3次限制，覆盖App初始化异常退出码0的情况。docs/Linux宝塔部署.md和部署README已改为解压、配置backend/data/db.json、前台检查、systemd启停/开机自启、HTTP/WS端口验收的直接部署流程；明确明文链路用受控网络保护、先停旧实例、保留MySQL/MQ/手机数据及原任务状态，代码回滚不等于schema回滚。
 
 验证：native发布白名单/归档和Java HTTP探针共23项隔离测试通过（新增两层拒绝容器/反代文件），服务模板静态配置、LF和启动脚本语法检查通过。打包仍从已提交Git快照独立编译Java17并执行44项前端/SDK回归与生产构建，不混入原Task/Tasks/TaskChildren/事故测试、wrapper、PNG和15行事故记忆。未启动Linux服务、迁移数据库、重启本机后台或运行真实业务任务；目标Linux实机仍需按文档验收。
+
+## 2026-12-03 Docker 全栈发布与宝塔部署
+
+用户重新选择 Docker，要求将后端、前端、MySQL、RabbitMQ 放进同一容器编排；本轮先交付发布包与宝塔操作步骤，不直接登录服务器部署。新增 docs/Docker部署.md 和 deploy/linux/compose.stack.yaml。原 compose.yaml 外部数据库／宿主反代方案和默认 native 打包仍保留，完整方案使用 `python tools/build_server_release.py --mode docker`，包名 crawler-server-docker-日期-提交号。
+
+完整方案使用 Temurin17、MySQL8.4、RabbitMQ4.4-management，MySQL认证查询与MQ健康后才启动后端；固定项目名crawler-platform，三个独立命名卷保存mysql-data、rabbitmq-data、crawler-data。默认只发布回环8080/8081，初始化管理员后按文档调整绑定和安全组；MQ管理15672仍只映射回环，数据库3306及AMQP5672不公开。Android现有连接契约要求对外WS保留8081。前端由后端托管，手机执行器和独立桌面入库工具不在服务器容器内。
+
+新增release.Configure和docker-entrypoint.sh，完整编排首次通过环境生成data/db.json及collector.json，内部主机名mysql/rabbitmq，MQ默认按URL路由。仅缺失配置生成，不覆盖已迁移配置或后台修改；JSON正确转义，Linux目录700/文件600，日志不输出凭据。已有卷时修改.env不会轮换库内账号或覆盖应用配置，须同步修改实际账号和连接设置。新MySQL8.4/RabbitMQ4.4的空卷不代替旧5.7/3.13数据迁移，不能直接复用旧版本数据目录。
+
+打包仅取固定已提交Git快照，Docker白名单包含入口、辅助类、完整Compose和无凭据.env.example，拒绝实际.env/db.json/collector.json及本机配置；.env已加忽略规则。既有Task/Tasks/TaskChildren/事故测试、HOOK修改、wrapper、PNG和15行事故记忆仍不混入提交及发布包。
+
+验证：发布白名单／归档22项、首次配置生成8项、HTTP健康探针7项共37项隔离测试通过；YAML解码、Linux文件LF及入口shell语法通过。HTTP测试的沙箱回环连接受限，放开本机回环后通过，未连接真实数据库或运行业务。完整发布构建版本及校验值以包内RELEASE.json和SHA256SUMS为准；本机无Docker，未执行docker build、Compose实际启动、目标服务器验收或数据库/MQ迁移。

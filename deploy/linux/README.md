@@ -1,4 +1,8 @@
-# Linux Java 服务端发布包
+# Linux 服务端发布包
+
+Docker 全栈方案见 [Docker／宝塔部署步骤](../../docs/Docker部署.md)：在开发机执行 `python tools/build_server_release.py --mode docker`，生成包含前端、后端、MySQL、RabbitMQ 编排的发布包，默认使用 `compose.stack.yaml`。原 `compose.yaml` 仅包含后端，适用于外部数据库与宿主 Nginx；两份编排选择其一。
+
+以下为原 native Java 包的使用方法，默认 `python tools/build_server_release.py` 仍保留此模式。Docker 包不含 native 启动器和 systemd 模板。
 
 完整步骤见 [Linux 宝塔部署说明](../../docs/Linux宝塔部署.md)。发布包已经包含 Java 17 编译产物和前端页面，服务器安装 JRE/JDK 17 后即可运行。
 

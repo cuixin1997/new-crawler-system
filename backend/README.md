@@ -24,6 +24,8 @@
 
 ## 启动
 
+服务器 Docker 部署见 [Docker 全栈与宝塔步骤](../docs/Docker部署.md)，编排内含前端、后端、MySQL 和 RabbitMQ；开发机执行 `python tools/build_server_release.py --mode docker` 生成已编译发布包。
+
 双击 `run.bat`（或在本目录命令行执行它），看到下面的输出即成功：
 
 ```

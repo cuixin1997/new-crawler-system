@@ -19,10 +19,17 @@ import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
 DEPLOY_FILES = {'start.sh', 'crawler.service.example', 'HealthCheck.java', 'README.md', '.gitattributes'}
+DOCKER_DEPLOY_FILES = {
+    'Dockerfile', 'Dockerfile.dockerignore', 'compose.yaml', 'compose.stack.yaml',
+    '.env.example', 'nginx.conf.example', 'HealthCheck.java', 'Configure.java',
+    'docker-entrypoint.sh', 'README.md', '.gitattributes',
+}
+DEPLOY_FILES_BY_MODE = {'native': DEPLOY_FILES, 'docker': DOCKER_DEPLOY_FILES}
+DEPLOY_DOC_BY_MODE = {'native': 'docs/Linux宝塔部署.md', 'docker': 'docs/Docker部署.md'}
 SOURCE_PATHS = [
     'backend/App.java', 'backend/api', 'backend/framework',
     'backend/data/db.example.json', 'backend/README.md', 'backend/examples/scripts',
-    'frontend', 'shared', 'deploy/linux', 'docs/Linux宝塔部署.md',
+    'frontend', 'shared', 'deploy/linux', 'docs/Linux宝塔部署.md', 'docs/Docker部署.md',
     'client-android/app/src/main/assets/python', 'client-android/app/src/main/java',
 ]
 
@@ -61,7 +68,7 @@ def link_dependencies(target, link):
         link.symlink_to(target, target_is_directory=True)
 
 
-def allowed_runtime_path(relative):
+def allowed_runtime_path(relative, mode='native'):
     """An allowlist also protects a package built from a contaminated local staging directory."""
     parts = relative.parts
     if not parts or any(part in {'node_modules', '__pycache__', '.git'} for part in parts):
@@ -71,7 +78,9 @@ def allowed_runtime_path(relative):
     if relative.name in {'db.json', 'collector.json', 'auth.json', 'auth.json.bak', 'backend.lock', 'zcode.json'}:
         return False
     if any(part.startswith('.') for part in parts):
-        return relative.as_posix() == 'deploy/linux/.gitattributes'
+        return relative.as_posix() in {
+            f'deploy/linux/{name}' for name in DEPLOY_FILES_BY_MODE[mode] if name.startswith('.')
+        }
     if parts[:2] == ('backend', 'data'):
         return relative.as_posix() == 'backend/data/db.example.json'
     if parts[:2] == ('backend', 'out'):
@@ -82,20 +91,22 @@ def allowed_runtime_path(relative):
         return relative.suffix.lower() in {'.html', '.js', '.css', '.ttf', '.woff', '.woff2', '.png',
                                            '.svg', '.jpg', '.jpeg', '.gif', '.ico', '.wasm', '.json', '.map'}
     if parts[:2] == ('deploy', 'linux'):
-        return len(parts) == 3 and relative.name in DEPLOY_FILES
+        return len(parts) == 3 and relative.name in DEPLOY_FILES_BY_MODE[mode]
     if parts[0] == 'shared':
         return relative.name == 'script-sdk.json'
     return relative.as_posix() in {
-        'backend/App.java', 'backend/README.md', 'docs/Linux宝塔部署.md',
+        'backend/App.java', 'backend/README.md', DEPLOY_DOC_BY_MODE[mode],
         'README.md', 'RELEASE.json', 'SHA256SUMS',
     }
 
 
-def verify_payload(root):
+def verify_payload(root, mode='native'):
     required = ['backend/out/App.class', 'backend/out/release/HealthCheck.class',
                 'backend/api/Site.java', 'backend/data/db.example.json', 'frontend/dist/index.html',
-                'deploy/linux/start.sh', 'deploy/linux/crawler.service.example',
-                'docs/Linux宝塔部署.md', 'shared/script-sdk.json']
+                DEPLOY_DOC_BY_MODE[mode], 'shared/script-sdk.json']
+    required += (['deploy/linux/start.sh', 'deploy/linux/crawler.service.example'] if mode == 'native'
+                 else ['backend/out/release/Configure.class']
+                      + [f'deploy/linux/{name}' for name in sorted(DOCKER_DEPLOY_FILES)])
     for name in required:
         if not (root / name).is_file():
             raise RuntimeError(f'Missing release file: {name}')
@@ -105,7 +116,7 @@ def verify_payload(root):
     files = sorted(path for path in paths if path.is_file())
     for path in files:
         relative = PurePosixPath(path.relative_to(root).as_posix())
-        if not allowed_runtime_path(relative):
+        if not allowed_runtime_path(relative, mode):
             raise RuntimeError(f'Unexpected release file: {relative}')
         if relative.parts[:2] == ('backend', 'out'):
             header = path.read_bytes()[:8]
@@ -114,15 +125,15 @@ def verify_payload(root):
     return files
 
 
-def copy_payload(stage, output):
+def copy_payload(stage, output, mode='native'):
     for name in ['backend/api', 'backend/framework', 'backend/out', 'frontend/dist']:
         shutil.copytree(stage / name, output / name)
     deploy = output / 'deploy/linux'
     deploy.mkdir(parents=True)
-    for name in sorted(DEPLOY_FILES):
+    for name in sorted(DEPLOY_FILES_BY_MODE[mode]):
         shutil.copy2(stage / 'deploy/linux' / name, deploy / name)
     for name in ['backend/App.java', 'backend/README.md', 'backend/data/db.example.json',
-                 'shared/script-sdk.json', 'docs/Linux宝塔部署.md']:
+                 'shared/script-sdk.json', DEPLOY_DOC_BY_MODE[mode]]:
         target = output / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(stage / name, target)
@@ -153,10 +164,12 @@ def write_archives(root, zip_path, tar_path):
                 archive.addfile(info)
 
 
-def build(source_ref, output_root):
+def build(source_ref, output_root, mode='native'):
+    if mode not in DEPLOY_FILES_BY_MODE:
+        raise ValueError('Deployment mode must be native or docker')
     commit = run(['git', 'rev-parse', '--verify', f'{source_ref}^{{commit}}'], REPO, capture=True)
     now = datetime.now(timezone.utc)
-    name = f'crawler-server-native-{now:%Y%m%d}-{commit[:8]}'
+    name = f'crawler-server-{mode}-{now:%Y%m%d}-{commit[:8]}'
     output_root = output_root.resolve()
     output = output_root / name
     zip_path, tar_path = output_root / f'{name}.zip', output_root / f'{name}.tar.gz'
@@ -165,7 +178,9 @@ def build(source_ref, output_root):
     build_root = REPO / 'backend' / 'out'
     build_root.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='server-release-build-', dir=build_root))
-    archive = subprocess.run(['git', 'archive', '--format=zip', commit, '--', *SOURCE_PATHS],
+    source_paths = [name for name in SOURCE_PATHS
+                    if name not in DEPLOY_DOC_BY_MODE.values() or name == DEPLOY_DOC_BY_MODE[mode]]
+    archive = subprocess.run(['git', 'archive', '--format=zip', commit, '--', *source_paths],
                              cwd=REPO, check=True, stdout=subprocess.PIPE).stdout
     extract_snapshot(archive, stage)
     print(f'Building committed source {commit}; local edits are excluded.', flush=True)
@@ -173,6 +188,8 @@ def build(source_ref, output_root):
     sources = ['App.java'] + [str(path.relative_to(backend)) for path in sorted((backend / 'framework').glob('*.java'))]
     sources += [str(path.relative_to(backend)) for path in sorted((backend / 'api').glob('*.java'))]
     sources.append(str(stage / 'deploy/linux/HealthCheck.java'))
+    if mode == 'docker':
+        sources.append(str(stage / 'deploy/linux/Configure.java'))
     run(['javac', '--release', '17', '-encoding', 'UTF-8', '-d', 'out', *sources], backend)
     link_dependencies(REPO / 'frontend/node_modules', stage / 'frontend/node_modules')
     npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
@@ -186,9 +203,10 @@ def build(source_ref, output_root):
     if os.name == 'nt' and Path('C:/Program Files/Git/bin/bash.exe').is_file():
         bash = 'C:/Program Files/Git/bin/bash.exe'
     if bash:
-        run([bash, '-n', 'deploy/linux/start.sh'], stage)
+        launcher = 'start.sh' if mode == 'native' else 'docker-entrypoint.sh'
+        run([bash, '-n', f'deploy/linux/{launcher}'], stage)
     output.mkdir(parents=True)
-    copy_payload(stage, output)
+    copy_payload(stage, output, mode)
     readme = ('# 爬虫系统服务端发布包\n\n'
               f'源码提交：`{commit}`。已包含 Java 17 class 与前端生产构建，无需服务器安装 Node.js。\n\n'
               '完整步骤见 [Linux／宝塔部署文档](docs/Linux宝塔部署.md)。直接运行 Java，无需容器或反向代理。'
@@ -198,25 +216,41 @@ def build(source_ref, output_root):
               '包内没有真实口令、任务数据、已发布脚本或 APK。\n\n'
               '上传前可用包旁 `.sha256` 校验压缩包；解压后在本目录执行 `sha256sum -c SHA256SUMS`。'
               '不要删除 backend/api/*.java，直接 Java 启动时工作目录必须为 backend。\n')
+    if mode == 'docker':
+        readme = ('# 爬虫系统 Docker 服务端发布包\n\n'
+                  f'源码提交：`{commit}`。已包含 Java 17 class、前端生产构建和 Docker Compose 配置。\n\n'
+                  '完整步骤见 [Docker 部署文档](docs/Docker部署.md)。服务器需要 Docker Engine 与 Compose 插件，'
+                  '无需安装 Java、Node.js 或重新编译源码；首次构建需能拉取 Dockerfile 中的基础镜像。\n\n'
+                  '默认方案用同一 Compose 编排后端、MySQL 和 RabbitMQ，数据保存到命名卷；'
+                  '按文档填写 deploy/linux/.env，再执行：\n\n'
+                  '```sh\ncd deploy/linux\ndocker compose -f compose.stack.yaml up -d --build\n```\n\n'
+                  '已有数据库时可按文档选择外部数据库和 Nginx 反向代理方案。'
+                  '构建上下文必须为本发布包根目录，不能只上传 backend 或 deploy 目录。\n\n'
+                  '包内没有真实口令、任务数据、已发布脚本或 APK。现有数据库、MQ 和私有配置须另行迁移。'
+                  '不要与旧后端同时连接同一任务库运行。\n\n'
+                  '上传前可用包旁 `.sha256` 校验压缩包；解压后在本目录执行 `sha256sum -c SHA256SUMS`。\n')
     (output / 'README.md').write_text(readme, encoding='utf-8', newline='\n')
     manifest = {
         'name': name, 'sourceCommit': commit, 'sourceSelection': 'committed Git snapshot only',
-        'builtAtUtc': now.isoformat(), 'javaTarget': 17, 'deploymentMode': 'native-java',
+        'builtAtUtc': now.isoformat(), 'javaTarget': 17,
+        'deploymentMode': 'native-java' if mode == 'native' else 'docker-compose',
         'httpPort': 8080, 'webSocketPort': 8081,
         'javaCompiler': run(['javac', '-version'], REPO, capture=True),
         'nodeVersion': run(['node', '--version'], REPO, capture=True),
         'frontendLockSha256': sha256(stage / 'frontend/package-lock.json'),
         'regression': '44 parser/editor/SDK checks passed',
-        'validationBoundary': 'Windows build; Linux shell syntax checked if Bash available; no Linux cloud runtime test',
+        'validationBoundary': ('Windows build; Linux shell syntax checked if Bash available; '
+                               'no Linux cloud runtime test; Docker image/runtime validation not performed by this builder'),
         'excluded': ['runtime credentials/configuration', 'database/message data', 'uncommitted edits',
                      'Android APKs', 'node_modules', 'local MCP configuration', 'logs',
-                     'container and reverse-proxy deployment files'],
+                     *(['container and reverse-proxy deployment files'] if mode == 'native'
+                       else ['native launcher and systemd service templates'])],
     }
     (output / 'RELEASE.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
-    files = verify_payload(output)
+    files = verify_payload(output, mode)
     checksums = ''.join(f'{sha256(path)}  {path.relative_to(output).as_posix()}\n' for path in files)
     (output / 'SHA256SUMS').write_text(checksums, encoding='utf-8', newline='\n')
-    verify_payload(output)
+    verify_payload(output, mode)
     write_archives(output, zip_path, tar_path)
     for path in [zip_path, tar_path]:
         path.with_name(path.name + '.sha256').write_text(f'{sha256(path)}  {path.name}\n', encoding='ascii')
@@ -228,9 +262,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-ref', default='HEAD', help='committed Git ref, default HEAD')
     parser.add_argument('--output-root', type=Path, default=REPO / 'releases')
+    parser.add_argument('--mode', choices=sorted(DEPLOY_FILES_BY_MODE), default='native',
+                        help='deployment bundle type; native preserves the existing direct-Java package')
     args = parser.parse_args()
     try:
-        build(args.source_ref, args.output_root)
+        build(args.source_ref, args.output_root, args.mode)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f'Release failed: {error}', file=sys.stderr)
         sys.exit(1)

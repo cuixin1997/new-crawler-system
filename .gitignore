@@ -22,6 +22,7 @@ client-android/.idea/
 # 运行时数据（含密码哈希与数据库密码，每台机器独立；仅提交 db.example.json 模板）
 backend/data/*
 !backend/data/db.example.json
+deploy/linux/.env
 
 # 工具会话状态（不入库）
 .mimosa/
