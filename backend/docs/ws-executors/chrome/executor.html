@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebSocket 派单执行器</title>
+<h1>WebSocket 派单执行器</h1>
+<p>连接后可切换标签页。关闭此执行器页面会断开连接。</p>
+<form id="settings" autocomplete="off">
+  <p><label>HTTP 服务地址 <input name="CRAWLER_API" type="url" value="http://127.0.0.1:8080" required></label></p>
+  <p><label>WebSocket 地址 <input name="CRAWLER_WS" type="url" value="ws://127.0.0.1:8081" required></label></p>
+  <p><label>设备名 <input name="CRAWLER_DEVICE" value="ws-chrome-01" maxlength="64" required></label></p>
+  <p><label>执行器账号 <input name="CRAWLER_USER" required></label></p>
+  <p><label>密码 <input name="CRAWLER_PASSWORD" type="password" required></label></p>
+  <button id="connect">连接</button>
+  <button id="stop" type="button" disabled>断开</button>
+</form>
+<p role="status" id="state">尚未连接</p>
+<pre id="runs" aria-label="最近 20 条任务回报"></pre>
+<script src="executor.js"></script>
+</html>

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "WebSocket 派单执行器",
+  "version": "1.0.0",
+  "description": "连接任务平台并处理 ws_demo 业务",
+  "action": {"default_title": "打开执行器"},
+  "background": {"service_worker": "open.js"},
+  "options_ui": {"page": "executor.html", "open_in_tab": true},
+  "host_permissions": ["http://127.0.0.1/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"]
+}

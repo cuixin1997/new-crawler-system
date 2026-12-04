@@ -1059,3 +1059,9 @@ deploy/linux/start.sh保持前台exec Java，Ctrl+C停止；新增crawler.servic
 源码Dockerfile采用Node22-bookworm-slim构建前端（frontend与shared保持兄弟布局）、JDK17 javac编译后端及配置/探针类，最终JRE17镜像以10001运行。严格白名单不发送真实配置、Git、本机构建产物或安卓文件。init-env.sh只在根.env缺失时生成三个独立32字节hex密码，不输出秘密；mktemp+hardlink原子发布、并发保留既有文件，根.env已忽略。源码方案默认发布0.0.0.0的8080/8081，以便远程访问；空库仍使用项目默认管理员，部署步骤要求先限制入口来源并在首次登录改密。旧发布包方案仍默认回环，不混淆两者参数。
 
 验证：官方Compose v5.8.1命令行工具（只放忽略目录并校验下载SHA256）实际config解析通过，核对源码构建位置、健康依赖、端口/卷及缺失密码拒绝。部署工具回归44项中43通过、1项Windows符号链接创建用例跳过；初始化脚本GitBash语法检查通过。本轮未生成真实项目.env、未连接真实数据库或修改服务器；仍没有Docker daemon，不将config解析和源码检查称为镜像构建或Linux运行验收。保留所有既有无关本地修改，只提交本轮部署文件和本段记忆。
+
+## 2026-12-04 WebSocket 主动派单多语言接入
+
+[主动派单指南](backend/docs/WebSocket主动派单接入指南.md) 和 `backend/docs/ws-executors/` 提供 Python、Node.js、TypeScript、Java、Go、PHP、C#、PowerShell 与 Chrome 扩展的可运行示例。派单沿用服务端现有协议，执行器先 hello 登记、管理员绑定业务，收到 run 后以原 taskId/runCount 写日志和结算。示例依赖独立于 Java 后端。
+
+九套执行器已在隔离回环 HTTP/WS 服务完成登录、注册、Pong、同任务第 7 轮成功与第 8 轮失败。Chrome 扩展在独立 Chromium 配置下实测，TypeScript 严格类型检查通过，业务绑定与调度的 96 项影子数据库回归通过。没有创建正式任务或连接真实数据库，本轮不含生产部署联调。

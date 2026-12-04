@@ -1,0 +1,12 @@
+{
+    "name": "example/crawler-ws-worker",
+    "description": "平台 WebSocket PHP CLI 执行器示例",
+    "type": "project",
+    "require": {
+        "php": "^8.2",
+        "ext-mbstring": "*",
+        "ratchet/pawl": "^0.4.3",
+        "react/event-loop": "^1.5",
+        "react/socket": "^1.9"
+    }
+}

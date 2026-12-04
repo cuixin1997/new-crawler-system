@@ -251,14 +251,14 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 消息为 UTF-8 JSON 文本帧）。接入四步：
 
 1. 调 `Auth.Login` 拿 token（**给执行器用专用账号**——平台单点在线，同一账号再登录会互踢）
-   管理员须在任务管理页为该账号授权任务；对跟任务授权会覆盖其下级任务。任务提交人和 admin 账号可执行自己的/全部任务。
+   设备首次注册后，管理员在「业务管理 → 绑定设备」选择它，设备账号即可执行该业务。子任务按自身业务绑定派发。
 2. 连接 `ws://主机:8081`，发 hello 完成注册（服务端 10 秒内未收到 hello 会断开）
 3. 收到 `run` 就执行任务，过程中发 `log` 流式上报日志，结束时发 `status`
 4. 需要派生下级任务时发 `spawn`；连接保活靠协议级 Ping/Pong（服务端 30 秒一探，75 秒无响应断开）
 
 | 方向 | 消息 | 说明 |
 |---|---|---|
-| 设备→服务端 | `{"action":"hello","token":"...","name":"设备名","types":["业务编码",...]}` | 注册；types 为支持的业务编码，空 = 接受任意业务 |
+| 设备→服务端 | `{"action":"hello","token":"...","name":"设备名","types":["业务编码",...]}` | 注册。types 限定支持的业务编码，空数组接受全部已绑定且符合条件的业务 |
 | 设备→服务端 | `{"action":"log","taskId":1,"runCount":1,"lines":["行1","行2"]}` | 追加运行日志（单条上限 2000 字） |
 | 设备→服务端 | `{"action":"status","taskId":1,"runCount":1,"status":"success","message":"..."}` | 结束回报，status 为 success/fail |
 | 设备→服务端 | `{"action":"spawn","parentTaskId":1,"runCount":1,"name":"...","bizCode":"...","params":{...},"intervalSeconds":0}` | 仅认证设备可对当前分配给自己的执行中父任务申报下级任务（level=父+1，最多到 2级）；不设单父任务子任务数或全库任务总数的创建上限 |
@@ -275,6 +275,8 @@ curl "$B/?s=Admin.GroupSetApis&name=爬虫组&token=$TK"
 
 > 给执行器开发者的完整对接文档（逐消息字段表、保活与断线重连、调度规则、Python 最小示例、限制速查）：
 > [docs/执行器对接文档.md](docs/执行器对接文档.md)
+
+希望平台直接向 PC 程序或扩展派单，可从这里选择语言，按说明运行源码并验收成功和失败两种任务。[WebSocket 主动派单九种接入示例](docs/WebSocket主动派单接入指南.md)
 
 已有 PC 爬虫、Linux 程序或 Chrome 扩展可按 HTTP 接入，示例涵盖首次登记、绑定业务、领取一次性任务和回报。[第三方执行器接入指南](docs/第三方执行器接入指南.md)
 
@@ -300,8 +302,7 @@ java -cp out SampleWorker worker1 worker123
 # 建业务（admin）：demo_list / demo_detail，见「业务管理」页
 # 提交跟任务（10 秒一轮）
 ?s=Task.Submit&name=列表采集&bizCode=demo_list&level=0&intervalSeconds=10&params={"url":"https://example.com/"}
-# 若跟任务由 admin 提交、执行器使用 worker1 专用账号：管理员在任务页该行点「授权执行器账号」填写 worker1；
-# 或调用 Task.SetExecutors（id=跟任务 ID，usernames=worker1）。授权自动覆盖它的 1/2 级子任务。
+# 在「业务管理 → 绑定设备」给 demo_list 和 demo_detail 分别绑定相应的设备。
 
 # 编辑任务（不传的项不改；改间隔后未在执行中的任务从现在起按新间隔重排下次执行时间）
 ?s=Task.Update&id=1&name=列表采集-改名&intervalSeconds=3600&timeoutSeconds=300
