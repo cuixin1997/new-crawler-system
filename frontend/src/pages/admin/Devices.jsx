@@ -25,13 +25,7 @@ function ago(ts) {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
-/** 生成 12 位随机密码（去掉易混淆的 i/l/o/0/1） */
-function genPwd() {
-  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  const buf = new Uint32Array(12);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (n) => chars[n % chars.length]).join('');
-}
+const emptyOnboardForm = { username: '', password: '', group: '', name: '' };
 
 /** 设备管理：爬虫执行器自动注册（WS 长连接），这里做启停与清理 */
 export default function Devices() {
@@ -43,7 +37,7 @@ export default function Devices() {
   // —— 接入新设备弹窗 ——
   const [obOpen, setObOpen] = useState(false);
   const [obStep, setObStep] = useState('form'); // form 填表 | guide 接入指引
-  const [obForm, setObForm] = useState({ username: '', group: '', name: '' });
+  const [obForm, setObForm] = useState(emptyOnboardForm);
   const [groups, setGroups] = useState([]);
   const [wsPort, setWsPort] = useState(8081);
   const [obErr, setObErr] = useState('');
@@ -91,7 +85,7 @@ export default function Devices() {
 
   // —— 接入新设备：一步建专用账号，一步给出现成可拷的接入指引 ——
   const openOnboard = () => {
-    setObForm({ username: '', group: '', name: '' });
+    setObForm(emptyOnboardForm);
     setObErr('');
     setObResult(null);
     setObStep('form');
@@ -112,14 +106,24 @@ export default function Devices() {
     }).catch(() => {});
   };
 
-  const canOnboard = /^[A-Za-z0-9_\-\u4e00-\u9fa5]{2,32}$/.test(obForm.username.trim()) && !!obForm.group;
+  const closeOnboard = () => {
+    if (obLoading) return;
+    setObOpen(false);
+    setObForm(emptyOnboardForm);
+    setObResult(null);
+  };
+
+  const passwordLength = obForm.password.length;
+  const canOnboard = /^[A-Za-z0-9_\-\u4e00-\u9fa5]{2,32}$/.test(obForm.username.trim())
+    && passwordLength >= 6 && passwordLength <= 64 && !!obForm.group;
 
   const onboard = async () => {
+    if (!canOnboard || obLoading) return;
     setObLoading(true);
     setObErr('');
     try {
       const username = obForm.username.trim();
-      const password = genPwd();
+      const password = obForm.password;
       await api('Admin.UserAdd', { username, password, group: obForm.group });
       // 顺手登录拿真实 token，hello 报文填好即用（执行器重新登录会自动顶掉这个会话，无副作用）
       let token = '';
@@ -128,6 +132,7 @@ export default function Devices() {
         token = d.token || '';
       } catch { /* 拿不到就在指引里给 curl 自取 */ }
       setObResult({ username, password, token, name: obForm.name.trim() || username });
+      setObForm(emptyOnboardForm);
       setObStep('guide');
     } catch (e) {
       setObErr(e.message);
@@ -245,27 +250,30 @@ export default function Devices() {
         </CardContent>
       </Card>
 
-      <Dialog open={obOpen} onClose={() => setObOpen(false)} maxWidth="sm">
+      <Dialog open={obOpen} onClose={closeOnboard} maxWidth="sm">
         {obStep === 'form' ? (
           <>
             <DialogTitle>接入新设备</DialogTitle>
             <DialogContent sx={{ display: 'grid', gap: 2 }}>
               {obErr && <Alert severity="error">{obErr}</Alert>}
-              <TextField label="设备账号（给执行器专用，至少 2 位）"
+              <TextField label="设备账号（给执行器专用，至少 2 位）" disabled={obLoading}
                 value={obForm.username} onChange={(e) => setObForm({ ...obForm, username: e.target.value })}
                 helperText="平台单点在线：执行器账号不要与人工登录共用，否则互相踢下线" />
-              <TextField select label="权限组" value={obForm.group}
+              <TextField label="设备密码" required type="password" autoComplete="new-password" disabled={obLoading}
+                value={obForm.password} onChange={(e) => setObForm({ ...obForm, password: e.target.value })}
+                error={passwordLength > 64} helperText="6–64 位，执行器将使用这个密码登录" />
+              <TextField select label="权限组" value={obForm.group} disabled={obLoading}
                 onChange={(e) => setObForm({ ...obForm, group: e.target.value })}>
                 {groups.map((g) => (
                   <MenuItem key={g.name} value={g.name}>{g.name}{g.desc ? `（${g.desc}）` : ''}</MenuItem>
                 ))}
               </TextField>
-              <TextField label="设备名（执行器 hello 里的 name，可留空默认同账号）"
+              <TextField label="设备名（执行器 hello 里的 name，可留空默认同账号）" disabled={obLoading}
                 value={obForm.name} onChange={(e) => setObForm({ ...obForm, name: e.target.value })}
                 helperText="全局唯一：同名设备接入会顶替旧连接" />
             </DialogContent>
             <DialogActions>
-              <Button onClick={() => setObOpen(false)}>取消</Button>
+              <Button disabled={obLoading} onClick={closeOnboard}>取消</Button>
               <Button variant="contained" onClick={onboard} disabled={!canOnboard || obLoading}>
                 {obLoading ? '创建中...' : '创建并生成接入指引'}
               </Button>
@@ -278,7 +286,7 @@ export default function Devices() {
               <Alert severity="success">账号已创建。设备首次连接后会出现在列表里，再到「业务管理 → 绑定设备」分配业务。</Alert>
               <Box>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
-                  <Typography variant="subtitle2">第 1 步 · 登录拿 token（已自动获取，下面报文可直接用）</Typography>
+                  <Typography variant="subtitle2">{obResult?.token ? '第 1 步 · 已获取登录 token' : '第 1 步 · 用设置的设备密码登录，获取 token'}</Typography>
                 </Stack>
                 <Box sx={{ bgcolor: 'grey.50', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.25, fontFamily: 'Consolas,monospace', fontSize: 13, wordBreak: 'break-all' }}>
                   {`curl "${obHost}/?s=Auth.Login" --data "${new URLSearchParams({ username: obResult?.username || '', password: obResult?.password || '' }).toString()}"`}
@@ -291,7 +299,7 @@ export default function Devices() {
               </Box>
               <Box>
                 <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
-                  <Typography variant="subtitle2">第 2 步 · 连接 ws://{obApiHost}:{wsPort} 发 hello（token 已填好）</Typography>
+                  <Typography variant="subtitle2">第 2 步 · 连接 ws://{obApiHost}:{wsPort} 发 hello（{obResult?.token ? 'token 已填好' : '填入第 1 步返回的 token'}）</Typography>
                   <Button size="small" variant="outlined"
                     onClick={() => copyText(helloMessage, 'hello 报文')}>复制报文</Button>
                 </Stack>
@@ -327,7 +335,7 @@ export default function Devices() {
               </Box>
             </DialogContent>
             <DialogActions>
-              <Button variant="contained" onClick={() => setObOpen(false)}>完成</Button>
+              <Button variant="contained" onClick={closeOnboard}>完成</Button>
             </DialogActions>
           </>
         )}
