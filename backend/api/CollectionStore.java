@@ -121,6 +121,11 @@ public final class CollectionStore {
 
     static void saveBusiness(String username, String token, long id, String code, String name, String descr,
                              String params, boolean enabled, String targetApp, String resourceType, String mode) {
+        saveBusiness(username, token, id, code, name, descr, params, enabled, targetApp, resourceType, mode, null);
+    }
+
+    static void saveBusiness(String username, String token, long id, String code, String name, String descr,
+                             String params, boolean enabled, String targetApp, String resourceType, String mode, String paramSchema) {
         locked(username, token, true, () -> {
             if (!admin(username)) throw new ApiException(403, "业务管理操作仅 admin 组可用");
             String oldCode = id > 0 ? text(Db.cell("SELECT code FROM crawler_business WHERE id = ?", id)) : "";
@@ -134,7 +139,7 @@ public final class CollectionStore {
             if (!app.isEmpty() && !app.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")) throw new ApiException("targetApp 必须为目标 APP 包名");
             if (!type.matches("[A-Za-z0-9_\\-]{1,64}")) throw new ApiException("resourceType 格式无效");
             if ("resource".equals(dedupe) && app.isEmpty()) throw new ApiException("resource 去重必须配置 targetApp");
-            TaskManager.bizSave(id, code, name, descr, params, enabled);
+            TaskManager.bizSave(id, code, name, descr, params, enabled, paramSchema);
             if (!oldCode.isEmpty() && !oldCode.equals(code)) {
                 Db.execute("DELETE FROM crawler_collection_policy WHERE biz_code = ?", oldCode);
             }

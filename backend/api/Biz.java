@@ -33,6 +33,7 @@ public class Biz extends Api {
                 new ApiParam("name").require(true).min(1).max(64).desc("业务名称"),
                 new ApiParam("descr").max(255).desc("业务说明"),
                 new ApiParam("defaultParams").max(4000).desc("默认参数 JSON 对象串，可空"),
+                new ApiParam("paramSchema").desc("任务参数表单 JSON 对象串，含 common 字段数组和 levels 分级覆盖；编辑省略保留，传 null 字符串清除"),
                 new ApiParam("targetApp").max(255).desc("目标APP包名，resource去重必填"),
                 new ApiParam("resourceType").max(64).desc("资源类型，新增缺省detail"),
                 new ApiParam("dedupeMode").max(16).desc("none/resource，新增缺省none；编辑不传保留"),
@@ -55,7 +56,7 @@ public class Biz extends Api {
 
     @Title("业务列表")
     @Desc("全部业务与在用任务数（taskCount）")
-    @ReturnNote("数组：id/code/name/descr/defaultParams/enabled/createdAt/taskCount")
+    @ReturnNote("数组：id/code/name/descr/defaultParams/paramSchema/enabled/createdAt/taskCount；paramSchema 为对象或 null")
     public Object list() {
         List<Map<String, Object>> rows = CollectionStore.businesses();
         for (Map<String, Object> row : rows) row.put("boundDevices", TaskManager.bizDevices(((Number) row.get("id")).longValue()));
@@ -104,7 +105,7 @@ public class Biz extends Api {
     public Object save() {
         requireAdmin();
         CollectionStore.saveBusiness(getUsername(), getToken(), getLong("id"), getString("code"), getString("name"), getString("descr"),
-                getString("defaultParams"), getInt("enabled") == 1, getString("targetApp"), getString("resourceType"), getString("dedupeMode"));
+                getString("defaultParams"), getInt("enabled") == 1, getString("targetApp"), getString("resourceType"), getString("dedupeMode"), getString("paramSchema"));
         return ok();
     }
 

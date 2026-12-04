@@ -20,7 +20,8 @@ import LinkIcon from '@mui/icons-material/Link';
 import { DataGrid } from '@mui/x-data-grid';
 import { api, getLoginUser } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
-import { paramsToText, textToParams } from '../../taskParams.js';
+import { openTaskParams, taskParamsPayload } from '../../taskParams.js';
+import TaskParamsInput from './TaskParamsInput.jsx';
 import TaskLogDialog from './TaskLogDialog.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 
@@ -71,8 +72,6 @@ const parseNames = (text) => {
   }
   return names;
 };
-const PARAMS_HINT = '每行一个「参数名=值」，如 url=https://example.com/';
-const PARAMS_ERROR = '参数格式：每行一个「参数名=值」，如 url=https://example.com/';
 
 /** DataGrid 空态：区分「还没有任务」与「筛选无结果」（自定义 overlay 不经过自带居中的 GridOverlay 容器，需自行 flex 居中） */
 function EmptyTasksOverlay() {
@@ -125,7 +124,7 @@ export default function Tasks() {
 
   // 提交任务弹窗
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', bizCode: '', level: 0, parentId: 0, params: '', batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 });
+  const [form, setForm] = useState(() => ({ name: '', bizCode: '', level: 0, parentId: 0, params: openTaskParams(null, 0), batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 }));
   const [parents, setParents] = useState([]);
   const [parentQuery, setParentQuery] = useState('');
   const [parentPage, setParentPage] = useState(0);
@@ -224,9 +223,17 @@ export default function Tasks() {
   }, [open, form.level, parentQuery, parentPage]);
 
   const openSubmit = () => {
-    setForm({ name: '', bizCode: bizs.find((b) => b.enabled)?.code || '', level: 0, parentId: 0, params: '', batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 });
+    const biz = bizs.find((b) => b.enabled);
+    setForm({ name: '', bizCode: biz?.code || '', level: 0, parentId: 0, params: openTaskParams(biz, 0), batch: false, runMode: 'once', intervalVal: 5, intervalUnit: 1, timeoutSec: 600 });
     setFormErr(''); setParentQuery(''); setParentPage(0); setParents([]); setParentTotal(0);
     setOpen(true);
+  };
+
+  const changeTaskScope = (bizCode, level) => {
+    const biz = bizs.find((row) => row.code === bizCode);
+    setForm({ ...form, bizCode, level, parentId: level === form.level ? form.parentId : 0,
+      params: openTaskParams(biz, level) });
+    setFormErr('');
   };
 
   const submit = async () => {
@@ -240,11 +247,9 @@ export default function Tasks() {
       setFormErr('一次最多批量创建 200 个任务');
       return;
     }
-    const params = textToParams(form.params);
-    if (params === null) {
-      setFormErr(PARAMS_ERROR);
-      return;
-    }
+    let params;
+    try { ({ params } = taskParamsPayload(form.params)); }
+    catch (error) { setFormErr(error.message); return; }
     const intervalSeconds = form.runMode === 'interval' ? intervalToSeconds(form.intervalVal, form.intervalUnit) : 0;
     if (form.runMode === 'interval' && intervalSeconds < 10) {
       setFormErr('重复间隔不能小于 10 秒');
@@ -267,7 +272,7 @@ export default function Tasks() {
       const fails = [];
       for (const name of names) {
         try {
-          await api('Task.Submit', { ...base, name });
+          await api('Task.Submit', { ...base, name }, { post: true });
         } catch (e) {
           fails.push(`「${name}」${e.message}`);
         }
@@ -297,8 +302,7 @@ export default function Tasks() {
     setEditFor(row);
     setEditForm({
       name: row.name,
-      params: paramsToText(row.paramsJson ?? row.params),
-      originalParams: paramsToText(row.paramsJson ?? row.params),
+      params: openTaskParams(bizs.find((biz) => biz.code === row.bizCode), row.level, row.paramsJson ?? row.params ?? ''),
       runMode: row.intervalSeconds > 0 ? 'interval' : 'once',
       intervalVal: itv.val,
       intervalUnit: itv.unitIdx,
@@ -313,11 +317,9 @@ export default function Tasks() {
       setEditErr('任务名称不能为空');
       return;
     }
-    const params = textToParams(editForm.params);
-    if (params === null) {
-      setEditErr(PARAMS_ERROR);
-      return;
-    }
+    let paramsUpdate;
+    try { paramsUpdate = taskParamsPayload(editForm.params); }
+    catch (error) { setEditErr(error.message); return; }
     const intervalSeconds = editForm.runMode === 'interval' ? intervalToSeconds(editForm.intervalVal, editForm.intervalUnit) : 0;
     if (editForm.runMode === 'interval' && intervalSeconds < 10) {
       setEditErr('重复间隔不能小于 10 秒');
@@ -328,14 +330,11 @@ export default function Tasks() {
       const payload = {
         id: editFor.id,
         name: editForm.name.trim(),
+        ...paramsUpdate,
         intervalSeconds,
         timeoutSeconds: Math.max(10, Math.round(editForm.timeoutSec) || 600),
       };
-      if (editForm.params !== editForm.originalParams) {
-        if (params === '') payload.resetParams = 1;
-        else payload.params = params;
-      }
-      await api('Task.Update', payload);
+      await api('Task.Update', payload, { post: true });
       setEditFor(null);
       toast('任务已保存');
       setTick((t) => t + 1);
@@ -640,13 +639,13 @@ export default function Tasks() {
               onChange={(e) => setForm({ ...form, name: e.target.value })} />
           )}
           <TextField select label="业务（执行器按业务接单）" value={form.bizCode}
-            onChange={(e) => setForm({ ...form, bizCode: e.target.value })}>
+            onChange={(e) => changeTaskScope(e.target.value, form.level)}>
             {enabledBizs.map((b) => (
               <MenuItem key={b.code} value={b.code}>{b.name}（{b.code}）</MenuItem>
             ))}
           </TextField>
           <RadioGroup row value={form.level}
-            onChange={(e) => { setForm({ ...form, level: Number(e.target.value), parentId: 0 }); setParentPage(0); setParentQuery(''); setParents([]); }}>
+            onChange={(e) => { changeTaskScope(form.bizCode, Number(e.target.value)); setParentPage(0); setParentQuery(''); setParents([]); }}>
             {LEVELS.map((l) => (
               <FormControlLabel key={l.value} value={l.value} control={<Radio size="small" />} label={l.label} />
             ))}
@@ -672,10 +671,7 @@ export default function Tasks() {
               </Stack>
             </Stack>
           )}
-          <TextField label="参数（留空用业务默认参数）" multiline minRows={2}
-            value={form.params} placeholder={'url=https://example.com/\npages=3'}
-            helperText={`${PARAMS_HINT}；也可以直接粘贴 JSON`}
-            onChange={(e) => setForm({ ...form, params: e.target.value })} />
+          <TaskParamsInput editor={form.params} onChange={(params) => setForm({ ...form, params })} />
           <RadioGroup row value={form.runMode}
             onChange={(e) => setForm({ ...form, runMode: e.target.value })}>
             <FormControlLabel value="once" control={<Radio size="small" />} label="一次性" />
@@ -717,10 +713,7 @@ export default function Tasks() {
             <Typography variant="body2" color="text.secondary">
               业务 {editFor.bizCode} · {levelOf(editFor.level).label}{editFor.level > 0 ? ` · 上级 #${editFor.parentId}` : ''}（业务与级别不可改）
             </Typography>
-            <TextField label="参数（留空恢复为业务默认参数）" multiline minRows={2}
-              value={editForm.params} placeholder={'url=https://example.com/\npages=3'}
-              helperText={`${PARAMS_HINT}；也可以直接粘贴 JSON`}
-              onChange={(e) => setEditForm({ ...editForm, params: e.target.value })} />
+            <TaskParamsInput editor={editForm.params} onChange={(params) => setEditForm({ ...editForm, params })} />
             <RadioGroup row value={editForm.runMode}
               onChange={(e) => setEditForm({ ...editForm, runMode: e.target.value })}>
               <FormControlLabel value="once" control={<Radio size="small" />} label="一次性" />

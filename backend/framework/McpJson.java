@@ -11,7 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Strict, bounded JSON parser for MCP only; preserves the existing API JSON contract. */
+/** Strict, bounded JSON for MCP, typed form definitions, and task parameters requiring exact numbers. */
 public final class McpJson {
     private final String input;
     private int position,nodes;

@@ -14,6 +14,7 @@ import { api } from '../../api.js';
 import PageHeader from '../../PageHeader.jsx';
 import { useToast, useConfirm } from '../../feedback.jsx';
 import DeviceAppPicker from './DeviceAppPicker.jsx';
+import BizParamEditor, { encodeBizSchema } from './BizParamEditor.jsx';
 
 /** 业务管理：爬虫业务类型目录（提交任务时必选），执行器按业务编码声明自己能接的单 */
 export default function Bizs() {
@@ -22,8 +23,9 @@ export default function Bizs() {
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(false);
-  const emptyForm = { id: 0, code: '', name: '', descr: '', defaultParams: '', enabled: 1, targetApp: '', resourceType: 'detail', dedupeMode: 'none' };
+  const emptyForm = { id: 0, code: '', name: '', descr: '', defaultParams: '', enabled: 1, targetApp: '', resourceType: 'detail', dedupeMode: 'none', paramSchema: { common: [], levels: {} } };
   const [form, setForm] = useState(emptyForm);
+  const originalSchema = useRef('');
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [preferredDeviceIds, setPreferredDeviceIds] = useState([]);
@@ -78,7 +80,9 @@ export default function Bizs() {
 
   const openEdit = (row) => {
     setPreferredDeviceIds((row.boundDevices || []).map((d) => d.id));
-    setForm({ ...emptyForm, id: row.id, code: row.code, name: row.name, descr: row.descr, defaultParams: row.defaultParams, enabled: row.enabled ? 1 : 0, targetApp: row.targetApp || '', resourceType: row.resourceType || 'detail', dedupeMode: row.dedupeMode || 'none' });
+    const paramSchema = row.paramSchema ?? emptyForm.paramSchema;
+    originalSchema.current = JSON.stringify(paramSchema);
+    setForm({ ...emptyForm, id: row.id, code: row.code, name: row.name, descr: row.descr, defaultParams: row.defaultParams ?? '', enabled: row.enabled ? 1 : 0, targetApp: row.targetApp || '', resourceType: row.resourceType || 'detail', dedupeMode: row.dedupeMode || 'none', paramSchema });
     setFormErr('');
     setOpen(true);
   };
@@ -97,7 +101,10 @@ export default function Bizs() {
     }
     setSaving(true);
     try {
-      await api('Biz.Save', { ...form, code: form.code.trim(), name: form.name.trim(), targetApp: form.targetApp.trim(), resourceType: form.resourceType.trim(), defaultParams: params }, { post: true });
+      const { paramSchema, ...business } = form;
+      const payload = { ...business, code: form.code.trim(), name: form.name.trim(), targetApp: form.targetApp.trim(), resourceType: form.resourceType.trim(), defaultParams: params };
+      if (!form.id || JSON.stringify(paramSchema) !== originalSchema.current) payload.paramSchema = encodeBizSchema(paramSchema);
+      await api('Biz.Save', payload, { post: true });
       setOpen(false);
       toast(form.id ? `业务「${form.name.trim()}」已更新` : `业务「${form.name.trim()}」已创建`);
       reload();
@@ -249,10 +256,9 @@ export default function Bizs() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs">
+      <Dialog open={open} onClose={() => { if (!saving) setOpen(false); }} maxWidth="md" fullWidth>
         <DialogTitle>{form.id ? '编辑业务' : '新建业务'}</DialogTitle>
         <DialogContent sx={{ display: 'grid', gap: 2 }}>
-          {formErr && <Alert severity="error">{formErr}</Alert>}
           <TextField label="业务编码（2-64 位字母/数字/下划线/横线，唯一）"
             value={form.code} disabled={!!form.id}
             onChange={(e) => setForm({ ...form, code: e.target.value })} />
@@ -268,17 +274,25 @@ export default function Bizs() {
             <MenuItem value="resource">按资源 ID 永久去重，只补来源关联</MenuItem>
           </TextField>
           <Alert severity="info">任意任务层级都能上传数据；只抓一层也适用。开启去重需上传稳定资源 ID，人工重跑原任务可更新。</Alert>
-          <TextField label="默认参数（JSON 对象，可空）" multiline minRows={2}
-            value={form.defaultParams} placeholder='{"url":"https://example.com/"}'
-            onChange={(e) => setForm({ ...form, defaultParams: e.target.value })} />
+          {open && <BizParamEditor schema={form.paramSchema}
+            onChange={(paramSchema) => setForm((current) => ({ ...current, paramSchema }))} />}
+          {open && <Box component="details" sx={{ minWidth: 0 }}>
+            <Typography component="summary" variant="body2" sx={{ cursor: 'pointer', py: 0.5 }}>
+              高级 · 旧版默认参数{form.defaultParams.trim() && '（已配置）'}
+            </Typography>
+            <TextField label="默认参数（JSON 对象，可空）" multiline minRows={2} fullWidth sx={{ mt: 1.5 }}
+              value={form.defaultParams} placeholder='{"url":"https://example.com/"}'
+              onChange={(e) => setForm({ ...form, defaultParams: e.target.value })} />
+          </Box>}
           <TextField select label="状态" value={form.enabled}
             onChange={(e) => setForm({ ...form, enabled: Number(e.target.value) })}>
             <MenuItem value={1}>启用</MenuItem>
             <MenuItem value={0}>停用（停用后不可再提交该业务任务）</MenuItem>
           </TextField>
         </DialogContent>
+        {formErr && <Alert severity="error" sx={{ mx: 3 }}>{formErr}</Alert>}
         <DialogActions>
-          <Button onClick={() => setOpen(false)}>取消</Button>
+          <Button disabled={saving} onClick={() => setOpen(false)}>取消</Button>
           <Button variant="contained" onClick={save} disabled={!canSave || saving}>
             {saving ? '保存中...' : '保存'}
           </Button>

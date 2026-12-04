@@ -180,6 +180,8 @@ HTTP API 支持 `?s=类名.方法名` 及 `/api/类名/方法名`，业务响应
 
 ## 任务、脚本与数据流
 
+管理员可以在「业务管理 → 编辑业务 → 任务参数字段」批量添加参数，例如 `keyword 关键词`。提交任务时选择该业务即可填写「关键词」。各级任务默认使用共用字段，也可单独配置。操作步骤见[后端使用说明](backend/README.md#业务任务参数表单)。
+
 **任务执行**：当前 Android 通过 `Task.DeviceSync` 发现设备绑定业务及可执行任务，经 `Task.Pull` 原子领取；独立的 `Task.DeviceHeartbeat` 只负责保活。每设备同时执行一项任务。其他语言仍可按 WebSocket 协议实现执行器，示例见 `backend/examples/SampleWorker.java`。
 
 任务最多三级，按业务需要使用其中一层或多层。执行器上报需携带当前 `runCount`，防止旧轮次结果覆盖新轮次。新版 Android 使用独立 `task_progress` WebSocket 通道报告有效进展；每任务云端日志保留最近 **5000 行**。暂停只阻止后续调度，当前已分配轮次可继续收尾，详见 [进度与续期](backend/docs/任务进度与续期.md)。

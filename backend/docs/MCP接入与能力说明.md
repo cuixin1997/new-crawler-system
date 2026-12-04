@@ -112,7 +112,8 @@ curl.exe --noproxy "*" "http://127.0.0.1:8080/mcp" `
 ```
 
 - 查询：`task_list` → `task_get` → `task_logs` / `task_children` / `task_sources`。任务和子任务使用从 0 开始的 `page`、`pageSize`；子任务包含成功、失败和停用记录。来源按返回游标继续，日志 `afterId`/`beforeId` 互斥。截断信息必须保留，不能把一页当成全部结果。
-- 任务：`task_create` 的 `params` 直接传对象。每次写请求提供 `idempotencyKey`，同一键必须对应相同工具和参数。入队后查询状态，不能把入队当成采集完成。`task_pause` 只暂停后续调度，当前轮次继续；`task_run` 会恢复暂停并允许重跑。
+- 先用 `business_list` 读取业务的 `paramSchema`。人工任务按等级取字段，优先用 `levels["0"]`、`levels["1"]` 或 `levels["2"]` 中对应的列表，缺省时继承 `common`。管理员用 `business_save` 保存时，`paramSchema` 和 `defaultParams` 均直接传 JSON 对象。编辑时省略 `paramSchema` 可保留原配置，传 `{"common":[],"levels":{}}` 可清除字段配置。保存业务使用下文的高影响操作预览流程。[配置示例与默认值规则](../README.md#业务任务参数表单)
+- `task_create` 的 `params` 直接传对象，例如 `{"keyword":"沙发","page":0}`。任务名通过 `name` 单独传入。`task_update` 只改任务名称或调度设置时省略 `params`，需要改参数时提交完整对象，保留已有附加键。每次写请求提供 `idempotencyKey`，同一键对应相同工具和参数。完成入队后查询执行状态。`task_pause` 暂停后续调度，当前轮次继续。`task_run` 会恢复暂停并允许重跑。
 - 脚本：读取已发布版本 → `script_draft_save` → `script_draft_diff` / `script_draft_validate` → `script_draft_publish`。`files` 为 `[{"path":"app.py","content":"..."}]`，无需自行进行双层 JSON 编码。保存已有草稿必须携带上次读取的 `expectedSnapshot`；静态校验不执行 Python，不代替真机验证。
 - 编写脚本前，用 `script_commands_list` 搜索内置能力，再用 `script_command_get` 读取真实 Python 签名、参数和示例。可调用技能 `crawler-script`、完整 SDK 资源和工作流提示词见 [脚本技能与命令查询](脚本技能与命令查询.md)。这两个工具只查文档，不操作手机或执行业务。
 - 高影响操作：运行/删除任务、发布/回滚/删除脚本、业务或设备管理、执行授权变更默认 `preview:true`。预览返回影响摘要和 5 分钟有效的 `confirmationToken`；确认后提交相同业务参数、`preview:false`、该 token 和幂等键。身份、参数或对象快照变化会拒绝提交，需要重新预览。

@@ -1066,3 +1066,9 @@ deploy/linux/start.sh保持前台exec Java，Ctrl+C停止；新增crawler.servic
 [主动派单指南](backend/docs/WebSocket主动派单接入指南.md) 和 `backend/docs/ws-executors/` 提供 Python、Node.js、TypeScript、Java、Go、PHP、C#、PowerShell 与 Chrome 扩展的可运行示例。派单沿用服务端现有协议，执行器先 hello 登记、管理员绑定业务，收到 run 后以原 taskId/runCount 写日志和结算。示例依赖独立于 Java 后端。
 
 九套执行器已在隔离回环 HTTP/WS 服务完成登录、注册、Pong、同任务第 7 轮成功与第 8 轮失败。Chrome 扩展在独立 Chromium 配置下实测，TypeScript 严格类型检查通过，业务绑定与调度的 96 项影子数据库回归通过。没有创建正式任务或连接真实数据库，本轮不含生产部署联调。
+
+## 2026-12-04 业务任务参数表单
+
+业务管理可按 key 和显示名称批量建文本或数字字段，设置必填、默认值。各任务级别继承共用字段，单独配置后整组替换；显式空列表表示该级无需填写。单个、批量和编辑任务共用该配置，执行器按原 key 取值。未配置的业务继续使用原参数输入。接口、优先级和 Excel 粘贴示例见[业务任务参数表单](backend/README.md#业务任务参数表单)。
+
+隔离验证覆盖浏览器操作、Java API、参数持久化、历史任务只改名、HTTP 拉取和 WS 派发时的大整数及小数精度。独立 Git 源码快照通过 62 项后端字段检查、12 项前端任务回归和生产构建。已更新本机 8080/8081 服务，真实 MySQL 启动时完成字段补列，并验证 HTTP 页面和 WebSocket 握手。部署前后均为 2 个业务、3607 条任务，运行中为 0。正式业务的字段由管理员按脚本使用的 key 配置。

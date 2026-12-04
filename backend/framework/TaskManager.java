@@ -216,8 +216,10 @@ public final class TaskManager {
         Db.execute("CREATE TABLE IF NOT EXISTS crawler_business (id BIGINT PRIMARY KEY AUTO_INCREMENT,"
                 + " code VARCHAR(64) NOT NULL UNIQUE, name VARCHAR(64) NOT NULL,"
                 + " descr VARCHAR(255) NOT NULL DEFAULT '', default_params VARCHAR(4000) NOT NULL DEFAULT '',"
+                + " param_schema MEDIUMTEXT NULL,"
                 + " enabled TINYINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0)"
                 + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='爬虫业务类型目录'");
+        ensureBusinessParamSchema();
         Db.execute("CREATE TABLE IF NOT EXISTS crawler_task (id BIGINT PRIMARY KEY AUTO_INCREMENT,"
                 + " name VARCHAR(128) NOT NULL, biz_code VARCHAR(64) NOT NULL,"
                 + " level TINYINT NOT NULL DEFAULT 0, parent_id BIGINT NOT NULL DEFAULT 0,"
@@ -659,16 +661,7 @@ public final class TaskManager {
                 run.put("parentTaskId", asLong(row.get("parent_id")));
                 run.put("timeoutSeconds", asInt(row.get("timeout_seconds")));
                 run.put("runCount", prevRun + 1);
-                Map<String, Object> params = new LinkedHashMap<>();
-                String raw = str(row.get("params"));
-                if (!raw.isEmpty()) {
-                    try {
-                        Object v = Json.read(raw);
-                        if (v instanceof Map<?, ?> mm) params = (Map<String, Object>) mm;
-                    } catch (Exception ignored) {
-                    }
-                }
-                run.put("params", params);
+                run.put("params", TaskParamSchema.payloadParams(str(row.get("params"))));
                 if (!ws.send(best.connId, Json.write(run))) {
                     // 设备恰好断了：连接已被 onClose 清理，任务退回待执行等重连/其他设备
                     // （带 status 守卫：若离线清理已判失败则不覆盖其结果）
@@ -713,7 +706,7 @@ public final class TaskManager {
     /** Optional dependency on a successful producer run; old tasks keep their behavior. */
     private static boolean dependencyReady(Map<String, Object> row) {
         Map<String, Object> params;
-        try { params = Json.readMap(str(row.get("params")).isEmpty() ? "{}" : str(row.get("params"))); }
+        try { params = TaskParamSchema.executionParams(str(row.get("params"))); }
         catch (RuntimeException invalid) { return false; }
         if (!params.containsKey("_wait_task_id") && !params.containsKey("_wait_run_count")) return true;
         Object id = params.get("_wait_task_id"), run = params.get("_wait_run_count");
@@ -971,7 +964,7 @@ public final class TaskManager {
         for (Map<String, Object> row : rows) {
             long taskId = asLong(row.get("id"));
             Map<String, Object> params;
-            try { params = Json.readMap(str(row.get("params")).isEmpty() ? "{}" : str(row.get("params"))); }
+            try { params = TaskParamSchema.executionParams(str(row.get("params"))); }
             catch (RuntimeException invalid) { continue; }
             if (!params.containsKey("_wait_task_id") && !params.containsKey("_wait_run_count")) { ready.add(taskId); continue; }
             Object id = params.get("_wait_task_id"), run = params.get("_wait_run_count");
@@ -1070,15 +1063,6 @@ public final class TaskManager {
             return out;
         }
         addLog(taskId, "拉取执行：设备 " + device + "（第 " + (asInt(row.get("run_count")) + 1) + " 次）");
-        Map<String, Object> params = new LinkedHashMap<>();
-        String raw = str(row.get("params"));
-        if (!raw.isEmpty()) {
-            try {
-                Object v = Json.read(raw);
-                if (v instanceof Map<?, ?> mm) params = (Map<String, Object>) mm;
-            } catch (Exception ignored) {
-            }
-        }
         Map<String, Object> task = new LinkedHashMap<>();
         task.put("taskId", taskId);
         task.put("name", str(row.get("name")));
@@ -1087,7 +1071,7 @@ public final class TaskManager {
         task.put("parentTaskId", asLong(row.get("parent_id")));
         task.put("timeoutSeconds", asInt(row.get("timeout_seconds")));
         task.put("progressWsPort", activeWsPort);
-        task.put("params", params);
+        task.put("params", TaskParamSchema.payloadParams(str(row.get("params"))));
         out.put("claimed", true);
         out.put("task", task);
         return out;
@@ -1137,16 +1121,7 @@ public final class TaskManager {
                 m.put("nextRunAt", asLong(r.get("next_run_at")));
                 m.put("timeoutSeconds", asInt(r.get("timeout_seconds")));
                 m.put("intervalSeconds", asLong(r.get("interval_seconds")));
-                Map<String, Object> params = new LinkedHashMap<>();
-                String raw = str(r.get("params"));
-                if (!raw.isEmpty()) {
-                    try {
-                        Object v = Json.read(raw);
-                        if (v instanceof Map<?, ?> mm) params = (Map<String, Object>) mm;
-                    } catch (Exception ignored) {
-                    }
-                }
-                m.put("params", params);
+                m.put("params", TaskParamSchema.payloadParams(str(r.get("params"))));
                 out.add(m);
             }
             return Map.of("items", out, "nextCursor", cursor, "hasMore", more);
@@ -1180,6 +1155,19 @@ public final class TaskManager {
         } }
     }
 
+    /** Upgrade existing databases before accepting requests; fresh tables already contain this column. */
+    private static void ensureBusinessParamSchema() {
+        String exists = "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE()"
+                + " AND table_name = 'crawler_business' AND column_name = 'param_schema'";
+        if (Db.cell(exists) != null) return;
+        try {
+            Db.execute("ALTER TABLE crawler_business ADD COLUMN param_schema MEDIUMTEXT NULL");
+        } catch (RuntimeException failure) {
+            // Another server using this database can finish the same migration concurrently.
+            if (Db.cell(exists) == null) throw failure;
+        }
+    }
+
     /** 业务目录（含在用任务数） */
     public static List<Map<String, Object>> bizList() {
         List<Map<String, Object>> out = new ArrayList<>();
@@ -1191,6 +1179,8 @@ public final class TaskManager {
             m.put("name", str(r.get("name")));
             m.put("descr", str(r.get("descr")));
             m.put("defaultParams", str(r.get("default_params")));
+            TaskParamSchema schema = TaskParamSchema.read(str(r.get("param_schema")));
+            m.put("paramSchema", schema == null ? null : schema.json());
             m.put("enabled", asInt(r.get("enabled")) == 1);
             m.put("createdAt", asLong(r.get("created_at")));
             m.put("taskCount", asInt(r.get("task_count")));
@@ -1201,6 +1191,12 @@ public final class TaskManager {
 
     /** 新增/编辑业务（id=0 新增） */
     public static void bizSave(long id, String code, String name, String descr, String defaultParams, boolean enabled) {
+        bizSave(id, code, name, descr, defaultParams, enabled, null);
+    }
+
+    public static void bizSave(long id, String code, String name, String descr, String defaultParams, boolean enabled, String paramSchema) {
+        TaskParamSchema schema = TaskParamSchema.read(paramSchema);
+        String schemaJson = schema == null ? null : schema.storageJson();
         code = cut(code, 64).trim();
         name = cut(name, 64).trim();
         if (!code.matches("[A-Za-z0-9_\\-]{2,64}")) throw new ApiException("业务编码需为 2-64 位字母/数字/下划线/横线");
@@ -1226,14 +1222,15 @@ public final class TaskManager {
             for (Map<String, Object> r : Db.query("SELECT id FROM crawler_business WHERE code = ? AND id <> ?", code, id)) {
                 throw new ApiException("业务编码已存在：" + code);
             }
-            Db.execute("UPDATE crawler_business SET code = ?, name = ?, descr = ?, default_params = ?, enabled = ? WHERE id = ?",
-                    code, name, descr, defaultParams, enabled ? 1 : 0, id);
+            Db.execute("UPDATE crawler_business SET code = ?, name = ?, descr = ?, default_params = ?, enabled = ?,"
+                            + " param_schema = CASE WHEN ? = 1 THEN ? ELSE param_schema END WHERE id = ?",
+                    code, name, descr, defaultParams, enabled ? 1 : 0, paramSchema == null ? 0 : 1, schemaJson, id);
         } else {
             for (Map<String, Object> r : Db.query("SELECT id FROM crawler_business WHERE code = ?", code)) {
                 throw new ApiException("业务编码已存在：" + code);
             }
-            Db.execute("INSERT INTO crawler_business (code, name, descr, default_params, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    code, name, descr, defaultParams, enabled ? 1 : 0, now());
+            Db.execute("INSERT INTO crawler_business (code, name, descr, default_params, enabled, created_at, param_schema) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    code, name, descr, defaultParams, enabled ? 1 : 0, now(), schemaJson);
         }
     }
 
@@ -1274,17 +1271,7 @@ public final class TaskManager {
                 throw new ApiException(403, "只能在自己的任务下创建下级任务");
             }
         }
-        String paramsJson = params == null ? "" : params.trim();
-        if (paramsJson.isEmpty()) {
-            paramsJson = str(biz.get("default_params"));
-        } else {
-            try {
-                Json.readMap(paramsJson);
-            } catch (Exception e) {
-                throw new ApiException("params 不是合法的 JSON 对象");
-            }
-        }
-        if (paramsJson.length() > 4000) throw new ApiException("params 过长（上限 4000 字符）");
+        String paramsJson = TaskParamSchema.resolve(biz, level, params, true);
         if (intervalSeconds < 0 || (intervalSeconds > 0 && intervalSeconds < 10)) {
             throw new ApiException("执行间隔需为 0（一次性）或不小于 10 秒");
         }
@@ -1460,6 +1447,13 @@ public final class TaskManager {
      */
     public static void taskUpdate(long id, String username, boolean isAdmin, String name, String params,
                                   boolean resetParams, Long intervalSeconds, Long timeoutSeconds) {
+        synchronized (Db.class) {
+            updateTaskFields(id, username, isAdmin, name, params, resetParams, intervalSeconds, timeoutSeconds);
+        }
+    }
+
+    private static void updateTaskFields(long id, String username, boolean isAdmin, String name, String params,
+                                         boolean resetParams, Long intervalSeconds, Long timeoutSeconds) {
         Map<String, Object> t = requireTask(id, username, isAdmin);
         if (name == null && params == null && !resetParams && intervalSeconds == null && timeoutSeconds == null) {
             throw new ApiException("没有要修改的内容（名称/参数/执行间隔/超时至少传一项）");
@@ -1477,20 +1471,10 @@ public final class TaskManager {
             if (timeoutSeconds < 10 || timeoutSeconds > 86400) throw new ApiException("超时需在 10 ~ 86400 秒之间");
         }
         String newParams = null;
-        if (resetParams) {
-            List<Map<String, Object>> bizs = Db.query(
-                    "SELECT default_params FROM crawler_business WHERE code = ?", str(t.get("biz_code")));
-            newParams = bizs.isEmpty() ? "" : str(bizs.get(0).get("default_params"));
-        } else if (params != null) {
-            newParams = params.trim();
-            if (!newParams.isEmpty()) {
-                try {
-                    Json.readMap(newParams);
-                } catch (Exception e) {
-                    throw new ApiException("params 不是合法的 JSON 对象");
-                }
-            }
-            if (newParams.length() > 4000) throw new ApiException("params 过长（上限 4000 字符）");
+        if (resetParams || params != null) {
+            List<Map<String, Object>> bizs = Db.query("SELECT * FROM crawler_business WHERE code = ?", str(t.get("biz_code")));
+            newParams = TaskParamSchema.resolve(bizs.isEmpty() ? Map.of() : bizs.get(0), asInt(t.get("level")),
+                    resetParams ? null : params, resetParams);
         }
         boolean running = "running".equals(str(t.get("status")));
         boolean intervalChanged = intervalSeconds != null && asLong(t.get("interval_seconds")) != intervalSeconds;

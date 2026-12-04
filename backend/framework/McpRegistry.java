@@ -85,7 +85,8 @@ public final class McpRegistry {
         register("script_delete", "Script.del", "script:delete", true, true, true, "删除脚本包及全部版本文件。先预览再执行。", Map.of());
         register("script_draft_delete", "Script.draftDel", "script:draft", true, true, true, "删除未发布草稿。先预览再执行。", Map.of());
         register("business_save", "Biz.save", "business:write", true, true, true,
-                "创建或编辑业务配置；defaultParams为JSON对象。预览后提交相同参数。", Map.of("defaultParams", jsonObject()));
+                "创建或编辑业务配置；defaultParams 和 paramSchema 为 JSON 对象，空表单可传 {common:[],levels:{}}。预览后提交相同参数。",
+                Map.of("defaultParams", jsonObject(), "paramSchema", jsonObject()));
         register("business_delete", "Biz.del", "business:write", true, true, true, "删除未被任务引用的业务。先预览再执行。", Map.of());
         register("business_devices", "Biz.devices", "business:read", true, false, false, "管理员读取业务绑定设备。", Map.of());
         register("business_set_devices", "Biz.setDevices", "business:write", true, true, true,
@@ -582,7 +583,7 @@ public final class McpRegistry {
 
     private static Map<String,Object> stableBusiness(Object value) {
         Map<String,Object> input=map(value),out=new LinkedHashMap<>();
-        for(String key:List.of("id","code","name","descr","defaultParams","enabled","targetApp","resourceType","dedupeMode"))
+        for(String key:List.of("id","code","name","descr","defaultParams","paramSchema","enabled","targetApp","resourceType","dedupeMode"))
             if(input.containsKey(key))out.put(key,input.get(key));
         List<Object> bindings=new ArrayList<>();for(Object device:list(input.get("boundDevices")))bindings.add(stableDevice(device,false));
         out.put("boundDevices",bindings);return out;

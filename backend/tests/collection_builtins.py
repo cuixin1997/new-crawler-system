@@ -34,7 +34,7 @@ def serve():
     db = sqlite3.connect(":memory:", isolation_level=None)
     db.row_factory = sqlite3.Row
     db.executescript("""
-    CREATE TABLE crawler_business(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT UNIQUE,name TEXT,descr TEXT DEFAULT '',default_params TEXT DEFAULT '',enabled INTEGER DEFAULT 1,created_at INTEGER DEFAULT 0);
+    CREATE TABLE crawler_business(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT UNIQUE,name TEXT,descr TEXT DEFAULT '',default_params TEXT DEFAULT '',enabled INTEGER DEFAULT 1,created_at INTEGER DEFAULT 0,param_schema TEXT);
     CREATE TABLE crawler_task(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,biz_code TEXT NOT NULL,level INTEGER DEFAULT 0,parent_id INTEGER DEFAULT 0,params TEXT DEFAULT '',submitter TEXT NOT NULL,interval_seconds INTEGER DEFAULT 0,timeout_seconds INTEGER DEFAULT 600,enabled INTEGER DEFAULT 1,status TEXT DEFAULT 'pending',device_name TEXT DEFAULT '',last_status TEXT DEFAULT '',last_message TEXT DEFAULT '',run_count INTEGER DEFAULT 0,created_at INTEGER DEFAULT 0,next_run_at INTEGER DEFAULT 0,last_run_at INTEGER DEFAULT 0,last_finish_at INTEGER DEFAULT 0);
     CREATE TABLE crawler_device(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,username TEXT,enabled INTEGER DEFAULT 1,types TEXT DEFAULT '',ip TEXT DEFAULT '',online INTEGER DEFAULT 0,registered_at INTEGER DEFAULT 0,last_online_at INTEGER DEFAULT 0,task_ok INTEGER DEFAULT 0,task_fail INTEGER DEFAULT 0);
     CREATE TABLE crawler_business_device(business_id INTEGER NOT NULL,device_id INTEGER NOT NULL,PRIMARY KEY(business_id,device_id),FOREIGN KEY(business_id) REFERENCES crawler_business(id) ON DELETE CASCADE,FOREIGN KEY(device_id) REFERENCES crawler_device(id) ON DELETE CASCADE);
