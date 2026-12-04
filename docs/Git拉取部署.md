@@ -15,7 +15,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-如果目标目录已是本仓库，直接进入目录执行 `git pull --ff-only`，然后执行最后三个命令。已有部署数据时先按下文更新流程停止领取和备份；不要覆盖其它项目目录或再起第二套连接同一任务库的后端。
+已有运行中的 Git 源码编排时，直接使用下方的[一键更新](#后续更新)。首次部署命令用于新建整套服务。
 
 初始化脚本仅在根目录不存在 `.env` 时生成三个独立随机密码，分别供 MySQL 应用账号、MySQL root 和 RabbitMQ 使用；已有 `.env` 会保留，不输出密码。文件不进入 Git，也不会进入镜像构建上下文。需要自己填写时可复制根 `.env.example` 后编辑。
 
@@ -33,17 +33,25 @@ docker compose ps
 
 ## 后续更新
 
-先暂停设备领取，等待运行任务完成，备份数据库、MQ 和应用配置。进入原仓库目录执行：
+**日常只需一条命令。** 在宝塔的 Linux 终端运行。脚本使用 Bash、Git、Python 3、`flock` 和 Docker Compose 插件。源码装在其他目录时，请替换路径。
 
 ```sh
-cd /www/server/crawler
-git pull --ff-only
-docker compose stop crawler
-docker compose up -d --build crawler
-docker compose ps
+bash /www/server/crawler/deploy/docker/update.sh
 ```
 
-保留原 `.env` 和三个命名卷：`crawler-platform_mysql-data`、`crawler-platform_rabbitmq-data`、`crawler-platform_crawler-data`。不要执行 `down -v` 或清理这些卷。更新只替换应用镜像，原数据库账号及后台修改的配置继续保留；修改 `.env` 不会自动轮换已有账号密码。
+较早部署的服务器需要先取得这个脚本。原源码仓库位于 `main` 分支时，**首次使用**可以在宝塔终端直接执行以下一行，以后使用上面的日常命令。
+
+```sh
+git -C /www/server/crawler pull --ff-only origin main && bash /www/server/crawler/deploy/docker/update.sh
+```
+
+建议在设备空闲时更新。替换 `crawler` 会短暂中断 HTTP 和 WebSocket 连接，有任务运行时可先暂停领单并等当前任务结束。脚本从 Git 快进更新源码，用原 Compose 项目重新编译前端和 Java 后端。构建期间旧容器继续运行，构建失败可修复后重跑。
+
+构建成功后，脚本只更新 `crawler`，最多等待 180 秒。终端显示 `healthy` 后即可恢复领单。如果切换阶段报错，容器可能已经替换，可在宝塔原编排中查看 `crawler` 的日志，修复后重跑同一条命令。
+
+更新沿用原来的环境配置和挂载。默认项目的数据库、队列和应用配置分别保存在 `crawler-platform_mysql-data`、`crawler-platform_rabbitmq-data`、`crawler-platform_crawler-data`。更新过程中，MySQL 和 RabbitMQ 继续运行。
+
+**在宝塔面板创建的编排**也可以使用这个脚本。默认项目名是 `crawler-platform`。如果面板给编排用了别的名称，可先用 `docker compose ls` 查看，再把实际名称写进命令，例如 `COMPOSE_PROJECT_NAME=my-crawler bash /www/server/crawler/deploy/docker/update.sh`。脚本会定位原编排文件和环境文件。如果首次部署时只在终端临时导出了变量，更新时也要提供那些变量。
 
 ## 常用命令
 

@@ -259,4 +259,5 @@ python -m unittest discover -s backend/examples/scripts/xhs_sofa/tests -v
 | [SDK 与技能](backend/docs/脚本技能与命令查询.md) | 命令查询、共享目录、生成与技能维护 |
 | [RabbitMQ 编排](deploy/rabbitmq/README.md) | 现有 Docker 环境的配置参考 |
 | [Linux / 宝塔部署](docs/Linux宝塔部署.md) | Java 17 直接运行、systemd、迁移、验收与回滚 |
+| [Git + Docker 部署](docs/Git拉取部署.md) | 从源码启动全栈服务，在宝塔终端一键更新应用容器 |
 | [开发约定](AGENTS.md) / [项目记忆](PROJECT_MEMORY.md) | 约束、历史决策与验证边界；旧描述以当前源码为准 |
