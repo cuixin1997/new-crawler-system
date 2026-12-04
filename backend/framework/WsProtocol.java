@@ -48,7 +48,7 @@ public final class WsProtocol {
                 "HTTP 调 Auth.Login 拿 token（给执行器用专用账号——平台单点在线，同账号再登录会互踢）",
                 "WebSocket 连接 ws://主机:" + engine.get("wsPort") + "，" + engine.get("helloTimeoutSec")
                         + " 秒内发 hello 完成注册（设备首次自动建档，无需后台预建）",
-                "收到 welcome 即注册成功；收到 bye 是被拒绝，按 reason 修正后重连",
+                "收到 welcome 后，管理员在「业务管理 → 绑定设备」授权业务。在设备列表的「已绑定业务」列可核对结果。收到 bye 时按 reason 修正后重连",
                 "等服务端派 run：执行爬虫逻辑，过程中随时发 log 流式上报，结束必发 status（success/fail）",
                 "需要下级任务时发 spawn，收到 spawned 回执（taskId=0 表示被拒，看 message）",
                 "（可选）管理页「接入新设备」可生成配置二维码，安卓执行器扫码即得 api/ws/账号配置，token 过期后凭密码自行重新登录",
@@ -83,7 +83,7 @@ public final class WsProtocol {
         out.add(row("调度周期 / 单轮派单", e.get("tickSeconds") + " 秒 / " + e.get("dispatchBatch") + " 个"));
         out.add(row("任务超时缺省", e.get("defaultTimeoutSec") + " 秒（超时判 fail，迟到回报忽略）"));
         out.add(row("设备名 / types", "名 ≤" + e.get("nameMaxLen") + " 字（全局唯一）；types ≤" + e.get("typesMax")
-                + " 项、每项 ≤" + e.get("typeMaxLen") + " 字；types 空 = 接受任意业务"));
+                + " 项，每项 ≤" + e.get("typeMaxLen") + " 字。省略或传空数组时，按已绑定业务和调度条件派单"));
         out.add(row("log", "单条 ≤" + e.get("logLineMaxLen") + " 字，单消息 ≤" + e.get("logBatchMax")
                 + " 条，每任务保留最近 " + e.get("logKeepPerTask") + " 行"));
         out.add(row("status message", "≤" + e.get("statusMsgMaxLen") + " 字"));
@@ -112,7 +112,7 @@ public final class WsProtocol {
                 List.of(
                         field("token", "string", true, "Auth.Login 所得登录凭证；无效/过期会收到 bye"),
                         field("name", "string", false, "设备名，全局唯一；缺省自动命名 device-<连接号>。同名新连接会顶替旧连接（半开自愈），旧连接执行中的任务判失败——多台执行器务必配置不同 name"),
-                        field("types", "array", false, "支持的业务编码数组；空/缺省 = 接受任意业务。建议按实际能力填写，只接自己支持的活")),
+                        field("types", "array", false, "执行器可声明自己能处理的业务编码。服务端在已绑定业务中筛选，省略或传空数组时可接受所有已绑定且符合条件的业务。")),
                 List.of(
                         "必须在连接后 " + e.get("helloTimeoutSec") + " 秒内发出，且只发一次；成功收 welcome，被拒收 bye 并断开")));
         out.add(msg("log", "up", "上报运行日志", "执行过程中随时批量上报，页面任务详情实时可见",

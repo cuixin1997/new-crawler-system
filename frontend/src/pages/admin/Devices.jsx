@@ -43,12 +43,12 @@ export default function Devices() {
   // —— 接入新设备弹窗 ——
   const [obOpen, setObOpen] = useState(false);
   const [obStep, setObStep] = useState('form'); // form 填表 | guide 接入指引
-  const [obForm, setObForm] = useState({ username: '', group: '', name: '', types: '' });
+  const [obForm, setObForm] = useState({ username: '', group: '', name: '' });
   const [groups, setGroups] = useState([]);
   const [wsPort, setWsPort] = useState(8081);
   const [obErr, setObErr] = useState('');
   const [obLoading, setObLoading] = useState(false);
-  const [obResult, setObResult] = useState(null); // {username,password,token,name,types}
+  const [obResult, setObResult] = useState(null);
   const [obHost, setObHost] = useState(''); // 二维码里的设备访问地址（须为局域网可达地址）
 
   useEffect(() => {
@@ -91,7 +91,7 @@ export default function Devices() {
 
   // —— 接入新设备：一步建专用账号，一步给出现成可拷的接入指引 ——
   const openOnboard = () => {
-    setObForm({ username: '', group: '', name: '', types: '' });
+    setObForm({ username: '', group: '', name: '' });
     setObErr('');
     setObResult(null);
     setObStep('form');
@@ -127,8 +127,7 @@ export default function Devices() {
         const d = await api('Auth.Login', { username, password }, { token: '' });
         token = d.token || '';
       } catch { /* 拿不到就在指引里给 curl 自取 */ }
-      const types = obForm.types.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean);
-      setObResult({ username, password, token, name: obForm.name.trim() || username, types });
+      setObResult({ username, password, token, name: obForm.name.trim() || username });
       setObStep('guide');
     } catch (e) {
       setObErr(e.message);
@@ -149,11 +148,14 @@ export default function Devices() {
   // 二维码内容：完整接入配置 JSON（执行器扫码保存后自行 Auth.Login，不依赖一次性 token）
   let obApiHost = obHost;
   try { obApiHost = new URL(obHost).hostname; } catch { /* 地址没写全时兜底取主机段 */ }
+  const helloMessage = obResult && JSON.stringify({
+    action: 'hello', token: obResult.token || '<第1步返回的data.token>', name: obResult.name,
+  }, null, 2);
   const obPayload = obResult
     ? JSON.stringify({
         v: 1, api: obHost, ws: `ws://${obApiHost}:${wsPort}`,
         username: obResult.username, password: obResult.password,
-        name: obResult.name, types: obResult.types,
+        name: obResult.name,
       })
     : '';
 
@@ -161,9 +163,11 @@ export default function Devices() {
     { field: 'id', headerName: 'ID', width: 70 },
     { field: 'name', headerName: '设备名', width: 170 },
     { field: 'username', headerName: '接入账号', width: 120 },
-    { field: 'types', headerName: '支持业务', flex: 1, renderCell: (p) => (
-      <Typography variant="body2" component="span">{p.value.length ? p.value.join(' / ') : '任意业务'}</Typography>
-    ) },
+    { field: 'boundBusinesses', headerName: '已绑定业务', minWidth: 200, flex: 1,
+      valueGetter: (businesses) => businesses?.map((b) => `${b.name}（${b.code}）${b.enabled ? '' : ' · 已停用'}`).join('\n') || '未绑定',
+      renderCell: (p) => (
+        <Typography variant="body2" component="span" sx={{ py: 1, whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{p.value}</Typography>
+      ) },
     { field: 'online', headerName: '在线', width: 90, renderCell: (p) => (
       <Chip label={p.value ? '在线' : '离线'} color={p.value ? 'success' : 'default'} variant={p.value ? 'filled' : 'outlined'} />
     ) },
@@ -211,7 +215,7 @@ export default function Devices() {
       {debugDevice && <DeviceDebugDialog device={debugDevice} onClose={() => setDebugDevice(null)} />}
       <PageHeader
         title="设备管理"
-        subtitle="执行器连上 ws://主机:8081 并通过 hello 认证后自动注册、心跳保活；停用立即断开，删除仅限离线设备"
+        subtitle="设备首次接入后，在「业务管理 → 绑定设备」分配业务。"
         action={
           <Button variant="contained" startIcon={<AddLinkIcon />} onClick={openOnboard}>
             接入新设备
@@ -234,7 +238,8 @@ export default function Devices() {
             <DataGrid
               rows={rows.map((d) => ({ ...d, op: '' }))}
               columns={columns}
-              sx={{ flex: 1, minWidth: 0 }}
+              getRowHeight={() => 'auto'}
+              sx={{ flex: 1, minWidth: 0, '& .MuiDataGrid-cell': { minHeight: 52 } }}
             />
           )}
         </CardContent>
@@ -258,9 +263,6 @@ export default function Devices() {
               <TextField label="设备名（执行器 hello 里的 name，可留空默认同账号）"
                 value={obForm.name} onChange={(e) => setObForm({ ...obForm, name: e.target.value })}
                 helperText="全局唯一：同名设备接入会顶替旧连接" />
-              <TextField label="支持业务（逗号分隔，留空 = 接受任意业务）"
-                value={obForm.types} onChange={(e) => setObForm({ ...obForm, types: e.target.value })}
-                placeholder="demo_list, demo_detail" />
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setObOpen(false)}>取消</Button>
@@ -273,7 +275,7 @@ export default function Devices() {
           <>
             <DialogTitle>接入指引：{obResult?.username}</DialogTitle>
             <DialogContent sx={{ display: 'grid', gap: 2 }}>
-              <Alert severity="success">账号已创建。把下面的信息配置到执行器，连上后设备会自动出现在列表里。</Alert>
+              <Alert severity="success">账号已创建。设备首次连接后会出现在列表里，再到「业务管理 → 绑定设备」分配业务。</Alert>
               <Box>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
                   <Typography variant="subtitle2">第 1 步 · 登录拿 token（已自动获取，下面报文可直接用）</Typography>
@@ -291,16 +293,10 @@ export default function Devices() {
                 <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
                   <Typography variant="subtitle2">第 2 步 · 连接 ws://{obApiHost}:{wsPort} 发 hello（token 已填好）</Typography>
                   <Button size="small" variant="outlined"
-                    onClick={() => copyText(JSON.stringify({
-                      action: 'hello', token: obResult?.token || '<第1步返回的data.token>',
-                      name: obResult?.name, types: obResult?.types,
-                    }), 'hello 报文')}>复制报文</Button>
+                    onClick={() => copyText(helloMessage, 'hello 报文')}>复制报文</Button>
                 </Stack>
                 <Box sx={{ bgcolor: 'terminal.bg', color: 'terminal.text', borderRadius: 1, p: 1.25, fontFamily: 'Consolas,monospace', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                  {JSON.stringify({
-                    action: 'hello', token: obResult?.token || '<第1步返回的data.token>',
-                    name: obResult?.name, types: obResult?.types,
-                  }, null, 2)}
+                  {helloMessage}
                 </Box>
               </Box>
               <Typography variant="caption" color="text.disabled">
@@ -308,7 +304,7 @@ export default function Devices() {
                 完整协议见 /docs「执行器 WS 协议」。
               </Typography>
               <Box>
-                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>方式二 · 扫码接入（安卓方便）</Typography>
+                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>接入配置二维码</Typography>
                 <TextField label="设备访问地址（二维码内容，手机须能访问）" fullWidth value={obHost}
                   onChange={(e) => setObHost(e.target.value)} sx={{ mb: 1 }}
                   helperText={`默认已填服务端局域网地址，ws 端口 ${wsPort}；换了网络环境请改成对应 IP`} />
@@ -326,8 +322,7 @@ export default function Devices() {
                   </Box>
                 </Stack>
                 <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.5 }}>
-                  二维码即完整接入配置（含账号密码，请妥善保管）。安卓执行器扫码保存后自行 Auth.Login 换
-                  token——token 过期或服务重启后凭配置里的密码重新登录即可，无需重新扫码。
+                  二维码包含设备账号和密码，请妥善保管。安卓执行器可在「连接平台」中填写服务器地址、账号、密码和设备名。
                 </Typography>
               </Box>
             </DialogContent>

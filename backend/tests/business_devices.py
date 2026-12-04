@@ -89,6 +89,23 @@ public final class BusinessDevicesTest {
         new Business("admin",1,"["+phone+","+second+","+phone+"]").setDevices();
         new Business("admin",2,"["+detailPhone+"]").setDevices();
         check(TaskManager.bizDevices(1).size()==2,"many-to-many binding/deduplication");
+        Db.execute("INSERT INTO crawler_business(id,code,name,enabled) VALUES(77,'retired','Retired',0)");
+        new Business("admin",77,"["+phone+"]").setDevices();
+        Db.execute("UPDATE crawler_device SET types=? WHERE id=?", "search,worker_only", phone);
+        int beforeList=Db.statements;
+        List<Map<String,Object>> listed=(List<Map<String,Object>>)new Device().list();
+        check(Db.statements-beforeList<=2,"Device.List queried assignments per device");
+        Map<Long,Map<String,Object>> listedById=new HashMap<>();
+        for(Map<String,Object> row:listed)listedById.put(n(row.get("id")),row);
+        var searchBusiness=Map.of("id",1L,"code","search","name","Search","enabled",true);
+        var retiredBusiness=Map.of("id",77L,"code","retired","name","Retired","enabled",false);
+        check(listedById.get(phone).get("boundBusinesses").equals(List.of(searchBusiness,retiredBusiness)),
+                "bound businesses must include disabled entries and their current status");
+        check(listedById.get(second).get("boundBusinesses").equals(List.of(searchBusiness)),
+                "two devices sharing an account must list their own bindings");
+        check(listedById.get(admin).get("boundBusinesses").equals(List.of()),"unbound device must return []");
+        check(listedById.get(phone).get("types").equals(List.of("search","worker_only")),
+                "WS capabilities must be returned independently of the binding list");
         check(numbers(ids(sync("worker","phone",0,0))).equals(Set.of(1L,5L,7L)),"binding grants other submitters' due tasks; pause/time/complete filters remain");
         check(numbers(ids(sync("worker","detail-phone",0,0))).equals(Set.of(2L)),"child must use own business binding");
         Db.execute("INSERT INTO crawler_collection_policy(biz_code,target_app,resource_type,dedupe_mode,updated_at) VALUES('search','com.example.first','detail','none',0)");

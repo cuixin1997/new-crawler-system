@@ -41,8 +41,8 @@ public class Device extends Api {
     }
 
     @Title("设备列表")
-    @Desc("全部已注册设备与在线状态（types 为其支持的业务编码，空=接受任意业务）")
-    @ReturnNote("数组：id/name/username/types/ip/online/enabled/registeredAt/lastOnlineAt/taskOk/taskFail/runningNow")
+    @Desc("全部已注册设备与在线状态。boundBusinesses 为后台绑定的全部业务，含已停用业务；types 为执行器通过 WS hello 声明的能力，留空表示不额外限制已绑定业务")
+    @ReturnNote("数组：id/name/username/boundBusinesses[{id,code,name,enabled}]/types/ip/online/enabled/registeredAt/lastOnlineAt/taskOk/taskFail/runningNow；未绑定时 boundBusinesses 为空数组")
     public Object list() {
         return TaskManager.deviceInfos();
     }

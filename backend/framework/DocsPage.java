@@ -281,7 +281,8 @@ function wsOverview(){
     +'</ul></div>';
   h+='<div class="card"><h3>调度规则</h3>'+ulOpen()
     +'<li>服务端每 '+esc(e.tickSeconds)+' 秒一轮，每轮最多派 '+esc(e.dispatchBatch)+' 个到期任务</li>'
-    +'<li>派单条件：任务已启用且到期；设备在线未停用且 types 包含该业务（types 空 = 通吃）；设备执行中任务数 &lt; '+esc(e.maxPerDevice)+'</li>'
+    +'<li>管理员在「业务管理 → 绑定设备」授权。派单时检查业务和设备均已启用、设备在线、任务已启用且到期，设备执行中任务数 &lt; '+esc(e.maxPerDevice)+'</li>'
+    +'<li>执行器可用 hello.types 声明能处理的业务。只有同时满足绑定和能力声明的业务才会派单，省略或传空数组时按已绑定业务派单。</li>'
     +'<li>多台可用时派给执行中任务最少的设备；没有可用设备则任务排队等下一轮</li>'
     +'<li>任务超时（timeoutSeconds）服务端自动判 fail；执行器中途断线，名下 running 任务立即判 fail</li>'
     +'</ul></div>';

@@ -100,7 +100,7 @@ public final class TaskManager {
         public String name;
         public String username;
         public String token;
-        public Set<String> types = new HashSet<>(); // 支持的业务编码，空 = 通吃
+        public Set<String> types = new HashSet<>(); // 执行器声明的能力；空集只按后台业务绑定派单
         public AtomicInteger running = new AtomicInteger();
     }
 
@@ -370,7 +370,7 @@ public final class TaskManager {
         welcome.put("deviceId", deviceId);
         welcome.put("name", name);
         ws.send(connId, Json.write(welcome));
-        System.out.println("[任务] 设备上线：" + name + "（账号 " + username + "，业务：" + (types.isEmpty() ? "通吃" : String.join("/", types)) + "）");
+        System.out.println("[任务] 设备上线：" + name + "（账号 " + username + "，执行器声明：" + (types.isEmpty() ? "按后台绑定" : String.join("/", types)) + "）");
     }
 
     private static void bye(long connId, String reason) {
@@ -760,10 +760,20 @@ public final class TaskManager {
 
     /** 设备列表（online 为库中实时状态） */
     public static List<Map<String, Object>> deviceInfos() {
+        Map<Long, List<Map<String, Object>>> bindings = new HashMap<>();
+        for (Map<String, Object> row : Db.query("SELECT bd.device_id, b.id, b.code, b.name, b.enabled"
+                + " FROM crawler_business_device bd JOIN crawler_business b ON b.id = bd.business_id"
+                + " ORDER BY bd.device_id, b.id")) {
+            bindings.computeIfAbsent(asLong(row.get("device_id")), key -> new ArrayList<>()).add(Map.of(
+                    "id", asLong(row.get("id")), "code", str(row.get("code")),
+                    "name", str(row.get("name")), "enabled", asInt(row.get("enabled")) == 1));
+        }
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : Db.query("SELECT * FROM crawler_device ORDER BY online DESC, id")) {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", asLong(r.get("id")));
+            long id = asLong(r.get("id"));
+            m.put("id", id);
+            m.put("boundBusinesses", bindings.getOrDefault(id, List.of()));
             m.put("name", str(r.get("name")));
             m.put("username", str(r.get("username")));
             List<String> types = new ArrayList<>();
